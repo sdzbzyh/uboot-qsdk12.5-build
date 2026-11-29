@@ -20,7 +20,7 @@
 
 - 集成仓库：`sdzbzyh/uboot-qsdk12.5-build`
 - 分支：`feature/pa220-ubootkit-web`
-- 本轮恢复时远端 HEAD：`8d9162cc4066598425afc849d68fcc0ff39e3100`（后续文档提交会推进 HEAD；每轮修改前重新读取远端 HEAD）
+- 本次修正前远端 HEAD：`51a3c1e539b16e6fb0856c6b5d47be717ec3b9e1`（每轮修改前重新读取远端 HEAD；文档提交将推进）
 - PA-220 固定源码：`sdzbzyh/pa220-openwrt@801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8`
 - uBootKit 审计基线：`chenxin527/uboot-qsdk12.5-build@9ce315735ac88fd0a7c7697bc527a8616ed0a972`
 - 构建入口：`./build-pa220.sh`；Cavium SDK 5.1.0 / GCC 4.7.0；禁止混用 Qualcomm `build.sh`。
@@ -45,8 +45,10 @@
 
 ### 当前独立工作顺序（2026-11-29 重核）
 
+- P4-6 `mgt-check` 现场 Usage 输出已纠正：根因是外层命令分发遗漏第三参数，非 MGT 硬件故障。修正版 Stage3 的 Host/target/full-link 门均 PASS；实机 DHCP 尚未启动。
+
 1. **P7-3B 主体验收已关闭**：实机 `pa220 install dry-run 0` PASS，预期 fail-closed（DOS/MBR READ_ONLY、NO_APPROVED_MANIFEST、UNMAPPED、actions=NONE）。不重复测试；报告中原有 Linux boot follow-up 已由 D-028 覆盖/暂停。
-2. **P4-6 DHCP Server**：core + UDP adapter Host/ASan/UBSan（71 core + 22 adapter assertions，0 failures）及 Cavium object/N32 link PASS。UDP TX payload 修复、上游 DHCP OFFER/ACK 过滤、volatile env restoration、只读 `pa220 web mgt-check` 已完成。Full U-Boot build commit `bda1c7e4` PASS（Actions `46238207905`）；Stage3 BIN SHA-256 `14c3422c7244ee70eff2e4727a8d5b87684b27348dac16aa094a9f562ade0b28`。Host preflight tests PASS（valid registered device accepted; absent/multicast rejected）。下一步：RAM-only 实机 `mgt-check`，再 direct-cable isolated DHCP/HTTP test。
+2. **P4-6 DHCP Server**：core/adapter Host、ASan/UBSan（71 core + 22 adapter assertions，0 failures）、Cavium object/N32 link PASS。UDP TX payload、上游 OFFER/ACK 过滤、volatile env restoration 已完成。现场 `pa220 web mgt-check` Usage 事件定位为外层 board dispatcher 未放行第三参数；generator 已修复为同时允许 `dhcpd`/`mgt-check`，`U_BOOT_CMD` maxargs=3、help 同步，并加入 Host regression。P4-6 Host/target run `46239828172` SUCCESS，P5-2C Host run `46239828179` SUCCESS。完整 U-Boot run `46239775737` PASS，Stage3 1,410,792 bytes SHA-256 `c063064a502679653770d5b17ef03012ea3e7b0bf457fe47c5cd883d5830b31d`，artifact `15301163326`。下一步：RAM-only 加载修正版 Stage3、重跑只读 `mgt-check`；PASS 后才进行 direct-cable isolated DHCP/HTTP test.
 3. **P4-1 DHCP Client/Ping 实机收尾**：仍需确认 `autoload=n` 后 DHCP-only、Ping success/failure/timeout 和 timeout 后接口恢复；测试不与 Web/DHCP Server 并行，不调用 `saveenv`。
 4. **P5-3 浏览器实机验收**：响应式只读仪表盘已通过 Host 33 scenarios/153 assertions、Cavium N32 compile/link、完整 U-Boot final link。Artifact `15297659006`，1,404,616 bytes，SHA-256 `80634e53de57b4c999808994de965f19f3cd943bf3836d5f1e57dc0d0feb2696`。待 RAM-loaded U-Boot 浏览器检查桌面/移动布局、主题切换和 30 秒刷新。
 5. **P11 集成回归与发布**：功能矩阵、测试计划、构建产物/哈希、用户说明与遗留风险整理。
