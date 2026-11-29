@@ -246,3 +246,22 @@ See `reports/pa220/P4-2/IMPLEMENTATION.md` for the generated patch hash and Host
 ### 当前状态
 
 **HOST CORE IMPLEMENTED / TARGET VALIDATION IN PROGRESS / NETWORK INTEGRATION NOT STARTED.** 独立 lease/parser core 与 Host fixture 已提交；Actions Host suite 60 assertions / 0 failures。下一步完成 pinned Cavium N32 object audit，再接入 `pa220 web` 单一事件循环；不得复制 uBootKit `dhcpd.c` 的有缺陷租约分配器。
+
+
+## 14. P4-6 DHCP Server core review — continuation checkpoint (2026-11-29)
+
+The existing pure packet/lease core and Host fixture were reviewed before integration; no repeated Host test run is claimed in this checkpoint.
+
+**Core behaviors confirmed by source review:**
+- Config validation requires a contiguous /1–/30 mask, server/pool in one subnet, excludes network/broadcast and server address from pool, lease 1–86400 s, and pool size ≤8.
+- Packet processing bounds packet length (240–576), reply capacity (≥264), UDP ports (68→67), BOOTP request fields, Ethernet chaddr unicast, DHCP cookie and option parsing; unknown options are skipped, duplicate recognized options/malformed lengths/end marker are rejected.
+- Lease state is bounded to 8 records; expiry uses wrap-safe signed timer comparison; OFFER allocation, ACK conflict checks, RELEASE and DECLINE are represented in core.
+- No dynamic allocation is used by the pure core.
+
+**Integration gates before enabling service:**
+1. Target workflow must pass for the exact branch head: fixed source checkout, GCC 4.7/N32 object ELF, undefined-symbol and stack-usage audit. This review does not infer that the workflow ran or passed.
+2. The packet core is not a network service yet: no socket/UDP adapter, MGT-only interface binding, service lifecycle, or event-loop integration is evidenced by these two files. DHCP must remain disabled until those layers and isolation checks are complete.
+3. Review integration semantics for DHCP REQUEST server-id handling (SELECTING vs INIT-REBOOT vs RENEWING) before live test. Current core permits some requests without server-id and applies one broad request path; adapter/phase-aware validation should be explicit and covered by Host fixtures.
+4. Real-device test must use the dedicated MGT port directly connected to an isolated host with no upstream DHCP; test remains sequential with Web/TCP services and RAM-only settings, no `saveenv`.
+
+Status: core review recorded; target object/N32 link/full U-Boot link and adapter integration remain unverified/pending.
