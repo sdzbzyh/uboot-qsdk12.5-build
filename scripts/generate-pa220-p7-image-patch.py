@@ -29,7 +29,7 @@ def main():
     fn_body = bs[fn_start:cmd_start]
     fn_body = replace_once(fn_body,dispatch,dispatch_new,"pa220 image preview dispatch")
     bs = bs[:fn_start] + fn_body + bs[cmd_start:]
-    bs=replace_once(bs,"U_BOOT_CMD(pa220, 2, 1, do_pa220,","U_BOOT_CMD(pa220, 3, 1, do_pa220,","pa220 maxargs")
+    bs=replace_once(bs,"U_BOOT_CMD(pa220, 3, 1, do_pa220,","U_BOOT_CMD(pa220, 4, 1, do_pa220,","pa220 maxargs")
     ms=replace_once(ms,"COBJS\t= $(BOARD)_board.o","COBJS\t= $(BOARD)_board.o pa220_image.o","board object integration")
     with tempfile.TemporaryDirectory() as td:
         env=os.environ.copy(); env["GIT_INDEX_FILE"]=str(pathlib.Path(td)/"index")

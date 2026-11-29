@@ -178,7 +178,7 @@ static int pa220_install_dry_run_cmd(int dev)
 	return CMD_RET_USAGE;'''
     body=once(body,"\treturn CMD_RET_USAGE;",dispatch,"partition command dispatch")
     bs=bs[:fn_start]+body+bs[cmd_start:]
-    bs=once(bs,"U_BOOT_CMD(pa220, 3, 1, do_pa220,","U_BOOT_CMD(pa220, 4, 1, do_pa220,","pa220 maxargs")
+    bs=once(bs,"U_BOOT_CMD(pa220, 4, 1, do_pa220,","U_BOOT_CMD(pa220, 5, 1, do_pa220,","pa220 maxargs")
     ms=once(ms,"COBJS\t= $(BOARD)_board.o pa220_image.o",
             "COBJS\t= $(BOARD)_board.o pa220_image.o pa220_partition.o pa220_install_plan.o",
             "partition object integration")

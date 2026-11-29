@@ -9,6 +9,10 @@ on:
       - 'u-boot/include/net/**'
       - 'patches/pa220/**'
       - 'scripts/generate-pa220-p5-2c-makefile-patch.py'
+      - 'build-pa220.sh'
+      - 'scripts/generate-pa220-p4-6-dhcpd-command-patch.py'
+      - 'scripts/generate-pa220-p7-image-patch.py'
+      - 'scripts/generate-pa220-p7-partition-patch.py'
   workflow_dispatch:
 permissions:
   contents: read
