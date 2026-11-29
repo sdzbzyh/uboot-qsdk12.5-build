@@ -1,4 +1,4 @@
    text	   data	    bss	    dec	    hex	filename
-   8228	      0	      0	   8228	   2024	/home/runner/work/_temp/pa220-source/u-boot/net/http_handler.o
+   7588	      0	      0	   7588	   1da4	/home/runner/work/_temp/pa220-source/u-boot/net/http_handler.o
     524	      0	      0	    524	    20c	/home/runner/work/_temp/pa220-source/u-boot/net/http_handler_uboot.o
-  11856	      0	      0	  11856	   2e50	reports/pa220/P5-2B/http-handler-linked.o
+  11216	      0	      0	  11216	   2bd0	reports/pa220/P5-2B/http-handler-linked.o

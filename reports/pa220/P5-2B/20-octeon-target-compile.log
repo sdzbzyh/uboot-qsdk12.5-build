@@ -1,9 +1,9 @@
-UTC=2026-11-29T05:18:53Z
-INTEGRATION_COMMIT=095aced588c9766e627de08bc978ab43e3b9811c
+UTC=2026-11-29T05:31:11Z
+INTEGRATION_COMMIT=4a96ed43aa84f4542e6da4ef16a3109149c9cc11
 PA220_SOURCE_PIN=801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8
-8daa683634420e3566394fee4f1bb079ff7ca7ca1f501f284376ae0fca1876b9  u-boot/net/http_handler.c
+799a675eed8d35bbc24c95bd70e1ea8857d5b75de7bbb887caa704ad243583e5  u-boot/net/http_handler.c
 9004a5ff7caffc2ef9613667985fc6e9b329af857c15fa24f494a19e1254c7e5  u-boot/net/http_handler_uboot.c
-4106fad11f2e9151a3a173a4330b2104b770e3f189496557ec1cc73ae31bad68  u-boot/include/net/http_handler.h
+bbcc892c54bfcafc87096480fc3938dd5e86f2fa2863c6fbb60025cca9f097f5  u-boot/include/net/http_handler.h
 octeon-sdk-5.1.0-tools-gcc-4.7.tar.gz: OK
 mips64-octeon-linux-gnu-gcc (Cavium Inc. Version: SDK_BUILD build 52) 4.7.0
 Copyright (C) 2012 Free Software Foundation, Inc.
@@ -247,7 +247,7 @@ ELF Header:
   Version:                           0x1
   Entry point address:               0x0
   Start of program headers:          0 (bytes into file)
-  Start of section headers:          53956 (bytes into file)
+  Start of section headers:          53320 (bytes into file)
   Flags:                             0x808b0025, noreorder, cpic, abi2, octeon, mips64r2
   Size of this header:               52 (bytes)
   Size of program headers:           0 (bytes)
@@ -263,9 +263,9 @@ ELF Header:
          U memmove
          U memset
    text	   data	    bss	    dec	    hex	filename
-   8228	      0	      0	   8228	   2024	/home/runner/work/_temp/pa220-source/u-boot/net/http_handler.o
+   7588	      0	      0	   7588	   1da4	/home/runner/work/_temp/pa220-source/u-boot/net/http_handler.o
     524	      0	      0	    524	    20c	/home/runner/work/_temp/pa220-source/u-boot/net/http_handler_uboot.o
-  11856	      0	      0	  11856	   2e50	reports/pa220/P5-2B/http-handler-linked.o
+  11216	      0	      0	  11216	   2bd0	reports/pa220/P5-2B/http-handler-linked.o
 make: Entering directory '/home/runner/work/_temp/pa220-source/u-boot'
 mips64-octeon-linux-gnu-gcc  -g  -Os  -ffunction-sections -fdata-sections -D__KERNEL__ -DCONFIG_SYS_TEXT_BASE=0xC0000000 -I/home/runner/work/_temp/pa220-source/u-boot/include -fno-builtin -ffreestanding -nostdinc -isystem /home/runner/work/_temp/octeon-sdk/tools-gcc-4.7/bin/../lib/gcc/mips64-octeon-linux-gnu/4.7.0/include -pipe -DCONFIG_MIPS -D__MIPS__ -G 0 -mabicalls -mabi=n32 -msoft-float -D__MIPS64__ -EB -mabi=n32 -DCVMX_ENABLE_CSR_ADDRESS_CHECKING=0 -finline-functions -finline-functions-called-once -fearly-inlining -finline-small-functions -fmerge-all-constants -mtune=octeon2 -Os -Wdeclaration-after-statement -std=gnu90 -Wno-long-long -mno-check-zero-division -mtune=octeon2 -finline -ffunction-sections -fdata-sections -ftree-pre -fno-asynchronous-unwind-tables -DCVMX_ENABLE_PARAMETER_CHECKING=0 -DCVMX_ENABLE_DEBUG_PRINTS=1 -Wall -Wstrict-prototypes -fno-stack-protector -Wno-format-nonliteral -Wno-format-security -fstack-usage     -o net/http_handler_size.o net/http_handler_size.c -c
 In file included from /home/runner/work/_temp/pa220-source/u-boot/include/config.h:8:0,
@@ -320,20 +320,20 @@ In file included from /home/runner/work/_temp/pa220-source/u-boot/include/config
 /home/runner/work/_temp/pa220-source/u-boot/include/configs/octeon_pa220.h:15:0: note: this is the location of the previous definition
 make: Leaving directory '/home/runner/work/_temp/pa220-source/u-boot'
 000000b8 000000b8 C pa220_http_handler_info_size
-00000900 00000900 C pa220_http_handler_response
-http_handler.c:87:12:bounded_length	0	static
-http_handler.c:381:12:header_cstr	48	static
-http_handler.c:191:12:string_equal	32	static
-http_handler.c:100:13:writer_bytes	32	static
-http_handler.c:117:13:writer_u64	80	static
-http_handler.c:110:13:writer_cstr	32	static
-http_handler.c:182:13:writer_ip	48	static
-http_handler.c:152:13:writer_html_string	64	static
-http_handler.c:170:13:writer_mac	80	static
-http_handler.c:128:13:writer_json_string	96	static
-http_handler.c:388:12:header_u64	96	static
-http_handler.c:401:12:build_response	288	static
-http_handler.c:431:5:http_handler_build	2256	static
+000005b4 000005b4 C pa220_http_handler_response
+http_handler.c:74:12:bounded_length	0	static
+http_handler.c:367:12:header_cstr	48	static
+http_handler.c:178:12:string_equal	32	static
+http_handler.c:87:13:writer_bytes	32	static
+http_handler.c:104:13:writer_u64	80	static
+http_handler.c:97:13:writer_cstr	32	static
+http_handler.c:169:13:writer_ip	48	static
+http_handler.c:139:13:writer_html_string	64	static
+http_handler.c:157:13:writer_mac	80	static
+http_handler.c:115:13:writer_json_string	96	static
+http_handler.c:374:12:header_u64	96	static
+http_handler.c:387:12:build_response	288	static
+http_handler.c:417:5:http_handler_build	1424	static
 http_handler_uboot.c:12:5:http_handler_get_device_info	32	static
-5d5cf170af9d4126b21d3ca90bf822771ee55bd8e421fb77a85fff7d01198b18  reports/pa220/P5-2B/http-handler-linked.o
+2538d373c866de1d15cfeb61b24209463dc99270b593209fe2e5622cdeed8816  reports/pa220/P5-2B/http-handler-linked.o
 TARGET_COMPILE_AND_N32_RELOCATABLE_LINK=PASS
