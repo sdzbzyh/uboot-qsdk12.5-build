@@ -33,6 +33,8 @@ UBOOT="$BASE_DIR/u-boot"
 cp "$ROOT_DIR/u-boot/common/cmd_pa220_web.c" "$UBOOT/common/cmd_pa220_web.c"
 cp "$ROOT_DIR/u-boot/net/tcp_ipv4_tx.c" "$UBOOT/net/tcp_ipv4_tx.c"
 cp "$ROOT_DIR/u-boot/include/net/tcp_ipv4_tx.h" "$UBOOT/include/net/tcp_ipv4_tx.h"
+cp "$ROOT_DIR/u-boot/net/pa220_dhcpd_adapter.c" "$UBOOT/net/pa220_dhcpd_adapter.c"
+cp "$ROOT_DIR/u-boot/include/net/pa220_dhcpd_adapter.h" "$UBOOT/include/net/pa220_dhcpd_adapter.h"
 
 python3 - "$UBOOT/include/net.h" "$UBOOT/net/net.c" "$UBOOT/net/Makefile" "$UBOOT/net/tcp.c" <<'PY'
 import re
