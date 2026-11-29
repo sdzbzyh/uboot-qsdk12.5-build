@@ -9,12 +9,6 @@
 static unsigned int assertions;
 static unsigned int failures;
 
-static uint32_t ip(const char *unused)
-{
-	(void)unused;
-	return 0;
-}
-
 static void put32(uint8_t *p, uint32_t v)
 {
 	p[0] = (uint8_t)(v >> 24);
@@ -158,7 +152,7 @@ static void test_discover_request(void)
 		      &reply_len, &dst) == PA220_DHCPD_REPLY);
 	CHECK(reply_type(reply, reply_len) == 5);
 	CHECK(get32(reply + 16) == c.pool_start);
-	CHECK(get32(reply + 240 + 3 + 6 + 3) == c.lease_seconds);
+	CHECK(get32(reply + 240 + 3 + 6 + 2) == c.lease_seconds);
 }
 
 static void test_wrong_server_and_conflicts(void)

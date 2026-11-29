@@ -51,7 +51,7 @@ static int ip_is_unicast(uint32_t ip)
 {
 	uint8_t first = (uint8_t)(ip >> 24);
 
-	if (!ip || ip == 0xffffffffU || first == 127 || first >= 224)
+	if (!ip || ip == 0xffffffffU || first == 0 || first == 127 || first >= 224)
 		return 0;
 	return 1;
 }
@@ -283,9 +283,10 @@ static int make_reply(const struct pa220_dhcpd_state *state,
 	reply[2] = request[2];
 	memcpy(reply + 4, request + 4, 4);
 	memcpy(reply + 10, request + 10, 2);
-	memcpy(reply + 12, request + 12, 4);
-	if (message_type != DHCP_NAK)
+	if (message_type != DHCP_NAK) {
+		memcpy(reply + 12, request + 12, 4);
 		write_be32(reply + 16, offered_ip);
+	}
 	memcpy(reply + 28, request + 28, 16);
 	write_be32(reply + 236, DHCP_COOKIE);
 
