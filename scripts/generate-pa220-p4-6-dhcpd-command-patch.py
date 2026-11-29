@@ -39,24 +39,24 @@ def main():
     replace_once(
         board,
         'if (argc == 2 && !strcmp(argv[1], "web"))',
-        'if ((argc == 2 || (argc == 3 &&\n'
-        '    (!strcmp(argv[2], "dhcpd") || !strcmp(argv[2], "mgt-check")))) &&\n'
+        'if ((argc == 2 || (argc == 3 &&\\n'
+        '    (!strcmp(argv[2], "dhcpd") || !strcmp(argv[2], "mgt-check")))) &&\\n'
         '    !strcmp(argv[1], "web"))'
     )
     replace_once(board, 'U_BOOT_CMD(pa220, 2, 1, do_pa220,',
                  'U_BOOT_CMD(pa220, 3, 1, do_pa220,')
     replace_once(
-    replace_once(
         board,
         '#define PA220_WEB_HELP "\\npa220 web     - run the foreground TCP/Web lifecycle"',
-        '#define PA220_WEB_HELP "\\npa220 web [dhcpd|mgt-check] - HTTP service; dhcpd enables MGT DHCP, mgt-check is read-only'
+        '#define PA220_WEB_HELP "\\npa220 web [dhcpd|mgt-check] - HTTP service; dhcpd enables MGT DHCP, mgt-check is read-only"'
     )
+    patch = run(root, "diff", "--no-ext-diff", "--no-renames", "--binary",
                 "--", str(BOARD))
     if not patch:
-        raise RuntimeError("DHCP command-dispatch patch is unexpectedly empty")
+        raise RuntimeError("generated command-dispatch patch is unexpectedly empty")
     output = pathlib.Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(patch + "\n")
+    output.write_text(patch + "\\n")
     for required in ("U_BOOT_CMD(pa220, 3",
                      '!strcmp(argv[2], "dhcpd")',
                      '!strcmp(argv[2], "mgt-check")',
@@ -66,7 +66,7 @@ def main():
     print(f"PIN={PIN}")
     print(f"PATCH={output}")
     print(f"PATCH_SHA256={hashlib.sha256(output.read_bytes()).hexdigest()}")
-    print("COMMAND=pa220 web dhcpd")
+    print("COMMANDS=pa220 web; pa220 web dhcpd; pa220 web mgt-check")
     print("DIFF_GENERATED_BY=git diff --binary")
     return 0
 
