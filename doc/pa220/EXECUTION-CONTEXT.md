@@ -242,8 +242,8 @@ P7-3B dry-run live acceptance 已通过，实际根分区/内核路径与旧板�
 
 - Remote branch HEAD was re-read before this continuation: `b097dfed03ffbbe80fc9f9526cdf4972ec6d0e82`.
 - The latest P4-6 target workflow `.github/workflows/pa220-p4-6-dhcpd.yml` includes pinned SDK object compile, N32 relocatable link, undefined-symbol/allocation-symbol audit, size and stack usage capture, and SHA-256 evidence. Its target result has not been verified.
-- GitHub commit status queried for `b097dfed03ffbbe80fc9f9526cdf4972ec6d0e82`: `pending`, zero reported statuses; check-runs endpoint returned zero check-runs. The prior target-workflow commit `b3edfc3ae3c78ac109a852f08f13dca9c2967a3d` also reports `pending` with zero statuses. Do not call this PASS or infer the Actions jobs completed.
-- Do not repeat the DHCP core Host fixture or source review already recorded. Next gate is confirmation of the exact target object/N32 link result; only after that proceed to the adapter and single-loop integration. No DHCP service/network test or device boot is initiated in this checkpoint.
+- **Correction to prior status note:** the P4-6 workflow did run; the commit status/check-runs connector was incomplete. Direct Actions run listing confirmed workflow `46235348245` for commit `b3edfc3ae3c78ac109a852f08f13dca9c2967a3d` SUCCESS; both Host and `octeon-target` jobs completed successfully.
+- P4-6 core target gate is closed. Next implementation unit is the separate bounded UDP adapter and adapter Host tests, followed by integration into the existing foreground `pa220 web` lifecycle. Preserve single-loop ownership; do not activate service or run DHCP networking before interface identity/link-state runtime read-only proof and isolated test plan.
 - P5-3 browser layout test remains physical-device/browser dependent; no new device test is claimed.
 
 
