@@ -46,7 +46,7 @@
 ### 当前独立工作顺序（2026-11-29 重核）
 
 1. **P7-3B 主体验收已关闭**：实机 `pa220 install dry-run 0` PASS，预期 fail-closed（DOS/MBR READ_ONLY、NO_APPROVED_MANIFEST、UNMAPPED、actions=NONE）。不重复测试；报告中原有 Linux boot follow-up 已由 D-028 覆盖/暂停。
-2. **P4-6 DHCP Server 持续推进**：独立 lease/parser core 与 Host fixture 已完成（60 assertions/0 failures）；下一门是固定 Cavium SDK 5.1.0/GCC 4.7.0 目标对象/N32 link/full U-Boot build 审计，再接入 `pa220 web` 单一前台事件循环。当前不启动服务或触发网络测试；实机必须在专用 MGT 口直连、无上游 DHCP 的隔离环境中验证。
+2. **P4-6 DHCP Server**：core + UDP adapter Host/ASan/UBSan（71 core + 22 adapter assertions，0 failures）及 core/adapter Cavium object + N32 link PASS。修复 DHCP TX payload 缺失；adapter dispatch 会过滤 upstream DHCP OFFER/ACK；volatile network environment restoration 已实现。完整 U-Boot build at commit `17d80d27` PASS；`net_init()` cleanup refresh 最终构建 commit `d9a7fdd5` 仍在 Actions run `46237579012` 验证。下一步：确认 full build，再做只读 `eth list` / MGT link proof，随后隔离直连 DHCP 测试。接口证明前不启动 DHCP、不接入有 upstream DHCP 的网络。
 3. **P4-1 DHCP Client/Ping 实机收尾**：仍需确认 `autoload=n` 后 DHCP-only、Ping success/failure/timeout 和 timeout 后接口恢复；测试不与 Web/DHCP Server 并行，不调用 `saveenv`。
 4. **P5-3 浏览器实机验收**：响应式只读仪表盘已通过 Host 33 scenarios/153 assertions、Cavium N32 compile/link、完整 U-Boot final link。Artifact `15297659006`，1,404,616 bytes，SHA-256 `80634e53de57b4c999808994de965f19f3cd943bf3836d5f1e57dc0d0feb2696`。待 RAM-loaded U-Boot 浏览器检查桌面/移动布局、主题切换和 30 秒刷新。
 5. **P11 集成回归与发布**：功能矩阵、测试计划、构建产物/哈希、用户说明与遗留风险整理。
@@ -253,3 +253,14 @@ P7-3B dry-run live acceptance 已通过，实际根分区/内核路径与旧板�
 - Target artifact `15299478204`, ZIP SHA-256 `7d5bed41f95cfa9f5c4a4b723821a34d77c8c1ad747ede30218488eb04698458`. Object size text 3216 bytes, data/BSS zero; only undefined symbols memcmp/memcpy/memset. Largest stack frame 128 bytes; observed nested call chain estimate 240 bytes.
 - This closes the **core host+target compile gate only**. It does not prove adapter compile, full U-Boot link, MGT runtime availability, service behavior, or physical DHCP lease.
 - Next: implement a separate bounded UDP adapter and Host adapter tests; keep it opt-in, fail-closed on interface identity, avoid NetLoop/handler competition. Before actual activation require read-only runtime proof that dedicated MGT device is registered and link state can be queried. No device boot or persistent writes.
+
+
+## 2026-11-29 P4-6 UDP adapter recovery checkpoint
+
+- Current branch latest before this doc update: `2c1b2098b89640debd1ef8170089e789e9279c45`; this document update is the only change after that checkpoint.
+- Core/adapter Host run `46237602933`: core 71 assertions; adapter 22 assertions, both 0 failures; adapter regular and ASan/UBSan runs PASS.
+- Core+adapter target run `46237578995`: pinned SDK 5.1.0 / GCC 4.7.0 object compile, N32 link, no allocation-symbol audit PASS; artifact `15300037676`.
+- Full U-Boot build with DHCP UDP dispatcher and volatile environment cleanup run `46237564739` PASS. The final refresh of volatile network globals after cleanup is being rechecked by run `46237579012` at commit `d9a7fdd5`.
+- Report: `reports/pa220/P4-6/DHCP-ADAPTER-IMPLEMENTATION.md`.
+- Confirmed implementation details: DHCP replies are copied into `NetTxPacket` after native Ethernet/IP/UDP header offset; DHCP-related ports are intercepted; upstream OFFER/ACK is not forwarded to previous UDP handler; unrelated UDP traffic is forwarded; `pa220 web dhcpd` is opt-in and octmgmt0-only; `ethact/ipaddr/netmask` are restored at exit without `saveenv`.
+- No device-side DHCP activation/test has occurred. Next must be read-only device interface registration/link proof; only then isolated direct-cable test. No PAN-OS boot or persistent writes.
