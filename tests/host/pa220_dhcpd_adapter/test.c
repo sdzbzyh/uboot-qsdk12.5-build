@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\\n", __LINE__, #x); return 1; } assertions++; } while (0)
+#define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } assertions++; } while (0)
 
 int main(void)
 {
@@ -25,6 +25,6 @@ int main(void)
 					 NULL, sizeof(payload)) == -1);
 	CHECK(pa220_dhcpd_tx_payload_copy(frame, sizeof(frame), 0,
 					 payload, 0) == -1);
-	printf("DHCP adapter payload-copy: %u assertions, 0 failures\\n", assertions);
+	printf("DHCP adapter payload-copy: %u assertions, 0 failures\n", assertions);
 	return 0;
 }
