@@ -3,7 +3,7 @@
 - Date: 2026-11-29
 - Branch: `feature/pa220-ubootkit-web`
 - Fixed PA-220 source: `801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8`
-- Current integration checkpoint before this report update: `36afd6b20bb42ea606febfc93f479b4e4e7d40f2`
+- Current integration checkpoint before this report update: `38e87a30a6e93effbc5a99bf1aff6cee09bba62b`
 - Result: **Host core + adapter tests PASS; Cavium object + N32 link PASS; full U-Boot integration build PASS after volatile environment cleanup and network-global refresh. DHCP remains opt-in and has not been activated on the device.**
 
 ## Defect found during adapter review
@@ -21,6 +21,7 @@ The DHCP packet/lease core produced OFFER/ACK payloads, but the production callb
   - Runtime `ethact`, `ipaddr`, and `netmask` are captured/restored on cleanup. Missing original variables are removed again (volatile `setenv(name,NULL)`); no `saveenv`.
   - After restoring the selected interface/environment, `net_init()` refreshes the volatile network globals.
 - Build integration stages adapter source/header; Makefile generator adds adapter object; full-build workflow checks its object, N32 link, final symbol, and stack-usage report.
+- Added `pa220 web mgt-check`: read-only, does not select/init the interface or start DHCP. It verifies named `octmgmt0` registration and a nonzero/nonbroadcast/unicast MAC, and explicitly does **not** claim link-state proof.
 
 ## Host test
 
@@ -54,8 +55,8 @@ Earlier target gate `46237059750` also passed before UDP dispatch was factored i
 
 ## Remaining gates
 
-1. Confirm final full integration build after cleanup/network-global refresh.
-2. Read-only device inventory of registered Ethernet devices and runtime MGT link/interface identity; no network service activation yet.
+1. Confirm final full integration build after MGT preflight and multicast-MAC fail-closed check.
+2. Run `pa220 web mgt-check` from RAM-loaded U-Boot; this is read-only registration/MAC proof only. Runtime link and physical cable remain unverified.
 3. Prepare direct-cable isolated MGT test, with host DHCP client and packet capture. Never connect this test port to an upstream DHCP-enabled network.
 4. Run only after device interface proof; stop service with Ctrl-C, verify volatile environment restoration, then power off. No saveenv or persistent writes.
 5. DHCP lease/options are intentionally minimal: current server provides IP lease, subnet mask, server ID, and lease duration. Router/DNS options are not yet advertised.
