@@ -111,7 +111,7 @@ jobs:
             fi
             echo "EXTRACT_RC=$EXTRACT_RC"
             if [ "$EXTRACT_RC" -eq 0 ]; then
-              GCC_PATH=$(find "$RUNNER_TEMP/octeon-sdk" -path '*/bin/mips64-octeon-linux-gnu-gcc' -print -quit)
+              GCC_PATH=$(find "$RUNNER_TEMP/octeon-sdk" -path '*/bin/mips64-octeon-linux-gnu-gcc' ! -path '*/sys-root/*' -print -quit)
             else
               GCC_PATH=""
             fi

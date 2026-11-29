@@ -35,7 +35,7 @@ jobs:
           A=$(find "$D" -maxdepth 1 -type f -name '*.tar.gz' -print -quit)
           test -n "$A"
           tar -xzf "$A" -C "$S"
-          GCC=$(find "$S" -path '*/bin/mips64-octeon-linux-gnu-gcc' -print -quit)
+          GCC=$(find "$S" -path '*/bin/mips64-octeon-linux-gnu-gcc' ! -path '*/sys-root/*' -print -quit)
           test -n "$GCC"
           TC=$(dirname "$(dirname "$GCC")")
           echo "OCTEON_TOOLCHAIN=$TC" >> "$GITHUB_ENV"
