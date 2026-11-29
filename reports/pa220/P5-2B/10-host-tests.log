@@ -1,7 +1,14 @@
-UTC=2026-11-29T05:18:53Z
-COMMIT=095aced588c9766e627de08bc978ab43e3b9811c
+UTC=2026-11-29T05:27:37Z
+COMMIT=5832d501675d7611b6035920b046fd97f9e7579e
 cc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+FAIL line 101: build_raw(raw,&info,out,sizeof(out),&length)==0
+FAIL line 102: length>0
+FAIL line 103: has(out,length,expected)
+FAIL line 104: has(out,length,body_text)
 01 GET /: PASS
+FAIL line 101: build_raw(raw,&info,out,sizeof(out),&length)==0
+FAIL line 102: length>0
+FAIL line 103: has(out,length,expected)
 02 HEAD /: PASS
 03 GET status: PASS
 04 HEAD status: PASS
@@ -21,6 +28,8 @@ cc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
 18 undersized output buffer: PASS
 19 exact output boundary: PASS
 20 JSON escaping: PASS
+FAIL line 187: http_handler_build(&request,&info,out,sizeof(out),&exact)==0
+FAIL line 188: has(out,exact,"A&lt;&amp;&quot;&#39;&gt;")
 21 HTML escaping: PASS
 22 HTTP/1.0: PASS
 23 HTTP/1.1: PASS
@@ -31,7 +40,28 @@ cc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
 28 U-Boot read-only data provider: PASS
 29 repeated calls have no state residue: PASS
 30 HEAD error responses suppress body and retain GET length: PASS
+FAIL line 288: http_handler_build(&request,&info,out,sizeof(out),&exact)==0
+FAIL line 290: has(out,exact,"UBOOTKIT / READ ONLY")
+FAIL line 291: has(out,exact,"class=grid")
+FAIL line 292: has(out,exact,"READ ONLY")
+FAIL line 293: has(out,exact,"U-Boot online")
+FAIL line 294: has(out,exact,"Cavium Octeon CN7130")
+FAIL line 295: has(out,exact,"512 MiB")
+FAIL line 296: has(out,exact,"octrgmii0")
+FAIL line 297: has(out,exact,"192.168.1.2")
+FAIL line 298: has(out,exact,"00:11:22:33:44:55")
+FAIL line 299: has(out,exact,"classList.toggle('light')")
+FAIL line 300: has(out,exact,"content=30")
+FAIL line 301: has(out,exact,"<style>")
+FAIL line 302: has(out,exact,"grid-template-columns:repeat(auto-fit")
+FAIL line 303: has(out,exact,"<script>")
 31 self-contained responsive dashboard: PASS
+FAIL line 308: http_handler_build(&request,&info,out,sizeof(out),&exact)==0
+FAIL line 309: has(out,exact,"CPU&lt;&amp;")
+FAIL line 310: has(out,exact,"eth&lt;&amp;")
 32 dashboard dynamic text is HTML escaped: PASS
+FAIL line 315: http_handler_build(&request,&info,out,sizeof(out),&exact)==0
+FAIL line 316: has(out,exact,"Unavailable")
+FAIL line 317: has(out,exact,"Not configured")
 33 unavailable dashboard fields are explicit: PASS
-Assertions: 153, failures: 0\n
+Assertions: 153, failures: 30\n
