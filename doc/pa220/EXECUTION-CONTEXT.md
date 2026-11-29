@@ -245,3 +245,11 @@ P7-3B dry-run live acceptance 已通过，实际根分区/内核路径与旧板�
 - GitHub commit status queried for `b097dfed03ffbbe80fc9f9526cdf4972ec6d0e82`: `pending`, zero reported statuses; check-runs endpoint returned zero check-runs. The prior target-workflow commit `b3edfc3ae3c78ac109a852f08f13dca9c2967a3d` also reports `pending` with zero statuses. Do not call this PASS or infer the Actions jobs completed.
 - Do not repeat the DHCP core Host fixture or source review already recorded. Next gate is confirmation of the exact target object/N32 link result; only after that proceed to the adapter and single-loop integration. No DHCP service/network test or device boot is initiated in this checkpoint.
 - P5-3 browser layout test remains physical-device/browser dependent; no new device test is claimed.
+
+
+## 2026-11-29 P4-6 Target Gate evidence confirmed
+
+- Workflow run `46235348245` completed SUCCESS for source commit `b3edfc3ae3c78ac109a852f08f13dca9c2967a3d`. Both Host and octeon-target jobs passed. Host: 71 assertions / 0 failures. Target: pinned SDK 5.1.0 GCC 4.7.0 compiled core object and N32 relocatable link, object/N32 symbol audit and SHA-256 passed.
+- Target artifact `15299478204`, ZIP SHA-256 `7d5bed41f95cfa9f5c4a4b723821a34d77c8c1ad747ede30218488eb04698458`. Object size text 3216 bytes, data/BSS zero; only undefined symbols memcmp/memcpy/memset. Largest stack frame 128 bytes; observed nested call chain estimate 240 bytes.
+- This closes the **core host+target compile gate only**. It does not prove adapter compile, full U-Boot link, MGT runtime availability, service behavior, or physical DHCP lease.
+- Next: implement a separate bounded UDP adapter and Host adapter tests; keep it opt-in, fail-closed on interface identity, avoid NetLoop/handler competition. Before actual activation require read-only runtime proof that dedicated MGT device is registered and link state can be queried. No device boot or persistent writes.
