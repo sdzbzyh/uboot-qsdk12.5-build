@@ -75,6 +75,12 @@ jobs:
           cp "$U/net/pa220_dhcpd_core.su" "$R/14-stack-usage.su"
           "$GCC" -mabi=n32 -mabicalls -msoft-float -G 0 -nostdlib -Wl,-r "$U/net/pa220_dhcpd_core.o" -o "$R/15-dhcpd-core-n32.o"
           "$TC/bin/mips64-octeon-linux-gnu-readelf" -h "$R/15-dhcpd-core-n32.o" | tee "$R/16-linked-elf-header.txt"
+          "$TC/bin/mips64-octeon-linux-gnu-nm" -u "$R/15-dhcpd-core-n32.o" | tee "$R/16-linked-undefined-symbols.txt"
+          if grep -E '(^|[[:space:]])(malloc|calloc|realloc|free)(@|$)' "$R/16-linked-undefined-symbols.txt"; then
+            echo "unexpected allocation symbol in N32 linked core" >&2
+            exit 1
+          fi
+          "$TC/bin/mips64-octeon-linux-gnu-size" "$R/15-dhcpd-core-n32.o" | tee "$R/16-linked-size.txt"
           sha256sum "$U/net/pa220_dhcpd_core.o" "$R/15-dhcpd-core-n32.o" | tee "$R/17-sha256.txt"
           echo "P4_6_OCTEON_OBJECT_AND_N32_LINK=PASS" | tee "$R/18-result.txt"
       - uses: actions/upload-artifact@v4
