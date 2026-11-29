@@ -52,6 +52,7 @@ jobs:
           test -n "$GCC"
           TC=$(dirname "$(dirname "$GCC")")
           echo "$TC/bin" >> "$GITHUB_PATH"
+          export PATH="$TC/bin:$PATH"
           "$GCC" --version | tee "$R/10-compiler-version.txt"
           git clone --no-checkout https://github.com/IronDemiGod/pa220-openwrt.git "$RUNNER_TEMP/pa220-source"
           git -C "$RUNNER_TEMP/pa220-source" checkout --detach 801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8
@@ -70,7 +71,7 @@ jobs:
           fi
           "$TC/bin/mips64-octeon-linux-gnu-size" "$U/net/pa220_dhcpd_core.o" | tee "$R/13-object-size.txt"
           cp "$U/net/pa220_dhcpd_core.su" "$R/14-stack-usage.su"
-          "$TC/bin/mips64-octeon-linux-gnu-ld" -G 0 -static -n -nostdlib -m elf32btsmipn32 -r "$U/net/pa220_dhcpd_core.o" -o "$R/15-dhcpd-core-n32.o"
+          "$GCC" -mabi=n32 -mabicalls -msoft-float -G 0 -nostdlib -Wl,-r "$U/net/pa220_dhcpd_core.o" -o "$R/15-dhcpd-core-n32.o"
           "$TC/bin/mips64-octeon-linux-gnu-readelf" -h "$R/15-dhcpd-core-n32.o" | tee "$R/16-linked-elf-header.txt"
           sha256sum "$U/net/pa220_dhcpd_core.o" "$R/15-dhcpd-core-n32.o" | tee "$R/17-sha256.txt"
           echo "P4_6_OCTEON_OBJECT_AND_N32_LINK=PASS" | tee "$R/18-result.txt"
