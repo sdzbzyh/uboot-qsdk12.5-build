@@ -26,3 +26,56 @@ jobs:
       - uses: actions/checkout@v4
       - name: Compile and run DHCP packet/lease core fixtures
         run: tests/host/pa220_dhcpd_core/run.sh
+
+  octeon-target:
+    needs: host
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download pinned Cavium SDK and compile PA-220 N32 object
+        env:
+          GH_TOKEN: ${{ secrets.OCTEON_SDK_READ_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/octeon-download"
+          S="$RUNNER_TEMP/octeon-sdk"
+          R=reports/pa220/P4-6
+          mkdir -p "$D" "$S" "$R"
+          test -n "$GH_TOKEN"
+          gh release download octeon-sdk-5.1.0 --repo sdzbzyh/pa220-toolchains --pattern '*.tar.gz' --pattern '*.sha256' --dir "$D"
+          (cd "$D" && sha256sum -c ./*.sha256)
+          A=$(find "$D" -maxdepth 1 -type f -name '*.tar.gz' -print -quit)
+          test -n "$A"
+          tar -xzf "$A" -C "$S"
+          GCC=$(find "$S" -path '*/bin/mips64-octeon-linux-gnu-gcc' ! -path '*/sys-root/*' -print -quit)
+          test -n "$GCC"
+          TC=$(dirname "$(dirname "$GCC")")
+          echo "$TC/bin" >> "$GITHUB_PATH"
+          "$GCC" --version | tee "$R/10-compiler-version.txt"
+          git clone --no-checkout https://github.com/IronDemiGod/pa220-openwrt.git "$RUNNER_TEMP/pa220-source"
+          git -C "$RUNNER_TEMP/pa220-source" checkout --detach 801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8
+          test "$(git -C "$RUNNER_TEMP/pa220-source" rev-parse HEAD)" = 801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8
+          U="$RUNNER_TEMP/pa220-source/u-boot"
+          cp u-boot/net/pa220_dhcpd_core.c "$U/net/pa220_dhcpd_core.c"
+          cp u-boot/include/net/pa220_dhcpd_core.h "$U/include/net/pa220_dhcpd_core.h"
+          make -C "$U" octeon_pa220_config HOSTCC="$U/tools/hostcc-gnu89"
+          make -C "$U" V=1 net/pa220_dhcpd_core.o HOSTCC="$U/tools/hostcc-gnu89"
+          test -s "$U/net/pa220_dhcpd_core.o"
+          "$TC/bin/mips64-octeon-linux-gnu-readelf" -h "$U/net/pa220_dhcpd_core.o" | tee "$R/11-object-elf-header.txt"
+          "$TC/bin/mips64-octeon-linux-gnu-nm" -u "$U/net/pa220_dhcpd_core.o" | tee "$R/12-object-undefined-symbols.txt"
+          if grep -E '(^|[[:space:]])(malloc|calloc|realloc|free)(@|$)' "$R/12-object-undefined-symbols.txt"; then
+            echo "unexpected dynamic allocation dependency" >&2
+            exit 1
+          fi
+          "$TC/bin/mips64-octeon-linux-gnu-size" "$U/net/pa220_dhcpd_core.o" | tee "$R/13-object-size.txt"
+          cp "$U/net/pa220_dhcpd_core.su" "$R/14-stack-usage.su"
+          "$TC/bin/mips64-octeon-linux-gnu-ld" -G 0 -static -n -nostdlib -m elf32btsmipn32 -r "$U/net/pa220_dhcpd_core.o" -o "$R/15-dhcpd-core-n32.o"
+          "$TC/bin/mips64-octeon-linux-gnu-readelf" -h "$R/15-dhcpd-core-n32.o" | tee "$R/16-linked-elf-header.txt"
+          sha256sum "$U/net/pa220_dhcpd_core.o" "$R/15-dhcpd-core-n32.o" | tee "$R/17-sha256.txt"
+          echo "P4_6_OCTEON_OBJECT_AND_N32_LINK=PASS" | tee "$R/18-result.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pa220-p4-6-dhcpd-octeon-target
+          path: reports/pa220/P4-6/
+          if-no-files-found: error
