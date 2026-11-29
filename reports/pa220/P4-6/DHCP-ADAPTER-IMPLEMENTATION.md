@@ -78,3 +78,11 @@ No physical DHCP service test, PAN-OS boot, storage write, flash write, or envir
 - P5-1D integration workflow `46238207902` also PASS on the same source commit. Its Stage3 differs from the P5-2C image in 9 bytes; build-time strings differ by four seconds and `System.map` SHA-256 is identical. Do not claim the binaries are byte-identical; use the P5-2C artifact/hash as the canonical test image.
 - Read-only MGT preflight Host run `46238215087` PASS: registered valid MAC accepted, absent interface and multicast MAC rejected; the preflight does not initialize the interface or start DHCP.
 - Physical DHCP/HTTP lease test is the next gate and has not yet been performed. RAM load this Stage3, run `pa220 web mgt-check` first, then test only via direct MGT-to-PC cable with host set to DHCP and no upstream DHCP network. Start with `pa220 web dhcpd`, capture DORA/lease and HTTP, Ctrl-C, compare volatile environment before/after, and never `saveenv`.
+
+## Command-dispatch regression found during physical preflight (2026-11-29)
+
+- Device attempted `pa220 web mgt-check` and printed the outer PA220 Usage instead of entering the read-only preflight. Root cause: board-level `do_pa220` only dispatched `pa220 web` and `pa220 web dhcpd`; `mgt-check` was implemented in `do_pa220_web` but blocked by the outer condition and the two-argument `U_BOOT_CMD` maxargs.
+- Corrected generator `scripts/generate-pa220-p4-6-dhcpd-command-patch.py`: allow both web subcommands, set maxargs=3, document both in help, and assert generated patch includes both subcommand tokens.
+- Host regressions: P5-2C Host workflow `46239828179` SUCCESS; P4-6 Host/target workflow `46239828172` SUCCESS. Existing core 71 + adapter 22 assertions and target/N32 gates remain PASS.
+- Corrected full U-Boot build: Actions `46239775737` SUCCESS; artifact `15301163326`; Stage3 1,410,792 bytes, SHA-256 `c063064a502679653770d5b17ef03012ea3e7b0bf457fe47c5cd883d5830b31d`. Full-build artifact ZIP SHA-256 `436451fd56734c483d6e5679a8a7064ba329f4946d567b23ba9725f3a5f9ecd5`.
+- This closes the software dispatcher fix. Physical preflight must be repeated with the corrected RAM-only Stage3 image. DHCP is still not activated; no physical DORA/HTTP test is claimed.
