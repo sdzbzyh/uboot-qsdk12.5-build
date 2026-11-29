@@ -8,6 +8,7 @@
 #include <net.h>
 #include <net/tcp.h>
 #include <net/pa220_dhcpd_core.h>
+#include <net/pa220_dhcpd_adapter.h>
 #include <environment.h>
 #include <net/tcp_ipv4_tx.h>
 #include <net/http_request.h>
@@ -86,12 +87,33 @@ static void pa220_web_dhcpd_udp_rx(uchar *pkt, unsigned dport,
 					     pa220_web_dhcpd_reply,
 					     sizeof(pa220_web_dhcpd_reply),
 					     &reply_len, &reply_dst_ip);
-		if (result == PA220_DHCPD_REPLY)
+		if (result == PA220_DHCPD_REPLY) {
+			int eth_header_len;
+			int payload_offset;
+
+			/*
+			 * NetSendUDPPacket() builds headers in NetTxPacket but expects
+			 * the caller to have already placed payload bytes after them.
+			 * Copy the generated reply there first; the core reply buffer
+			 * is otherwise never transmitted.
+			 */
+			eth_header_len = NetSetEther(NetTxPacket, NetBcastAddr,
+						 PROT_IP);
+			if (eth_header_len <= 0)
+				return;
+			payload_offset = eth_header_len + IP_UDP_HDR_SIZE;
+			if (pa220_dhcpd_tx_payload_copy((u8 *)NetTxPacket,
+						 PKTSIZE,
+					 (size_t)payload_offset,
+					 pa220_web_dhcpd_reply,
+					 reply_len))
+				return;
 			(void)NetSendUDPPacket(NetBcastAddr,
 					       (IPaddr_t)reply_dst_ip,
 					       PA220_DHCPD_CLIENT_PORT,
 					       PA220_DHCPD_SERVER_PORT,
 					       (int)reply_len);
+		}
 		return;
 	}
 
