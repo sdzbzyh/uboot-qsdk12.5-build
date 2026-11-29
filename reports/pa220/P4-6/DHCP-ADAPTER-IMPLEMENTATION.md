@@ -3,8 +3,8 @@
 - Date: 2026-11-29
 - Branch: `feature/pa220-ubootkit-web`
 - Fixed PA-220 source: `801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8`
-- Current integration checkpoint: `2c1b2098b89640debd1ef8170089e789e9279c45`
-- Result: **Host core + adapter tests PASS; Cavium object + N32 link PASS; full U-Boot integration build is being rechecked after environment-cleanup change. DHCP remains opt-in and has not been activated on the device.**
+- Current integration checkpoint before this report update: `36afd6b20bb42ea606febfc93f479b4e4e7d40f2`
+- Result: **Host core + adapter tests PASS; Cavium object + N32 link PASS; full U-Boot integration build PASS after volatile environment cleanup and network-global refresh. DHCP remains opt-in and has not been activated on the device.**
 
 ## Defect found during adapter review
 
@@ -46,7 +46,10 @@ Earlier target gate `46237059750` also passed before UDP dispatch was factored i
 ## Full integration
 
 - Full U-Boot build at commit `17d80d27` passed with UDP dispatch and environment-restoration changes, Actions `46237564739`.
-- A final full build is running for the follow-up network-global refresh change (commit `d9a7fdd5`, Actions `46237579012`); its result will be appended when complete.
+- Final full build after volatile environment restoration and network-global refresh at commit `d9a7fdd5` PASS, Actions `46237579012`.
+- Final build artifact ZIP `15300104907`; ZIP SHA-256 `624a9523169b7c347d7dad42bec9a886812000662686fe2829edcc9e3a32b907`.
+- Stage3 BIN size 1,410,280 bytes; SHA-256 `d35bee416d673f077324ec07cd6d91930682009231e58c9e516027a9b25a9447`.
+- Final U-Boot ELF SHA-256 `d94392e71abb80fc3a36e618013bc96bd06aac1d7676570a89e4f4facfc9a1f4`; map SHA-256 `f9ee0b59ebd6262b80c15134a76795cfda4de2369c94b1f0a062450e2daf50f3`; System.map SHA-256 `3e0736a183b895ec032d1ba894ef04cd553bf2e32a657d462df1b8f45beab318`.
 - The full build compiles `cmd_pa220_web.o`, `pa220_dhcpd_core.o`, `pa220_dhcpd_adapter.o`, HTTP modules, TCP modules, performs the N32 relocatable link, verifies 11 required symbols and links the final U-Boot image.
 
 ## Remaining gates
