@@ -46,11 +46,11 @@ def main():
     replace_once(board, 'U_BOOT_CMD(pa220, 2, 1, do_pa220,',
                  'U_BOOT_CMD(pa220, 3, 1, do_pa220,')
     replace_once(
+    replace_once(
         board,
+        '#define PA220_WEB_HELP "\\npa220 web     - run the foreground TCP/Web lifecycle"',
         '#define PA220_WEB_HELP "\\npa220 web [dhcpd|mgt-check] - HTTP service; dhcpd enables MGT DHCP, mgt-check is read-only'
-        '#define PA220_WEB_HELP "\\npa220 web [dhcpd] - run the HTTP service; dhcpd enables MGT-only DHCP"'
     )
-    patch = run(root, "diff", "--no-ext-diff", "--no-renames", "--binary",
                 "--", str(BOARD))
     if not patch:
         raise RuntimeError("DHCP command-dispatch patch is unexpectedly empty")
