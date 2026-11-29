@@ -324,3 +324,12 @@ P7-3B dry-run live acceptance 已通过，实际根分区/内核路径与旧板�
 - P4-7 plan and exact audit findings are appended to `doc/pa220/P4-PLAN.md` section 15. D-029 is in `doc/pa220/DECISIONS.md`.
 - Next action: implement the cooperative service lifecycle and source patch generator; add poll calls to both readline wait paths, automatic initialization via board_enter_cli, and nested command begin/end pause/resume hooks; build Host lifecycle tests before OCTEON target/full build. Do not start physical automatic-boot test before these gates pass.
 - The previous explicit DORA/Web physical test is accepted as successful-path evidence; do not repeat it. New physical test must prove automatic startup with no serial command, browser reachability and serial CLI usability simultaneously.
+
+
+## 2026-11-29 evidence archive update
+
+- Current remote branch HEAD: `2cdf202cd7f4668de6ad5750b7d2d7cf28cd8d64`.
+- `reports/pa220/P4-6/DEVICE-TEST-PLAN.md` now records the actual explicit-start MGT DORA/Web result: PC MAC `3c:97:0e:d4:e1:0e`, MGT MAC `08:30:6b:e1:be:08`, DORA frames 2-5, server `192.168.1.1`, lease `192.168.1.100`, Web accessible, Ctrl-C stop. It explicitly does not claim exact environment restoration because the matching pre-start snapshot for that specific run is unavailable.
+- `doc/pa220/FEATURE-MATRIX.md` now distinguishes explicit-start physical PASS from boot-time automatic DHCP/CLI concurrency still pending.
+- `doc/pa220/P4-PLAN.md` section 15 records the fixed-source main/readline/command-dispatch audit and P4-7 implementation split.
+- Latest unique work remains P4-7 implementation; no repeat of the successful explicit-start DORA/Web test.
