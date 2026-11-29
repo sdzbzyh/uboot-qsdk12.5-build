@@ -41,9 +41,11 @@ The pure packet/lease core is now present in:
 - `u-boot/net/pa220_dhcpd_core.c`
 - `tests/host/pa220_dhcpd_core/test.c`
 
-Host workflow [46230854996](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46230854996) passed **71 assertions with zero failures**. Covered behavior includes config validation, DISCOVER/OFFER, REQUEST/ACK, wrong server-id ignore, conflict/out-of-pool NAK, RELEASE, DECLINE quarantine, lease expiry across timer wrap, pool exhaustion, malformed options, wrong ports, relay rejection and output-capacity guard.
+Host workflow [46235348245](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46235348245) passed **71 assertions with zero failures**. Covered behavior includes config validation, DISCOVER/OFFER, REQUEST/ACK, wrong server-id ignore, conflict/out-of-pool NAK, RELEASE, DECLINE quarantine, lease expiry across timer wrap, pool exhaustion, malformed options, wrong ports, relay rejection and output-capacity guard.
 
-Pinned Cavium SDK 5.1.0 target job [46230854996](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46230854996) passed object compilation and N32 relocatable link. Artifact: [15297673758](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46230854996/artifacts/15297673758).
+Pinned Cavium SDK 5.1.0 target job [46235348245](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46235348245) passed object compilation and N32 relocatable link. Artifact: [15299478204](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46235348245/artifacts/15299478204). Run SHA `b3edfc3ae3c78ac109a852f08f13dca9c2967a3d`; artifact ZIP SHA-256 `7d5bed41f95cfa9f5c4a4b723821a34d77c8c1ad747ede30218488eb04698458`.
+
+- Stack evidence from downloaded artifact: maximum individual frame `pa220_dhcpd_process` 128 bytes; nested process → make_reply → put_option totals 240 bytes.
 
 - Target object: 3216 bytes text, zero data/BSS; SHA-256 `420b9eeddc69fa4b58c40ebfc60252c1f1a93397caa3503febb5c12237bb9db3`.
 - N32 relocatable object SHA-256: `cfbf6f211e842e8014c5c41524b0945320de1a05e922731495c494dc7e7a1730`.
