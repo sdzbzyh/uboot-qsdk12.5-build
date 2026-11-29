@@ -86,3 +86,8 @@ No physical DHCP service test, PAN-OS boot, storage write, flash write, or envir
 - Host regressions: P5-2C Host workflow `46239828179` SUCCESS; P4-6 Host/target workflow `46239828172` SUCCESS. Existing core 71 + adapter 22 assertions and target/N32 gates remain PASS.
 - Final dispatcher-validated full U-Boot build: Actions `46239915880` SUCCESS (Host dispatcher regression + pinned SDK full build + final link); artifact `15301492977`; Stage3 1,410,792 bytes, SHA-256 `1f205c4cd4907f4177810ac9c7238fa9b9a10c76c161f51086215136f2cbae67`. Artifact ZIP SHA-256 `6e8caecf076ba5d417beb90ddc833befbc08b51129bcb9f0bb41f61ef41361a3`.
 - This closes the software dispatcher fix. Physical preflight must be repeated with the corrected RAM-only Stage3 image. DHCP is still not activated; no physical DORA/HTTP test is claimed.
+
+
+## Interface correction 2026-11-29
+
+The earlier implementation and report assumed the dedicated `octmgmt0` device was the PA-220 physical MGT port. Live device evidence and the pinned board configuration corrected this mapping: the board MGT path is AGL `octrgmii0`; `octmgmt0` is not registered on the current build. Production command source has been corrected to bind DHCP and read-only preflight to `octrgmii0` (commit `3523d125216017ee9e842f7a5c562706209d2e38`). The current physical PHY reports ID `0x01410DD1` and repeated BMSR `0x796d` (link up/autoneg complete). This still does not prove packet RX/TX; the corrected Stage3 full build and direct-cable device test remain pending.
