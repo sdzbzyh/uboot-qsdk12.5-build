@@ -140,12 +140,12 @@ cp "$ROOT_DIR/u-boot/common/cmd_pa220_web.c" "$UBOOT_DIR/common/cmd_pa220_web.c"
 cp "$ROOT_DIR/u-boot/net/tcp.c" "$ROOT_DIR/u-boot/net/tcp_ipv4_tx.c" \
    "$ROOT_DIR/u-boot/net/http_request.c" "$ROOT_DIR/u-boot/net/http_handler.c" \
    "$ROOT_DIR/u-boot/net/http_handler_uboot.c" \
-   "$ROOT_DIR/u-boot/net/pa220_dhcpd_core.c" "$UBOOT_DIR/net/"
+   "$ROOT_DIR/u-boot/net/pa220_dhcpd_core.c" "$ROOT_DIR/u-boot/net/pa220_dhcpd_adapter.c" "$UBOOT_DIR/net/"
 cp "$ROOT_DIR/u-boot/include/net/tcp.h" \
    "$ROOT_DIR/u-boot/include/net/tcp_ipv4_tx.h" \
    "$ROOT_DIR/u-boot/include/net/http_request.h" \
    "$ROOT_DIR/u-boot/include/net/http_handler.h" \
-   "$ROOT_DIR/u-boot/include/net/pa220_dhcpd_core.h" "$UBOOT_DIR/include/net/"
+   "$ROOT_DIR/u-boot/include/net/pa220_dhcpd_core.h" "$ROOT_DIR/u-boot/include/net/pa220_dhcpd_adapter.h" "$UBOOT_DIR/include/net/"
 mkdir -p "$UBOOT_DIR/arch/mips/cpu/octeon" \
          "$UBOOT_DIR/arch/mips/include/asm/arch-octeon"
 cp "$ROOT_DIR/u-boot/arch/mips/cpu/octeon/octeon_load_range.c" \
