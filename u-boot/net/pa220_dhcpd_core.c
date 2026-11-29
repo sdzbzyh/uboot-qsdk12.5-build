@@ -1,6 +1,10 @@
 #include <net/pa220_dhcpd_core.h>
 
+#ifdef PA220_DHCPD_HOST_TEST
 #include <string.h>
+#else
+#include <common.h>
+#endif
 
 #define DHCP_OP_REQUEST 1
 #define DHCP_OP_REPLY 2
