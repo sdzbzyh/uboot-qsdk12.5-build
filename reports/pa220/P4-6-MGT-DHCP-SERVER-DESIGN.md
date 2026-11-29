@@ -12,12 +12,12 @@ Provide automatic IPv4 assignment to a directly connected maintenance PC on the 
 - The pinned uBootKit DHCP server uses `dhcpd.c`, a global UDP handler and an 8-slot lease table. The static audit identified an inconsistent 101-address pool, no internal lease expiration, possible duplicate allocation on exhaustion, a fallback pool that can mismatch the configured subnet, and no DECLINE/RELEASE processing. Do not copy this allocator unchanged.
 - The pinned PA-220 U-Boot 2013.07 source already has UDP receive/dispatch and send primitives: `NetReceive()`, `net_get_udp_handler()`, `net_set_udp_handler()`, `NetSendUDPPacket()`, and `NetSetTimeout()`.
 - `pa220 web` runs a foreground `eth_rx()` loop and installs a separate TCP handler. The current TCP transmitter uses its own static aligned frame rather than `NetTxPacket`, so the TCP/UDP transmit buffers are separate.
-- The PA-220 network source audit distinguishes the dedicated management path (`octmgmt0`) from the AGL/SGMII `octrgmii0` path. The runtime presence and physical MGT link still require device evidence.
+- The PA-220 network source audit distinguishes the dedicated management path (`octrgmii0`) from the AGL/SGMII `octrgmii0` path. The fixed PA-220 board config identifies the MGT port as AGL `octrgmii0`; the dedicated `octmgmt0` device is not the physical MGT path for this board. Read-only live evidence on 2026-11-29: `octrgmii0` active/primary, PHY `mdio-octeon1` address 1 identifies Marvell 88E1518, BMSR repeated `0x796d` reports link UP and autoneg complete. This does not yet verify Ethernet packet RX/TX through the U-Boot network stack.
 
 ## Design decisions
 
 1. Opt-in only: `pa220 web dhcpd`; normal `pa220 web` does not enable DHCP.
-2. Bind only to the verified dedicated MGT interface. If the current device is not `octmgmt0`, fail closed.
+2. Bind only to the verified dedicated MGT interface. If the current device is not `octrgmii0`, fail closed.
 3. Use the existing `eth_rx()`/NetReceive event loop; do not create a competing NetLoop or replace the TCP handler. Install a bounded UDP handler and restore the previous handler on service exit.
 4. Do not use the global `NetSetTimeout()` for leases; expire leases from the foreground poll using wrap-safe timer arithmetic.
 5. First version supports up to eight active clients and eight unique addresses. It tracks lease expiration and supports renewal/release/decline. A client-reported DECLINE quarantines the offered address for one lease interval. There is no active ARP probe/static-address conflict detector yet; the pool must be reserved outside known static assignments. Exhaustion returns a failure/NAK; it never reuses a live lease.
@@ -30,7 +30,7 @@ Provide automatic IPv4 assignment to a directly connected maintenance PC on the 
 
 - Host fixtures for DORA, ACK/NAK, invalid/malformed options, wrong server-id/requested IP, relay rejection, renewal, release, decline, lease expiry, duplicate MAC, pool exhaustion, timer wrap, and non-DHCP packet pass-through.
 - Cavium SDK 5.1.0 object compilation, N32 relocatable link and complete U-Boot link pass.
-- Device read-only check proves `octmgmt0` registration and link.
+- Device read-only check proves `octrgmii0` registration/MAC; link evidence is read-only MDIO and packet path requires DHCP/HTTP test.
 - RAM-only direct-cable test proves the PC receives an address, renews a lease, and regains normal network state after service exit.
 - No PAN-OS boot, `saveenv`, or SPI/eMMC/NAND/EEPROM/CPLD write.
 
