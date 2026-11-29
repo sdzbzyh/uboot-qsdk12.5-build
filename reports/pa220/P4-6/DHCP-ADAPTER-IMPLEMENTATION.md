@@ -69,3 +69,12 @@ No physical DHCP service test, PAN-OS boot, storage write, flash write, or envir
 - `pa220 web mgt-check` checks that the named `octmgmt0` device is registered and its MAC is nonzero, nonbroadcast, and unicast. It does not select the device, initialize Ethernet, start Web, or start DHCP. It explicitly reports that link state is not verified.
 - Host lifecycle run `46238215087` PASS: registered valid device accepted; missing device and multicast MAC rejected; no service/Ethernet init side effects. P4-6 Host+target run `46238207901` PASS on commit `bda1c7e4` (core/adapter Host tests and Cavium object/N32 link gate).
 - Full U-Boot integration build after this preflight/multicast guard is pending at run `46238207905`; earlier full integration after UDP dispatch and environment cleanup at `46237579012` remains PASS.
+
+
+## Latest integrated build and read-only preflight acceptance
+
+- P4-6 core/adapter target gate run `46238207901` PASS; target artifact `15301295113`.
+- P5-2C full U-Boot build after MGT preflight/multicast guard run `46238207905` PASS, producing the canonical RAM-only Stage3 image above.
+- P5-1D integration workflow `46238207902` also PASS on the same source commit. Its Stage3 differs from the P5-2C image in 9 bytes; build-time strings differ by four seconds and `System.map` SHA-256 is identical. Do not claim the binaries are byte-identical; use the P5-2C artifact/hash as the canonical test image.
+- Read-only MGT preflight Host run `46238215087` PASS: registered valid MAC accepted, absent interface and multicast MAC rejected; the preflight does not initialize the interface or start DHCP.
+- Physical DHCP/HTTP lease test is the next gate and has not yet been performed. RAM load this Stage3, run `pa220 web mgt-check` first, then test only via direct MGT-to-PC cable with host set to DHCP and no upstream DHCP network. Start with `pa220 web dhcpd`, capture DORA/lease and HTTP, Ctrl-C, compare volatile environment before/after, and never `saveenv`.
