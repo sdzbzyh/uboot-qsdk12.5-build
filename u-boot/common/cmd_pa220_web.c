@@ -420,7 +420,8 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 		}
 		if (strcmp(dev->name, PA220_WEB_MGT_IFACE) ||
 		    !memcmp(dev->enetaddr, zero_mac, sizeof(zero_mac)) ||
-		    !memcmp(dev->enetaddr, broadcast_mac, sizeof(broadcast_mac))) {
+		    !memcmp(dev->enetaddr, broadcast_mac, sizeof(broadcast_mac)) ||
+		    (dev->enetaddr[0] & 1)) {
 			puts("pa220 web mgt-check: registered device identity/MAC invalid\n");
 			return CMD_RET_FAILURE;
 		}
@@ -487,7 +488,8 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 		goto cleanup;
 	}
 	if (!memcmp(dev->enetaddr, zero_mac, sizeof(zero_mac)) ||
-	    !memcmp(dev->enetaddr, broadcast_mac, sizeof(broadcast_mac))) {
+	    !memcmp(dev->enetaddr, broadcast_mac, sizeof(broadcast_mac)) ||
+	    (dev->enetaddr[0] & 1)) {
 		puts("pa220 web: current Ethernet device has no valid MAC\n");
 		goto cleanup;
 	}
