@@ -544,6 +544,8 @@ cleanup:
 		if (setenv("netmask", had_netmask ? saved_netmask : NULL))
 			puts("pa220 web dhcpd: warning restoring netmask failed\n");
 		eth_set_current();
+		/* Refresh volatile network globals from the restored environment. */
+		net_init();
 	}
 	pa220_web_http_reset();
 	tcp_ipv4_tx_clear(&pa220_web_peer);
