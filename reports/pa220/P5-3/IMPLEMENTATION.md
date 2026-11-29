@@ -14,13 +14,14 @@ Branch: `feature/pa220-ubootkit-web`
 
 ## Cloud validation
 
-- P5-2B workflow run: [46228583330](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46228583330), triggering commit `095aced588c9766e627de08bc978ab43e3b9811c`.
+- P5-2B workflow run: [46229470111](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46229470111), triggering commit `4a96ed43aa84f4542e6da4ef16a3109149c9cc11`.
 - Host suite: **33 scenarios, 153 assertions, 0 failures**.
-- Pinned Cavium SDK 5.1.0 target object compilation and N32 relocatable link: **PASS**. Artifact: [15297321643](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46228583330/artifacts/15297321643).
+- Pinned Cavium SDK 5.1.0 target object compilation and N32 relocatable link: **PASS**. Artifact: [15296823062](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46229470111/artifacts/15296823062).
 - Target stack usage: `http_handler_build` 1424 bytes plus nested `build_response` 288 bytes = **1712 bytes maximum nested handler path**; snapshot provider 32 bytes.
 - Target response buffer: 1460 bytes; U-Boot snapshot structure: 184 bytes.
-- Full PA-220 U-Boot integration build on the preceding production-code commit: **PASS**, workflow run [46228323831](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46228323831), artifact [15296691783](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46228323831/artifacts/15296691783). Image size 1,405,256 bytes; SHA-256 `9d86316bc5c2bf7be0ff81c2e01067565cb5c4d15e16db4818a56ab8714b251b`.
-- The later compact-response revision retains the original 1460-byte ceiling and is being re-run through Host/target/full integration workflows.
+- Full PA-220 U-Boot integration build on the same production-code commit: **PASS**, workflow run [46229470124](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46229470124), artifact [15297252575](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46229470124/artifacts/15297252575). Image size 1,404,616 bytes; SHA-256 `dab024065378a27976441c5c46c0945c8bbddeaf6fd6149eefe3a3665299a132`.
+- P5-2C Host lifecycle validation also passed on the same commit: run [46229470126](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46229470126).
+- P5-1D integrated TCP/IPv4 build/acceptance workflow passed on the same commit: run [46229470131](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46229470131).
 
 ## Remaining acceptance
 

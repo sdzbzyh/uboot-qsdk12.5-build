@@ -47,8 +47,8 @@
 
 1. **恢复自编译 Stage3 命令行**：在 Kingfisher/OEM U-Boot 下，使用已验证的 TFTP wrapper → RAM copy → compare → `go 0x81000000` 流程。不得运行原机 Linux。确认最新 U-Boot build identity、`pa220 status`、`pa220 memory`、网络接口和只读命令。
 2. **P7 收尾（dry-run only）**：复核 P7-3B 只读 dry-run 的目标构建/实机报告与当前 HEAD；更新状态，不添加任何安装写入。原机 Linux ABI handoff 从本阶段验收中移除并延后。
-3. **P4 网络维护收尾**：DHCP Client、Ping 成功/失败与接口恢复的必要实机验证；另行设计并实现 MGT 维护口 DHCP Server，给直连维护电脑自动分配地址，并隔离上游 DHCP OFFER/ACK。测试前先完成对应 Host/目标软件门，所有环境更改仅 RAM、不调用 `saveenv`。
-4. **完整 Web UI**：目前 P5-2C 证明的是 HTTP/TCP 服务和五个只读 URI，不等于 Argon 风格前端交付。按 `WEB-UI-DESIGN.md` 实现桌面/移动端只读页面、顺序 API 请求、主题和静态资源可重复构建；不增加任意命令、环境持久化或刷写接口。
+3. **P4 网络维护收尾**：DHCP Client、Ping 成功/失败与接口恢复的必要实机验证；P4-6 MGT DHCP Server 设计基线已记录，下一步实现 Host-tested PA-220 lease/parser core，再接入同一前台事件循环。只绑定经实机确认的专用 MGT 口；外部上游 DHCP 隔离须由直连线或 VLAN 保证。所有环境更改仅 RAM、不调用 `saveenv`。
+4. **P5-3 浏览器实机验收**：响应式只读仪表盘已完成；Host 33 场景/153 断言、Cavium N32 编译/链接、完整 U-Boot final link 均通过。下一步只需在 RAM-loaded U-Boot 上检查浏览器桌面/移动布局、主题切换和 30 秒自动刷新；不增加 API 并发请求、任意命令、环境持久化或刷写接口。
 5. **P11 集成回归与发布**：更新功能矩阵、测试计划、完整构建产物/哈希、用户说明和遗留风险。
 
 ### 实机和持久化边界
