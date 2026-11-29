@@ -1,0 +1,28 @@
+name: PA-220 P4-6 DHCP server core Host validation
+
+on:
+  push:
+    branches:
+      - feature/pa220-ubootkit-web
+    paths:
+      - 'u-boot/net/pa220_dhcpd_core.c'
+      - 'u-boot/include/net/pa220_dhcpd_core.h'
+      - 'tests/host/pa220_dhcpd_core/**'
+      - '.github/workflows/pa220-p4-6-dhcpd.yml'
+  pull_request:
+    paths:
+      - 'u-boot/net/pa220_dhcpd_core.c'
+      - 'u-boot/include/net/pa220_dhcpd_core.h'
+      - 'tests/host/pa220_dhcpd_core/**'
+      - '.github/workflows/pa220-p4-6-dhcpd.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and run DHCP packet/lease core fixtures
+        run: tests/host/pa220_dhcpd_core/run.sh
