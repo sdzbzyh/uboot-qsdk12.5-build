@@ -26,6 +26,8 @@ CC=${CC:-cc}
   "$ROOT/u-boot/net/http_request.c" \
   "$ROOT/u-boot/net/http_handler.c" \
   "$ROOT/u-boot/net/http_handler_uboot.c" \
+  "$ROOT/u-boot/net/pa220_dhcpd_core.c" \
+  "$ROOT/u-boot/net/pa220_dhcpd_adapter.c" \
   -o "$BUILD_DIR/test_foreground"
 "$BUILD_DIR/test_foreground"
 "$BUILD_DIR/test_http_lifecycle"
