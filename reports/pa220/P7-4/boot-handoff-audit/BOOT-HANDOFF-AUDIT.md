@@ -4,7 +4,7 @@ Read-only comparison of the original SPI Stage-3 FDT and the FDT embedded in the
 
 | Field | OEM SPI Stage 3 | Rebuilt U-Boot |
 |---|---:|---:|
-| FDT offset | 0x1c9460 | 0x1137f0 |
+| FDT offset | 0x1c9460 | 0x114cc0 |
 | FDT size | 10850 | 10277 |
 | Node count | 59 | 52 |
 | FDT SHA-256 | 1ac63657d9f1bb2d840a103ff534a5cf1f40e6319c80e50d56329b066803b1c0 | 34f94b826441ed7403d49f8c9197f64519b77326939a3d55be20422e09904c7a |
