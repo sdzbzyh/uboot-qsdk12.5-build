@@ -62,6 +62,7 @@ jobs:
           cp u-boot/net/pa220_dhcpd_core.c "$U/net/pa220_dhcpd_core.c"
           cp u-boot/include/net/pa220_dhcpd_core.h "$U/include/net/pa220_dhcpd_core.h"
           make -C "$U" octeon_pa220_config HOSTCC="$U/tools/hostcc-gnu89"
+          make -C "$U" V=1 include/generated/generic-asm-offsets.h include/generated/asm-offsets.h HOSTCC="$U/tools/hostcc-gnu89"
           make -C "$U" V=1 net/pa220_dhcpd_core.o HOSTCC="$U/tools/hostcc-gnu89"
           test -s "$U/net/pa220_dhcpd_core.o"
           "$TC/bin/mips64-octeon-linux-gnu-readelf" -h "$U/net/pa220_dhcpd_core.o" | tee "$R/11-object-elf-header.txt"
