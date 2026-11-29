@@ -19,7 +19,7 @@ Branch: `feature/pa220-ubootkit-web`
 - Pinned Cavium SDK 5.1.0 target object compilation and N32 relocatable link: **PASS**. Artifact: [15296823062](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46229470111/artifacts/15296823062).
 - Target stack usage: `http_handler_build` 1424 bytes plus nested `build_response` 288 bytes = **1712 bytes maximum nested handler path**; snapshot provider 32 bytes.
 - Target response buffer: 1460 bytes; U-Boot snapshot structure: 184 bytes.
-- Full PA-220 U-Boot integration build on the same production-code commit: **PASS**, workflow run [46229470124](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46229470124), artifact [15297252575](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46229470124/artifacts/15297252575). Image size 1,404,616 bytes; SHA-256 `dab024065378a27976441c5c46c0945c8bbddeaf6fd6149eefe3a3665299a132`.
+- Latest PA-220 U-Boot integration build: **PASS**, workflow run [46230855000](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46230855000), artifact [15297659006](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46230855000/artifacts/15297659006). Image size 1,404,616 bytes; SHA-256 `80634e53de57b4c999808994de965f19f3cd943bf3836d5f1e57dc0d0feb2696`.
 - P5-2C Host lifecycle validation also passed on the same commit: run [46229470126](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46229470126).
 - P5-1D integrated TCP/IPv4 build/acceptance workflow passed on the same commit: run [46229470131](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46229470131).
 
