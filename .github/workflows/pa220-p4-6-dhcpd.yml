@@ -13,6 +13,7 @@ on:
       - 'scripts/generate-pa220-p5-1d-patch.sh'
       - 'scripts/generate-pa220-p5-2c-makefile-patch.py'
       - 'scripts/generate-pa220-p4-6-dhcpd-command-patch.py'
+      - 'tests/host/pa220-command-dispatch/**'
       - '.github/workflows/pa220-p4-6-dhcpd.yml'
   pull_request:
     paths:
@@ -28,6 +29,7 @@ on:
       - '.github/workflows/pa220-p4-6-dhcpd.yml'
       - 'scripts/generate-pa220-p4-6-dhcpd-command-patch.py'
       - 'tests/host/pa220-command-dispatch/**'
+      - 'tests/host/pa220-command-dispatch/**'
 
 permissions:
   contents: read
@@ -41,6 +43,8 @@ jobs:
         run: sh tests/host/pa220_dhcpd_core/run.sh
       - name: Host UDP adapter payload bounds regression
         run: sh tests/host/pa220_dhcpd_adapter/run.sh
+      - name: Host command dispatcher regression
+        run: sh tests/host/pa220-command-dispatch/run.sh
 
   octeon-target:
     needs: host
