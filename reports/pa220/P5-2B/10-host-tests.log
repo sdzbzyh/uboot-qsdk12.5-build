@@ -1,6 +1,7 @@
-UTC=2026-11-23T07:19:21Z
-COMMIT=e4c558f79f1f658790e50fa1d10c7cce9dee29ff
+UTC=2026-11-29T05:15:26Z
+COMMIT=b7b95303bd9c9de889fc3f96b0b013c994ddeb52
 cc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+FAIL line 104: has(out,length,body_text)
 01 GET /: PASS
 02 HEAD /: PASS
 03 GET status: PASS
@@ -31,4 +32,22 @@ cc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
 28 U-Boot read-only data provider: PASS
 29 repeated calls have no state residue: PASS
 30 HEAD error responses suppress body and retain GET length: PASS
-Assertions: 130, failures: 0
+FAIL line 287: parse_request("GET / HTTP/1.1\\r\\n\\r\\n",&request)==0
+FAIL line 290: has(out,exact,"PA-220 U-BootKit")
+FAIL line 291: has(out,exact,"class=grid")
+FAIL line 292: has(out,exact,"READ ONLY")
+FAIL line 293: has(out,exact,"U-Boot online")
+FAIL line 294: has(out,exact,"Cavium Octeon CN7130")
+FAIL line 295: has(out,exact,"8192 MiB")
+FAIL line 296: has(out,exact,"octrgmii0")
+FAIL line 297: has(out,exact,"192.168.1.2")
+FAIL line 299: has(out,exact,"classList.toggle('light')")
+FAIL line 300: has(out,exact,"location.reload()")
+FAIL line 301: has(out,exact,"<style>")
+FAIL line 302: has(out,exact,"@media(max-width:600px)")
+FAIL line 303: has(out,exact,"<script>")
+31 self-contained responsive dashboard: PASS\nFAIL line 309: has(out,exact,"CPU&lt;&amp;")
+FAIL line 310: has(out,exact,"eth&lt;&amp;")
+32 dashboard dynamic text is HTML escaped: PASS\nFAIL line 316: has(out,exact,"Unavailable")
+FAIL line 317: has(out,exact,"Not configured")
+33 unavailable dashboard fields are explicit: PASS\nAssertions: 153, failures: 19\n
