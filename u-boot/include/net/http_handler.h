@@ -6,7 +6,7 @@
 #define __PA220_HTTP_HANDLER_H__
 #include <linux/types.h>
 #include <net/http_request.h>
-#define HTTP_HANDLER_TX_CAPACITY 1460
+#define HTTP_HANDLER_TX_CAPACITY 2304
 #define HTTP_HANDLER_HEADER_CAPACITY 192
 #define HTTP_HANDLER_TEXT_MAX 64
 #define HTTP_INFO_MEMORY_VALID 0x01

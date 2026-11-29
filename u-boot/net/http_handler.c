@@ -20,15 +20,52 @@ struct http_writer {
 };
 
 static const char home_prefix[] =
- "<!doctype html><html><head><meta charset=\"utf-8\">"
- "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
- "<title>PA-220 U-BootKit</title></head><body><h1>";
+ "<!doctype html><html lang=en><meta charset=utf-8>"
+ "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
+ "<title>PA-220 U-BootKit</title><style>"
+ ":root{color-scheme:dark;--b:#101827;--c:#19263a;--t:#e8eef8;"
+ "--m:#91a2bb;--a:#4b9fff}body{margin:0;background:var(--b);"
+ "color:var(--t);font:15px system-ui}main{max-width:1100px;margin:auto;"
+ "padding:20px}header{display:flex;justify-content:space-between;"
+ "align-items:center;border-bottom:1px solid #30415b}h1{font-size:25px;"
+ "margin:8px 0}h2{font-size:18px;overflow-wrap:anywhere}"
+ "small,.muted{color:var(--m)}button,.card{background:var(--c);"
+ "color:var(--t);border:1px solid #30415b;border-radius:10px;padding:13px}"
+ ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));"
+ "gap:12px;margin-top:18px}.tag{color:var(--a)}"
+ ".light{color-scheme:light;--b:#f2f5fa;--c:#fff;--t:#1b2a40;--m:#63748b}"
+ "@media(max-width:600px){main{padding:12px}}"
+ "</style><body><main><header><div><small>UBOOTKIT / MAINTENANCE</small>"
+ "<h1>PA-220</h1></div><button id=t>Theme</button>"
+ "<button id=r>Refresh</button></header>"
+ "<p class=muted>Device overview <b class=tag>READ ONLY</b></p>"
+ "<div class=grid>";
+static const char home_status_prefix[] =
+ "<section class=card><small>STATUS</small><h2>U-Boot online</h2><p>Uptime: ";
+static const char home_status_suffix[] = " s</p></section>";
+static const char home_board_prefix[] =
+ "<section class=card><small>BOARD</small><h2>";
+static const char home_board_type[] = "</h2><p>Type: ";
+static const char home_board_cpu[] = "</p><p>CPU: ";
+static const char home_board_clock[] = "</p><p>Clock: ";
+static const char home_board_suffix[] = " MHz</p></section>";
+static const char home_memory_prefix[] =
+ "<section class=card><small>MEMORY</small><h2>";
+static const char home_memory_suffix[] =
+ " MiB</h2><p>Installed DRAM</p></section>";
+static const char home_network_prefix[] =
+ "<section class=card><small>NETWORK</small><h2>";
+static const char home_network_state[] = "</h2><p>State: ";
+static const char home_network_ip[] = "</p><p>IP: ";
+static const char home_network_mac[] = "</p><p>MAC: ";
+static const char home_card_suffix[] = "</p></section>";
 static const char home_suffix[] =
- "</h1><ul><li><a href=\"/api/status\">Status</a></li>"
- "<li><a href=\"/api/board\">Board</a></li>"
- "<li><a href=\"/api/memory\">Memory</a></li>"
- "<li><a href=\"/api/network\">Network</a></li>"
- "</ul></body></html>";
+ "</div><footer>PA-220 U-BootKit - Read-only maintenance interface"
+ "</footer></main><script>"
+ "document.getElementById('t').onclick=function(){"
+ "document.body.classList.toggle('light')};"
+ "document.getElementById('r').onclick=function(){location.reload()}"
+ "</script></body></html>";
 static const char error_400[] = "Bad Request\n";
 static const char error_404[] = "Not Found\n";
 static const char error_405[] = "Method Not Allowed\n";
@@ -210,7 +247,57 @@ static int route_find(const char *uri,u16 n)
 static void build_home(struct http_writer *w,const struct http_handler_info *info)
 {
  writer_bytes(w,home_prefix,sizeof(home_prefix)-1);
+
+ writer_bytes(w,home_status_prefix,sizeof(home_status_prefix)-1);
+ writer_u64(w,info->uptime_ms/1000U);
+ writer_bytes(w,home_status_suffix,sizeof(home_status_suffix)-1);
+
+ writer_bytes(w,home_board_prefix,sizeof(home_board_prefix)-1);
  writer_html_string(w,info->board_name,HTTP_HANDLER_TEXT_MAX);
+ writer_bytes(w,home_board_type,sizeof(home_board_type)-1);
+ writer_u64(w,info->board_type);
+ writer_bytes(w,home_board_cpu,sizeof(home_board_cpu)-1);
+ if (info->cpu_name[0])
+  writer_html_string(w,info->cpu_name,HTTP_HANDLER_TEXT_MAX);
+ else
+  writer_cstr(w,"Unavailable");
+ writer_bytes(w,home_board_clock,sizeof(home_board_clock)-1);
+ writer_u64(w,info->cpu_clock_hz/1000000U);
+ writer_bytes(w,home_board_suffix,sizeof(home_board_suffix)-1);
+
+ writer_bytes(w,home_memory_prefix,sizeof(home_memory_prefix)-1);
+ if ((info->flags&HTTP_INFO_MEMORY_VALID)&&info->memory_total_bytes)
+  writer_u64(w,info->memory_total_bytes/1048576ULL);
+ else
+  writer_cstr(w,"Unavailable");
+ writer_bytes(w,home_memory_suffix,sizeof(home_memory_suffix)-1);
+
+ writer_bytes(w,home_network_prefix,sizeof(home_network_prefix)-1);
+ if (info->flags&HTTP_INFO_ETH_PRESENT)
+  writer_html_string(w,info->interface_name,sizeof(info->interface_name));
+ else
+  writer_cstr(w,"Unavailable");
+ writer_bytes(w,home_network_state,sizeof(home_network_state)-1);
+ if (!(info->flags&HTTP_INFO_ETH_PRESENT))
+  writer_cstr(w,"Unavailable");
+ else if (info->eth_state==HTTP_INFO_ETH_ACTIVE)
+  writer_cstr(w,"Active");
+ else if (info->eth_state==HTTP_INFO_ETH_PASSIVE)
+  writer_cstr(w,"Passive");
+ else
+  writer_cstr(w,"Init");
+ writer_bytes(w,home_network_ip,sizeof(home_network_ip)-1);
+ if (info->flags&HTTP_INFO_IP_VALID)
+  writer_ip(w,info->ip);
+ else
+  writer_cstr(w,"Not configured");
+ writer_bytes(w,home_network_mac,sizeof(home_network_mac)-1);
+ if (info->flags&HTTP_INFO_MAC_VALID)
+  writer_mac(w,info->mac);
+ else
+  writer_cstr(w,"Unavailable");
+ writer_bytes(w,home_card_suffix,sizeof(home_card_suffix)-1);
+
  writer_bytes(w,home_suffix,sizeof(home_suffix)-1);
 }
 

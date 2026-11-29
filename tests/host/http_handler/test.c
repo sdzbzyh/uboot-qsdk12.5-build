@@ -282,6 +282,41 @@ int main(void)
  CHECK(split_body(head,head_len,&body,&body_len)==0&&body_len==0);
  printf("30 HEAD error responses suppress body and retain GET length: PASS\n");
 
- printf("Assertions: %d, failures: %d\n",assertions,failures);
+ /* The root route is a self-contained responsive, read-only dashboard. */
+ fixture(&info);
+ CHECK(parse_request("GET / HTTP/1.1\\r\\n\\r\\n",&request)==0);
+ CHECK(http_handler_build(&request,&info,out,sizeof(out),&exact)==0);
+ CHECK(exact<=HTTP_HANDLER_TX_CAPACITY);
+ CHECK(has(out,exact,"PA-220 U-BootKit"));
+ CHECK(has(out,exact,"class=grid"));
+ CHECK(has(out,exact,"READ ONLY"));
+ CHECK(has(out,exact,"U-Boot online"));
+ CHECK(has(out,exact,"Cavium Octeon CN7130"));
+ CHECK(has(out,exact,"8192 MiB"));
+ CHECK(has(out,exact,"octrgmii0"));
+ CHECK(has(out,exact,"192.168.1.2"));
+ CHECK(has(out,exact,"08:30:6b:33:44:55")==0);
+ CHECK(has(out,exact,"classList.toggle('light')"));
+ CHECK(has(out,exact,"location.reload()"));
+ CHECK(has(out,exact,"<style>"));
+ CHECK(has(out,exact,"@media(max-width:600px)"));
+ CHECK(has(out,exact,"<script>"));
+ printf("31 self-contained responsive dashboard: PASS\\n");
+
+ strcpy(info.cpu_name,"CPU<&");
+ strcpy(info.interface_name,"eth<&");
+ CHECK(http_handler_build(&request,&info,out,sizeof(out),&exact)==0);
+ CHECK(has(out,exact,"CPU&lt;&amp;"));
+ CHECK(has(out,exact,"eth&lt;&amp;"));
+ printf("32 dashboard dynamic text is HTML escaped: PASS\\n");
+
+ info.flags=(u8)(info.flags&~(HTTP_INFO_MEMORY_VALID|HTTP_INFO_ETH_PRESENT|
+                             HTTP_INFO_IP_VALID|HTTP_INFO_MAC_VALID));
+ CHECK(http_handler_build(&request,&info,out,sizeof(out),&exact)==0);
+ CHECK(has(out,exact,"Unavailable"));
+ CHECK(has(out,exact,"Not configured"));
+ printf("33 unavailable dashboard fields are explicit: PASS\\n");
+
+ printf("Assertions: %d, failures: %d\\n",assertions,failures);
  return failures?1:0;
 }
