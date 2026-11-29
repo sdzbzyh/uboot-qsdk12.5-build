@@ -151,6 +151,7 @@ int pa220_host_setenv(const char *name, const char *value)
 { (void)name; (void)value; return 0; }
 void net_init(void) { }
 int net_pa220_callbacks_idle(void) { return 1; }
+int pa220_octeon_mgt_rx(void) { return 0; }
 void eth_halt(void) { eth_halt_count++; }
 void eth_set_current(void) { }
 struct eth_device *eth_get_dev(void) { return &device; }

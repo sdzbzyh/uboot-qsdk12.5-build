@@ -11,6 +11,7 @@ on:
       - 'scripts/generate-pa220-p5-2c-makefile-patch.py'
       - 'scripts/generate-pa220-p4-6-dhcpd-command-patch.py'
       - 'tests/host/pa220-command-dispatch/**'
+      - 'tests/host/pa220-cli-hooks/**'
       - 'tests/host/http_lifecycle/**'
       - 'tests/host/pa220-network-idle/**'
       - 'tests/host/pa220-boot-policy/**'
@@ -36,6 +37,7 @@ jobs:
           bash tests/host/pa220_dhcpd_core/run.sh
           bash tests/host/pa220_dhcpd_adapter/run.sh
           sh tests/host/pa220-command-dispatch/run.sh
+          python3 tests/host/pa220-cli-hooks/run.py
       - name: Download and verify pinned OCTEON SDK
         env:
           GH_TOKEN: ${{ secrets.OCTEON_SDK_READ_TOKEN }}
@@ -97,6 +99,8 @@ jobs:
             "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-nm" -n "$U/u-boot-octeon_pa220" > "$R/31-final-symbols.txt"
             grep -E ' [Tt] (do_pa220_web|tcp_core_input|tcp_core_poll|tcp_ipv4_tx_emit|http_request_parser_feed|http_handler_build|pa220_dhcpd_init|pa220_dhcpd_process|pa220_dhcpd_expire|pa220_dhcpd_validate_config|pa220_dhcpd_tx_payload_copy)$' "$R/31-final-symbols.txt" | tee "$R/32-required-symbols.txt"
             test "$(wc -l < "$R/32-required-symbols.txt")" -eq 11
+            grep -E ' [Tt] (pa220_maintenance_enter_cli|pa220_maintenance_poll|pa220_maintenance_command_begin|pa220_maintenance_command_end|pa220_octeon_mgt_rx)$' "$R/31-final-symbols.txt" | tee "$R/34-cooperative-symbols.txt"
+            test "$(wc -l < "$R/34-cooperative-symbols.txt")" -eq 5
             sha256sum "$U/u-boot-octeon_pa220" "$U/u-boot-octeon_pa220.map" "$U/System-octeon_pa220.map" "$U/u-boot-octeon_pa220.bin" | tee "$R/33-final-artifact-sha256.txt"
             echo "P5_2C_HTTP_DHCPD_N32_RELOCATABLE_LINK=PASS"
             echo "P5_2C_FULL_UBOOT_LINK=PASS"

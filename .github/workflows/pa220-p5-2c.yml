@@ -13,7 +13,9 @@ on:
       - 'u-boot/include/net/**'
       - 'tests/host/http_lifecycle/**'
       - 'tests/host/pa220-network-idle/**'
+      - 'tests/host/pa220-cli-hooks/**'
       - 'patches/pa220/0007-pa220-network-idle-observation.patch'
+      - 'patches/pa220/0009-pa220-cooperative-cli-hooks.patch'
       - 'scripts/generate-pa220-p4-6-dhcpd-command-patch.py'
       - 'tests/host/pa220-command-dispatch/**'
   workflow_dispatch:
@@ -43,6 +45,7 @@ jobs:
             test -f tests/host/http_lifecycle/run.sh
             bash tests/host/http_lifecycle/run.sh
             sh tests/host/pa220-command-dispatch/run.sh
+            python3 tests/host/pa220-cli-hooks/run.py
           } 2>&1 | tee "$R/10-host-tests.log"
       - name: Upload Host evidence
         if: always()

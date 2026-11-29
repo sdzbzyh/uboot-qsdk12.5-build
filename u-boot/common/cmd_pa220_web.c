@@ -37,6 +37,7 @@ static struct tcp_core_connection pa220_web_connection;
 #define PA220_WEB_NO_ETH_ROTATION "no"
 
 static struct pa220_dhcpd_state pa220_web_dhcpd_state;
+static struct eth_device *pa220_web_owner_dev;
 static rxhand_f *pa220_web_previous_udp_handler;
 static uchar pa220_web_dhcpd_reply[PA220_DHCPD_REPLY_MAX];
 static int pa220_web_dhcpd_enabled;
@@ -391,18 +392,20 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 	pa220_web_service(now);
 }
 
-/*
- * One foreground service iteration.  This is deliberately not yet a public
- * background poll API: startup, handler ownership and shutdown still belong
- * to the foreground command.  P4-7 must solve those lifetimes before calling
- * this from the CLI idle loop.
- */
-static void pa220_web_poll_once(void)
+/* The background path uses a PA-220-specific no-wait receive.  This avoids
+ * the driver's ordinary POW wait; it is not a proven hard latency bound. */
+static int pa220_web_poll_once(int cooperative)
 {
 	u32 now;
 
 	WATCHDOG_RESET();
-	eth_rx();
+	if (cooperative) {
+		if (!pa220_web_owner_dev || eth_get_dev() != pa220_web_owner_dev ||
+		    pa220_octeon_mgt_rx() < 0)
+			return -1;
+	} else {
+		eth_rx();
+	}
 	now = (u32)get_timer(0);
 	pa220_web_service(now);
 	if (pa220_web_dhcpd_enabled)
@@ -410,6 +413,7 @@ static void pa220_web_poll_once(void)
 	(void)tcp_core_poll(&pa220_web_connection, now,
 			    tcp_ipv4_tx_emit, &pa220_web_peer);
 	pa220_web_service(now);
+	return 0;
 }
 
 /* Foreground-owned state.  Not yet safe to share with CLI or NetLoop. */
@@ -427,6 +431,8 @@ struct pa220_web_runtime {
 };
 
 static struct pa220_web_runtime pa220_web_runtime;
+/* Startup's rollback result must remain visible to the CLI fault policy. */
+static int pa220_web_last_cleanup_failed;
 
 /* Restore only a value still owned by this service.  Do not overwrite a
  * value changed by another actor after startup.  A failed setenv may also
@@ -530,7 +536,9 @@ static int pa220_web_stop(void)
 	pa220_web_http_reset();
 	tcp_ipv4_tx_clear(&pa220_web_peer);
 	tcp_core_init(&pa220_web_connection);
+	pa220_web_owner_dev = NULL;
 	memset(r, 0, sizeof(*r));
+	pa220_web_last_cleanup_failed = failed;
 	return failed ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 }
 
@@ -547,6 +555,7 @@ static int pa220_web_start(int dhcpd_mode)
 
 	if (r->active)
 		return CMD_RET_FAILURE;
+	pa220_web_last_cleanup_failed = 0;
 	memset(r, 0, sizeof(*r));
 	if (dhcpd_mode) {
 		if (!eth_get_dev_by_name(PA220_WEB_MGT_IFACE)) {
@@ -688,6 +697,7 @@ static int pa220_web_start(int dhcpd_mode)
 
 	tcp_ipv4_tx_clear(&pa220_web_peer);
 	pa220_web_http_reset();
+	pa220_web_owner_dev = dev;
 	net_set_tcp_handler(pa220_web_tcp_rx);
 	r->tcp_registered = 1;
 	if (dhcpd_mode) {
@@ -706,17 +716,16 @@ fail:
 	return CMD_RET_FAILURE;
 }
 
-/*
- * P4-7 cooperative control layer.  Deliberately not wired to board startup,
- * readline or cmd_call yet: the caller must establish exclusive ownership of
- * the legacy UDP/TCP/ARP/timeout state before invoking these functions.
- * A pause drops active TCP connections and lease state; resume starts afresh.
- */
+/* P4-7 cooperative CLI control.  This is single-threaded scheduling, not
+ * a general network/POW lock.  See the P4-7 work status for limitations.
+ * A pause drops active TCP connections and lease state; resume starts afresh. */
 static struct {
 	unsigned int command_depth;
 	int desired;
 	int running;
 	int failed;
+	int unsafe_cleanup;
+	int cli_entered;
 } pa220_maintenance;
 
 /* Network console reads and writes can themselves use NetLoop/NetTxPacket.
@@ -778,6 +787,7 @@ int pa220_maintenance_enable(void)
 	if (pa220_web_start(1)) {
 		pa220_maintenance.desired = 0;
 		pa220_maintenance.failed = 1;
+		pa220_maintenance.unsafe_cleanup = pa220_web_last_cleanup_failed;
 		return CMD_RET_FAILURE;
 	}
 	pa220_maintenance.running = 1;
@@ -789,15 +799,19 @@ int pa220_maintenance_disable(void)
 	pa220_maintenance.desired = 0;
 	if (pa220_maintenance.running) {
 		pa220_maintenance.running = 0;
-		if (pa220_web_stop())
+		if (pa220_web_stop()) {
 			pa220_maintenance.failed = 1;
+			pa220_maintenance.unsafe_cleanup = 1;
+		}
 	}
 	return pa220_maintenance.failed ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 }
 
 int pa220_maintenance_command_begin(void)
 {
-	if (pa220_maintenance.failed)
+	/* A failed startup with complete rollback must not lock the CLI.  A
+	 * failed cleanup is different: refuse ordinary commands until recovery. */
+	if (pa220_maintenance.failed && pa220_maintenance.unsafe_cleanup)
 		return CMD_RET_FAILURE;
 	if (pa220_maintenance.command_depth == ~0U) {
 		(void)pa220_maintenance_disable();
@@ -809,6 +823,7 @@ int pa220_maintenance_command_begin(void)
 		if (pa220_web_stop()) {
 			pa220_maintenance.desired = 0;
 			pa220_maintenance.failed = 1;
+			pa220_maintenance.unsafe_cleanup = 1;
 			return CMD_RET_FAILURE;
 		}
 	}
@@ -825,7 +840,8 @@ int pa220_maintenance_command_end(void)
 	}
 	pa220_maintenance.command_depth--;
 	if (pa220_maintenance.failed)
-		return CMD_RET_FAILURE;
+		return pa220_maintenance.unsafe_cleanup ?
+			CMD_RET_FAILURE : CMD_RET_SUCCESS;
 	if (!pa220_maintenance.command_depth && pa220_maintenance.desired)
 		return pa220_maintenance_enable();
 	return CMD_RET_SUCCESS;
@@ -834,8 +850,29 @@ int pa220_maintenance_command_end(void)
 void pa220_maintenance_poll(void)
 {
 	if (pa220_maintenance.running && !pa220_maintenance.command_depth &&
-	    !pa220_maintenance.failed)
-		pa220_web_poll_once();
+	    !pa220_maintenance.failed && pa220_web_poll_once(1) < 0) {
+		/* Current device/driver changed unexpectedly.  Do not halt or clear
+		 * callbacks potentially owned by somebody else.  Fail closed. */
+		pa220_maintenance.running = 0;
+		pa220_maintenance.desired = 0;
+		pa220_maintenance.failed = 1;
+		pa220_maintenance.unsafe_cleanup = 1;
+		puts("pa220 maintenance: RX ownership lost; service disabled\n");
+	}
+}
+
+/* Entry is separate from the board LED hook so its existing early return and
+ * CPLD behaviour are unaffected.  Startup failure must return to the shell. */
+void pa220_maintenance_enter_cli(void)
+{
+	pa220_maintenance.cli_entered = 1;
+	if (pa220_maintenance_enable() && pa220_maintenance_serial_console_only())
+		puts("pa220 maintenance: automatic service unavailable\n");
+}
+
+int pa220_maintenance_in_cli(void)
+{
+	return pa220_maintenance.cli_entered;
 }
 
 int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
@@ -852,6 +889,33 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 
 	if ((argc != 2 && argc != 3) || strcmp(argv[1], "web"))
 		return CMD_RET_USAGE;
+
+	if (argc == 3 && !strcmp(argv[2], "status")) {
+		const char *state;
+
+		switch (pa220_maintenance_status()) {
+		case PA220_MAINTENANCE_RUNNING: state = "RUNNING"; break;
+		case PA220_MAINTENANCE_PAUSED: state = "PAUSED (command active)"; break;
+		case PA220_MAINTENANCE_FAILED: state = "FAILED"; break;
+		default: state = "OFF"; break;
+		}
+		printf("pa220 maintenance: %s\n", state);
+		if (pa220_maintenance.unsafe_cleanup)
+			puts("pa220 maintenance: cleanup incomplete; network commands blocked\n");
+		return CMD_RET_SUCCESS;
+	}
+	if (argc == 3 && !strcmp(argv[2], "stop"))
+		return pa220_maintenance_disable();
+	if (argc == 3 && !strcmp(argv[2], "start")) {
+		if (!pa220_maintenance.cli_entered) {
+			puts("pa220 maintenance: CLI scheduler not active\n");
+			return CMD_RET_FAILURE;
+		}
+		/* Retry only after a failure with complete rollback. */
+		if (pa220_maintenance.failed && !pa220_maintenance.unsafe_cleanup)
+			pa220_maintenance.failed = 0;
+		return pa220_maintenance_enable();
+	}
 
 	/* Read-only registration preflight: do not select or initialize the port. */
 	if (argc == 3 && !strcmp(argv[2], "mgt-check")) {
@@ -887,7 +951,7 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 	puts("Press Ctrl-C to stop.\n");
 
 	while (!ctrlc())
-		pa220_web_poll_once();
+		(void)pa220_web_poll_once(0);
 
 	puts("\npa220 web: foreground service stopped by user\n");
 	return pa220_web_stop();

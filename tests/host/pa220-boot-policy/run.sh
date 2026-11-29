@@ -13,16 +13,16 @@ trap 'rm -f "$MACROS"' EXIT
 for mode in normal predefined; do
   flags=()
   if [ "$mode" = predefined ]; then
-    flags=(-DCONFIG_BOOTDELAY=0 -DCONFIG_PREBOOT=1 -DCONFIG_UPDATE_TFTP=1)
+    flags=(-DCONFIG_BOOTDELAY=0 -DCONFIG_PREBOOT=1 -DCONFIG_UPDATE_TFTP=1 -DCONFIG_NETCONSOLE=1)
   fi
   ${CC:-cc} -w -dM -E -x c "${flags[@]}" -I"$U/include" -include "$U/include/config.h" /dev/null > "$MACROS"
-  for name in CONFIG_BOOTDELAY CONFIG_PREBOOT CONFIG_UPDATE_TFTP; do
+  for name in CONFIG_BOOTDELAY CONFIG_PREBOOT CONFIG_UPDATE_TFTP CONFIG_NETCONSOLE; do
     if grep -q "^#define $name\\b" "$MACROS"; then
       echo "FAIL: $name remains enabled ($mode)" >&2
       exit 1
     fi
   done
-  for name in CONFIG_ENV_IS_IN_SPI_FLASH CONFIG_NETCONSOLE CONFIG_CONSOLE_MUX; do
+  for name in CONFIG_ENV_IS_IN_SPI_FLASH CONFIG_CONSOLE_MUX CONFIG_OCTEON_PA220; do
     if ! grep -q "^#define $name\\b" "$MACROS"; then
       echo "FAIL: expected fixed target config $name ($mode)" >&2
       exit 1

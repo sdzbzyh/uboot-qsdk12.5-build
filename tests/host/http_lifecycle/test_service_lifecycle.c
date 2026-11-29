@@ -116,6 +116,7 @@ int eth_init(struct bd_info *b)
  return 0;
 }
 void eth_rx(void) { rx_calls++; }
+int pa220_octeon_mgt_rx(void) { rx_calls++; return 0; }
 u32 get_timer(u32 base) { (void)base; return 100; }
 int ctrlc(void)
 {
@@ -277,10 +278,14 @@ static void test_maintenance_controller(void)
  CHECK(pa220_maintenance_status()==PA220_MAINTENANCE_FAILED);
  CHECK(env_writes==before && init_calls==old_init && !tcp_handler);
 
- /* A failed startup or resume must fail back without a service poll. */
+ /* A failed startup with complete rollback leaves the CLI usable, but
+  * does not silently restart the maintenance service. */
  maintenance_fixture_reset(); fail_eth_init=1;
  CHECK(pa220_maintenance_enable()==CMD_RET_FAILURE);
  CHECK(pa220_maintenance_status()==PA220_MAINTENANCE_FAILED);
+ CHECK(!pa220_maintenance.unsafe_cleanup);
+ CHECK(pa220_maintenance_command_begin()==CMD_RET_SUCCESS);
+ CHECK(pa220_maintenance_command_end()==CMD_RET_SUCCESS);
  before=rx_calls; pa220_maintenance_poll(); CHECK(rx_calls==before);
  maintenance_fixture_reset();
  CHECK(pa220_maintenance_enable()==CMD_RET_SUCCESS);
@@ -299,6 +304,30 @@ static void test_maintenance_controller(void)
  pa220_maintenance.command_depth=~0U;
  CHECK(pa220_maintenance_command_begin()==CMD_RET_FAILURE);
  CHECK(pa220_maintenance_status()==PA220_MAINTENANCE_FAILED);
+
+ /* CLI entry starts the service; command-based stop cancels resume and
+  * start is deferred until command end.  Status never starts networking. */
+ {
+  char *status[]={"pa220","web","status"};
+  char *start[]={"pa220","web","start"};
+  char *stop[]={"pa220","web","stop"};
+  maintenance_fixture_reset();
+  CHECK(do_pa220_web(NULL,0,3,start)==CMD_RET_FAILURE);
+  pa220_maintenance_enter_cli();
+  CHECK(pa220_maintenance_in_cli());
+  CHECK(pa220_maintenance_status()==PA220_MAINTENANCE_RUNNING);
+  CHECK(pa220_maintenance_command_begin()==CMD_RET_SUCCESS);
+  CHECK(do_pa220_web(NULL,0,3,status)==CMD_RET_SUCCESS);
+  CHECK(do_pa220_web(NULL,0,3,stop)==CMD_RET_SUCCESS);
+  CHECK(pa220_maintenance_command_end()==CMD_RET_SUCCESS);
+  CHECK(pa220_maintenance_status()==PA220_MAINTENANCE_OFF);
+  CHECK(pa220_maintenance_command_begin()==CMD_RET_SUCCESS);
+  old_init=init_calls;
+  CHECK(do_pa220_web(NULL,0,3,start)==CMD_RET_SUCCESS && init_calls==old_init);
+  CHECK(pa220_maintenance_command_end()==CMD_RET_SUCCESS);
+  CHECK(pa220_maintenance_status()==PA220_MAINTENANCE_RUNNING);
+  CHECK(pa220_maintenance_disable()==CMD_RET_SUCCESS);
+ }
 
  /* Do not take over a separate foreground service. */
  maintenance_fixture_reset();
@@ -389,7 +418,7 @@ int main(void)
  CHECK(unprotected_init==0);
  before=init_calls;
  CHECK(pa220_web_start(1)==CMD_RET_FAILURE && init_calls==before);
- before=rx_calls; pa220_web_poll_once();
+ before=rx_calls; pa220_web_poll_once(0);
  CHECK(rx_calls==before+1 && watchdog_calls==1);
  pa220_web_stop();
  CHECK(!pa220_web_runtime.active && !pa220_web_dhcpd_enabled);

@@ -118,3 +118,19 @@ P4-7 自动 DHCP/HTTP 与 CLI 协作 **尚未完整实现、未作目标构建�
 - 用户已批准在完成代码及 Host 测试后提交、推送当前会话分支并触发 Actions；尚未发布或触发，因为 P4-7 接入与交付门尚未完成。授权不包含设备持久写入。
 - 新增 `patches/pa220/0008-pa220-ramtest-disable-autoboot.patch`：针对固定 PA-220 配置编译时取消 `CONFIG_BOOTDELAY`、`CONFIG_PREBOOT`、`CONFIG_UPDATE_TFTP`。固定 `main.c` 中相关自动路径受这些宏控制，因此此策略不依赖可被环境/FDT 覆盖的负数 bootdelay。它改变该项目后续 PA-220 构建的默认启动策略，供 D-028 阶段直接进入 CLI；**不删除手动 boot 命令、不禁用 `saveenv`，不证明其他平台启动路径或原厂 stage2 不会执行写入/启动**。P9 恢复启动管理前须重新设计。
 - 在已配置的固定源码 checkout 中运行 `bash tests/host/pa220-boot-policy/run.sh`：Host 预处理检查实际 `config.h` 展开，分别覆盖无预定义与预定义这三个宏时最终均被取消，同时确认 SPI 环境和 netconsole/mux 配置仍存在；PASS。先前尝试没有 OCTEON 编译器的重复 `make octeon_pa220_config` 在 Makefile 解析阶段输出编译器错误但仍返回 0，**不计为目标配置或构建成功**；本测试本身不再调用 make。`pa220-p5-2c-octeon.yml` 已加构建完成后的同一配置检查，尚未运行。
+
+## 当前进度的远程构建验证（2026-11-29）
+
+用户明确允许立即推送会话分支并运行 Actions。提交 `fe70e7800b139648ce926454cb0aaeea9a132f72` 已推送至 `arena/c9552be4-uboot-qsdk12-5-build`，通过 GitHub API 验证远端 HEAD 且逐一读取比对本提交全部 32 个变更文件。执行 [Actions run 46255591060](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46255591060)，事件 `workflow_dispatch`，其 `headSha` 与上述提交一致；run API 和各步骤 conclusion 为 **success**：Host 生命周期/console mux/DHCP/dispatch、固定 SDK 下载并核验、固定 PA-220 完整构建和证据上传均成功。artifact ID `15307438061`，ZIP digest `sha256:53be4a7350cb98dd9ea5d29db947d84a685778667cae00974dfbaae84fa32733`；这是 GitHub API 返回的 artifact digest，不是其中 BIN 的哈希。沙箱通过 `gh run view --log` 读取日志时重定向返回 EOF，无法在本地核实构建日志或镜像字节，具体原因未确认；上面的成功状态来自 GitHub run/step API，不能将 artifact digest 写成 BIN digest。
+
+**此提交仍未接入自动服务和 CLI 调度。** 尽管当前源码的目标构建成功，所得 artifact 不能作为 P4-7 自动服务验收镜像，亦不要求用户下载或上机。仍需实现调度、互斥及失败恢复，并在新提交上重新通过 Host、目标构建及安全启动验证，再安排 RAM-only 实机验收。实机不是编写这些代码的前提；MGT 收包及串口延迟、隔离、DORA/HTTP 共存仍需要最终实机验证。
+
+## 协作调度实验增量（2026-11-29）
+
+以下为实验性接入，不覆盖上文各阶段的历史结果。`build-pa220.sh` 原有的按名称遍历 `patches/pa220/*.patch` 会自动按序应用 0008–0010；无需新增硬编码列表。固定 `boards.cfg` 为本板配置提供 `CONFIG_OCTEON_PA220`，配置预处理测试现明确检查该宏。
+
+- 0009 保留 `board_enter_cli()` 的 LED/CPLD 逻辑并在返回后尝试启动；readline 编辑及非编辑路径在等输入时协作轮询；`cmd_call` 为每个经过 `cmd_process` 的命令及嵌套命令暂停并在最外层恢复。前台模式仍可单独使用；`pa220 web status/start/stop` 用于控制，正常命令期间连接和租约会被丢弃，状态命令执行时可能显示 PAUSED。完整回滚后的启动失败可由显式 start 重试；清理不完整或 RX 所有权异常会锁存失败，只允许 help、printenv、status，需重启恢复。该限制并非安全沙箱。
+- 固定 `NetReceive` 在 UDP 路径无条件调用 netconsole 接收函数，即使 console 路由仅 serial。0008 额外关闭 `CONFIG_NETCONSOLE`，避免此测试构建通过维护网接受 netconsole 命令；console mux 保留且运行时仍检查实际路由。关闭 netconsole 是测试策略变化，不影响串口、未删除 `saveenv` 或手动启动命令。
+- 0010 为 CLI 协作接收使用 POW `NO_WAIT`，对非 MGT ingress port work 直接释放，空队列限频 PHY 查询；普通前台/其他驱动接收路径仍使用原 WAIT。由源码可见设备 `priv->port` 来自 `cvmx_helper_get_ipd_port`、WQE getter 是 ingress port，但 **CN70xx/AGL 映射和共享 POW 队列的设备行为未验证**；丢弃其他端口 work 要求无其他消费者，代码没有通用独占锁。`cvmx_pow_tag_sw_wait`、PHY/发送路径仍可能阻塞，尚无最坏延迟保证。不能由目标编译或 Host mock 证明硬件隔离及实时性。
+- 非 serial console 准入失败不再通过可能网络化的 console 打印；意外当前设备变化时拒绝继续收包并锁存未知状态。活动回调/ARP 检查只是观察，不是完整所有权机制。涉及异步网络消费者、同值/ABA 环境竞争及异常长跳转的行为仍需进一步证明；实验镜像只应在隔离、可恢复、RAM-only 条件下研究，当前不视为已经通过设备验收。
+- 本地验证：生命周期非 mux **235/0**、mux ASan/UBSan **236/0**，HTTP **161/0**，callback/ARP **8/0、9/0**；从实际 0009 命令 hunk 提取编译并链接生产控制器和 mock 的嵌套/失败/重试测试 **26/0**；0008–0010 对固定源文件正向及反向 apply check 通过。测试不执行真实 POW、实际串口、Hush 调度或网卡。目标构建与设备验证以本增量后续实际运行结果为准。

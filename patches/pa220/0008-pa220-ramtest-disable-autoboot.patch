@@ -1,8 +1,8 @@
 diff --git a/u-boot/include/configs/octeon_pa220.h b/u-boot/include/configs/octeon_pa220.h
-index f967e74..d865bf8 100644
+index f967e74..74b7456 100644
 --- a/u-boot/include/configs/octeon_pa220.h
 +++ b/u-boot/include/configs/octeon_pa220.h
-@@ -207,4 +207,14 @@
+@@ -207,4 +207,17 @@
  #define CONFIG_CMD_ZIP			/* zip */
  /* cpld: custom command in board/octeon/pa220/pa220_board.c */
  
@@ -15,5 +15,8 @@ index f967e74..d865bf8 100644
 +#undef CONFIG_BOOTDELAY
 +#undef CONFIG_PREBOOT
 +#undef CONFIG_UPDATE_TFTP
++/* NetReceive feeds netconsole even when it is not selected for stdin.
++ * Defer network-console support until it has its own ownership policy. */
++#undef CONFIG_NETCONSOLE
 +
  #endif	/* __CONFIG_H__ */
