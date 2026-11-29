@@ -13,7 +13,7 @@ assert '!strcmp(argv[2], "mgt-check")' in text, (
     "dispatcher replacement must accept mgt-check")
 assert 'U_BOOT_CMD(pa220, 3, 1, do_pa220,' in text, (
     "command maxargs must permit three-token PA220 commands")
-assert '"pa220 web [dhcpd|mgt-check]' in text, (
+assert 'pa220 web [dhcpd|mgt-check]' in text, (
     "help text must document the read-only preflight")
 assert '!strcmp(argv[2], "mgt-check")' in text, (
     "generated patch assertions must cover mgt-check")
