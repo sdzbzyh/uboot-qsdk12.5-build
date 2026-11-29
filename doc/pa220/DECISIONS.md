@@ -221,3 +221,14 @@
 - 判断：当前证据只能确认 PAN-OS 用户空间初始化未完成，不能确认 cgroups 异常就是根因。该问题不影响 U-BootKit 其他独立功能继续开发，但原机 PAN-OS 完整启动/端到端兼容验收保持 NOT ACCEPTED。
 - 决策：不因此暂停 P7 其余工作；将该问题登记为竣工后专项诊断项。竣工后使用 RAM-only 启动和只读 rootfs 检查 init、cgroups 与服务依赖。
 - 边界：不写 SPI/eMMC、不调用 `saveenv`、不修改原机文件系统；只有当该问题被证明阻断当前某个具体验收项时，才提前切回处理。
+
+
+## D-028：暂停原厂 PAN-OS 启动测试，优先完成 U-BootKit（2026-11-29）
+
+- 用户决定：从本决策起，PA-220 U-BootKit 主体项目完成前，不再主动启动原厂 PAN-OS，也不为验证 PAN-OS 登录、服务或原机内核兼容性而执行 Linux handoff。
+- 理由：最近一次 PAN-OS 启动后出现 configd 重启耗尽并自动重启；随后设备的 Kingfisher RAM 回退入口曾不可用。PAN-OS 启动期间可能发生的持久化写入尚未被完整审计，二者因果关系未证实，但在缺少可控方法前不再承担该风险。
+- 处理方式：PAN-OS 完整启动、原机 Linux ABI/FDT/USB/MMC handoff 和用户空间修复均列为项目竣工后的可选附加项，不作为 P7 或 U-BootKit 主体的阻塞验收门。
+- 当前允许：在 Kingfisher/OEM U-Boot 环境下进行已批准的只读检查；通过 TFTP 将自编译 Stage3 加载到 RAM 并执行；在自编译 U-Boot 下进行已批准的 RAM-only、网络、只读存储 inventory、Host/目标构建和 Web UI 验证。
+- 当前禁止：为了测试 PAN-OS 而执行 `bootoctlinux`、`run bootcmd` 或其他原厂 Linux 启动路径；任何 SPI/eMMC 持久化写入、擦除、`saveenv` 仍须单独取得明确授权。
+- 设备恢复 Kingfisher 的实际原因尚未证实；不得将 PAN-OS 启动写入描述为已确认根因。
+- 本决策优先于此前文档中要求通过原机 Linux 启动来关闭 P7-3B/P7-4 的旧步骤。
