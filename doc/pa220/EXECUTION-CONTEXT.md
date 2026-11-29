@@ -333,3 +333,12 @@ P7-3B dry-run live acceptance 已通过，实际根分区/内核路径与旧板�
 - `doc/pa220/FEATURE-MATRIX.md` now distinguishes explicit-start physical PASS from boot-time automatic DHCP/CLI concurrency still pending.
 - `doc/pa220/P4-PLAN.md` section 15 records the fixed-source main/readline/command-dispatch audit and P4-7 implementation split.
 - Latest unique work remains P4-7 implementation; no repeat of the successful explicit-start DORA/Web test.
+
+
+## 2026-11-29 uBootEnter scope and P4-7 source correction
+
+- Current branch HEAD before this context update: `69ee77461cfe9e0bc60208b92409942a3ce8e777`.
+- User requested uBootEnter-compatible network abort/recovery entry. Protocol and P9-1 scope are recorded in `doc/pa220/DECISIONS.md` D-030, `doc/pa220/ROADMAP.md`, and `reports/pa220/P9-1/UBOOTENTER-COMPATIBLE-RECOVERY-PLAN.md`. P9-1 is scheduled after P4/P5/P6/P7 applicable feature closure and before P11; do not interrupt current P4-7 work.
+- Important source correction before P4-7 implementation: fixed PA-220 source `801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8` has no `common/cli_readline.c`. Both readline input loops are in `u-boot/common/main.c` (`cread_line()` around lines 789/798; `readline_into_buffer()` around lines 1067/1076). See P4-PLAN section 16, which supersedes the incorrect path in section 15.
+- `u-boot/board/octeon/pa220/pa220_board.c` already defines strong `board_enter_cli()` for ALM LED behavior; P4-7 must extend it and preserve CPLD reg7 bit2 behavior. `u-boot/common/command.c::cmd_call()` is the central command execution point for nested maintenance pause/resume hooks. `u-boot/net/net.c` owns the global UDP/timeout handler and NetLoop RX lifecycle.
+- Current unique work remains P4-7 implementation: refactor existing foreground Web/DHCP service into start/poll/stop lifecycle; add bounded maintenance polling to the actual `main.c` serial wait loops; pause/resume around `cmd_call()` with nesting protection; Host tests before target/full build. No new P4-7 production code or PASS evidence is claimed in this checkpoint.
