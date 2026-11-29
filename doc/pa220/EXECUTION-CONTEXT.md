@@ -14,58 +14,51 @@
 - 目标：OCTEON III CN7130、MIPS64 BE、N32、Cavium SDK 5.1.0、U-Boot 2013.07、原厂 Stage 2 加载自定义 Stage 3。
 - PA-220 独立构建入口：`./build-pa220.sh`；不得混入 Qualcomm `build.sh`。
 
-## 当前唯一主线（2026-11-28，P7-3B 原机 Linux 启动路径验证）
+## 当前唯一主线（2026-11-29，完成 U-BootKit 主体；PAN-OS 启动验证暂停）
 
-P7-3A 只读 MBR/EBR inventory 已验收；P7-3B planner 与 `pa220 install dry-run` 已完成软件实现和云端构建，但整体验收仍需完成原机 eMMC Linux 启动路径验证。当前不要推进任何 eMMC/SPI 安装写入。
+**用户最新决策 D-028：U-BootKit 主体竣工前不再启动原厂 PAN-OS。** 原机 Linux handoff、PAN-OS 登录/服务修复、USB/MMC 原机内核兼容性均为竣工后的可选附加项。不得执行 `bootoctlinux`、`run bootcmd` 或其他原厂 Linux 启动路径来关闭当前阶段。
 
-- P7 计划：`doc/pa220/P7-PLAN.md`。
-- P7-3B 实施报告：`reports/pa220/P7-3/P7-3B-IMPLEMENTATION.md`。
-- P7-3B 实机报告：`reports/pa220/P7-3/P7-3B-DEVICE-ACCEPTANCE.md`。
-- 本轮新增原机 Linux handoff 诊断报告：`reports/pa220/P7-3B/ORIGINAL-KERNEL-HANDOFF-DIAGNOSTIC.md`。
-- 原机 SPI Stage-3 与当前重建 U-Boot FDT 审计：`reports/pa220/P7-4/boot-handoff-audit/boot-handoff-audit.json`；诊断 patch：`reports/pa220/P7-4/0001-pa220-fdt-handoff-diagnostics.patch`。
+- 集成仓库：`sdzbzyh/uboot-qsdk12.5-build`
+- 分支：`feature/pa220-ubootkit-web`
+- 本轮恢复时远端 HEAD：`8d9162cc4066598425afc849d68fcc0ff39e3100`（后续文档提交会推进 HEAD；每轮修改前重新读取远端 HEAD）
+- PA-220 固定源码：`sdzbzyh/pa220-openwrt@801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8`
+- uBootKit 审计基线：`chenxin527/uboot-qsdk12.5-build@9ce315735ac88fd0a7c7697bc527a8616ed0a972`
+- 构建入口：`./build-pa220.sh`；Cavium SDK 5.1.0 / GCC 4.7.0；禁止混用 Qualcomm `build.sh`。
 
-### 原机 Linux 启动现状
+### 已完成且可复用的 P7 证据
 
-- 已从 eMMC p3 成功读取原机内核 `/boot/vmlinux-3.10.87-oct3-mp`（10,387,920 bytes），并通过 `bootoctlinux` 进入 Linux 3.10.87-oct3-mp。
-- U-Boot 报告 coremask `0xf`，Linux 实际只识别 1 个 CPU。
-- Linux 打印 `Using internal Device Tree.`，随后等待 `/dev/mmcblk0p3`；当前不能标记原机启动通过。
-- 本轮命令行包含 `nousb`，因此 `usbcore: USB support disabled` 与该参数一致；不能用这一行推断内核未编译 USB 支持。
-- Actions #46131655103 的只读 FDT 审计确认：当前重建 U-Boot FDT 与 OEM FDT 都包含 CN7130 eMMC host/slot 和 USB UCTL/xHCI 节点；因此当前首要问题是 Linux 没有采用传入的 PA-220 FDT，而不是重建 FDT 中完全缺少 MMC/USB 节点。
-- OEM FDT 59 nodes / 10,850 bytes；重建 FDT 52 nodes / 10,277 bytes。差异包括部分 LED、风扇、EEPROM、温度节点及 root compatible / GPIO phandle 数值；详细内容以 P7-4 审计报告为准。
+- P7-1 镜像解析器、Host/Sanitizer、OCTEON 完整构建及 RAM-only 实机 preview 已通过。
+- P7-2A SPI 镜像静态取证、P7-2B FIT 语义解析（含正常/损坏实机向量）、P7-2C eMMC MBR 只读取证已通过。
+- P7-3A MBR/EBR 与 GPT 只读分区 inventory 实现、Host/Sanitizer、目标构建和 PA-220 live read-only inventory 已通过。
+- P7-3B manifest-gated planner、Host/Sanitizer、Cavium 完整链接及 PA-220 live `pa220 install dry-run 0` 已通过；实机输出为 DOS/MBR READ_ONLY、`NO_APPROVED_MANIFEST`、`UNMAPPED`、`actions=NONE`。当前没有 approved manifest 是有意的 fail-closed 设计。
+- P7-3B 的只读 dry-run 验收与原机 Linux 启动兼容性分开。PAN-OS handoff 不再是 P7-3B 主体验收条件。
+- P7-4 PAN kernel bootinfo ABI compatibility patch 已通过云端构建和静态审计；它的实机 Linux handoff 验证按 D-028 延后，不得为此启动原机内核。
 
-### PAN kernel ABI 兼容构建与下一步（2026-11-28，源码/二进制对账已完成）
+正式证据：
+- `reports/pa220/P7-1/ACCEPTANCE.md`
+- `reports/pa220/P7-2/FIT-IMPLEMENTATION.md`
+- `reports/pa220/P7-2/EMMC-DEVICE-ACCEPTANCE.md`
+- `reports/pa220/P7-3/DEVICE-ACCEPTANCE.md`
+- `reports/pa220/P7-3/P7-3B-IMPLEMENTATION.md`
+- `reports/pa220/P7-3/P7-3B-DEVICE-ACCEPTANCE.md`
+- `reports/pa220/P7-4/PAN-KERNEL-BOOTINFO-ABI-RECONCILIATION.md`
 
-- 原机内核 ELF Build ID：`b305d1bd17f2baaf2776ace2712707b47a73a3ae`；二进制读取证实 PAN bootinfo 布局：generic prefix 0..151、PAN extension 152..175、FDT pointer 176、extended coremask 184..311，总长 312 bytes。
-- 根因已由原机内核编译代码的字段读取偏移确认：SDK 5.1.0 通用结构将 FDT 放在 152、ext_core_mask 放在 160；PAN 内核则在 152..175 读取扩展、在 176 读取 FDT、在 184 读取扩展 coremask。24-byte 偏移差异解释意外生成的 `cpuid=0`、internal-FDT fallback 与单核启动现象。
-- 兼容补丁：`patches/pa220/0006-pa220-pan-kernel-bootinfo-compat.patch`。只序列化 Linux 可见 bootinfo 副本，不修改 SDK 通用结构；312-byte reservation 覆盖 Linux handoff 分配路径。
-- 最新构建 Actions [#46143662432](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46143662432) SUCCESS；SDK 下载/校验、U-Boot 构建、OEM FDT audit 均通过。
-- 最新 RAM-test BIN：`artifacts/pa220/builds/pa220-pan-kernel-abi-compat.bin`，1,402,792 bytes，SHA-256 `2f0fa866999c6684e0f32261da11472927321e4c087eceb862ff6621f3edbc11`；Artifact [15262267936](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46143662432/artifacts/15262267936)。此前 #46134874478 的镜像 SHA-256 为 `318c319b824603ee3080ab12687e940ec317c9216566b1986ea8a9bde9048d1d`，仅作历史记录，不用于下一轮测试。
-- 分支最新 HEAD：`d72ef65684ada1b6a9e7950b745d42efa3f91d6b`。Actions 构建输入提交为 `478597e5bf4c6af1a77cbae75db708b330331e70`，随后由 workflow 归档提交推进分支。
-- **下一步唯一必要实机工作：使用上述最新 BIN 做一次 RAM-only 原机 Linux handoff 验证**。不写 SPI/eMMC、不调用 `saveenv`，不重复分区/内核文件发现。
+### 当前独立工作顺序
 
-- 已按仓库既有 `tools/pa220/make-p7-stage3-uimage-wrapper.py` 规则，为最新 raw BIN 生成 RAM TFTP wrapper：`pa220-pan-kernel-abi-compat-uimage.bin`，1,402,856 bytes；wrapper SHA-256 `c71fd0c71e94e0b53106a1c7fcedf5d9484c587d885843e801520932cca42972`；header CRC32 `4a700c2b`；payload CRC32 `8d3843fc`；payload 长度 `0x1567a8`。已从 Actions artifact 原始 BIN 重算并核对 SHA-256，wrapper header/data CRC 和 payload 字节比较均通过。
-- 已有实机成功验证的 Stage3 启动顺序可复用：
-  ```text
-  setenv ipaddr 192.168.2.2
-  setenv serverip 192.168.2.10
-  setenv ethact octrgmii0
-  tftpboot 0x20000000 pa220-pan-kernel-abi-compat-uimage.bin
-  iminfo 0x20000000
-  cp.b 0x20000040 0x81000000 0x1567a8
-  cmp.b 0x20000040 0x81000000 0x1567a8
-  go 0x81000000
-  ```
+1. **恢复自编译 Stage3 命令行**：在 Kingfisher/OEM U-Boot 下，使用已验证的 TFTP wrapper → RAM copy → compare → `go 0x81000000` 流程。不得运行原机 Linux。确认最新 U-Boot build identity、`pa220 status`、`pa220 memory`、网络接口和只读命令。
+2. **P7 收尾（dry-run only）**：复核 P7-3B 只读 dry-run 的目标构建/实机报告与当前 HEAD；更新状态，不添加任何安装写入。原机 Linux ABI handoff 从本阶段验收中移除并延后。
+3. **P4 网络维护收尾**：DHCP Client、Ping 成功/失败与接口恢复的必要实机验证；另行设计并实现 MGT 维护口 DHCP Server，给直连维护电脑自动分配地址，并隔离上游 DHCP OFFER/ACK。测试前先完成对应 Host/目标软件门，所有环境更改仅 RAM、不调用 `saveenv`。
+4. **完整 Web UI**：目前 P5-2C 证明的是 HTTP/TCP 服务和五个只读 URI，不等于 Argon 风格前端交付。按 `WEB-UI-DESIGN.md` 实现桌面/移动端只读页面、顺序 API 请求、主题和静态资源可重复构建；不增加任意命令、环境持久化或刷写接口。
+5. **P11 集成回归与发布**：更新功能矩阵、测试计划、完整构建产物/哈希、用户说明和遗留风险。
 
-- 从 eMMC p3 加载已确认的 `/boot/vmlinux-3.10.87-oct3-mp` 到 `0x22000000`，使用 ABI 报告中的命令行：
-  `bootoctlinux 0x22000000 numcores=4 endbootargs console=ttyS0,115200 root=/dev/mmcblk0p3 rootfstype=ext3 rootdelay=10`
-  **本轮不带 `nousb`**，以同时观察 FDT、四核、USB、MMC 初始化。
-- 首要判据：U-Boot 输出 `PA220-PAN-ABI: size=312`、FDT offset 176、ext mask offset 184，legacy/ext mask 均为 `0xf`；Linux 不再出现 `Using internal Device Tree.`，并应枚举四核、USB controller 与 MMC host。随后观察 p3 root mount 和 PAN 用户空间启动。
-- 如果 FDT 采用但 MMC 仍不出现，再单独分析 MMC probe；若 MMC host 已初始化但持续读取卡住，再评估已知 DDR52/eMMC 问题及 `cavium,no-ddr`，不得混入本轮 ABI 验证。
-- PA-HDF login 停滞与 cgroups 用户空间异常已按 D-027 记录为竣工后遗留项；不阻塞当前 ABI/其他独立功能开发。只有证明其阻断某项验收时才提前切回。
-- 在上述 RAM-only 实机验证通过前，P7-3B 原机 Linux 启动兼容性仍 NOT ACCEPTED；不进行 SPI/eMMC 安装写入。
+### 实机和持久化边界
 
-
-P4 DHCP Client/Ping 实机验证仍是独立遗留项，P4 overall 不得标记 COMPLETE。
+- 用户确认设备已恢复到本次事件前的可测试状态，可安排必要实机测试；每轮先完成 Host/目标软件门，再给出最小 RAM-only 或只读步骤。
+- 原厂 PAN-OS 不启动。不得执行 `bootoctlinux`、`run bootcmd` 或其他 PAN-OS/Linux handoff。
+- 优先 RAM-only：TFTP 加载自编译 Stage3、运行时命令、只读分区 inventory、Web/DHCP/Ping 测试。
+- 不调用 `saveenv`；不写 SPI/eMMC/NAND/EEPROM/CPLD，不执行擦除、刷写、格式化或安装。需要持久化操作时必须单独说明对象、范围、风险和恢复方案，并取得针对该操作的明确授权。
+- Kingfisher 曾成功恢复，证明 OEM fallback 入口可用；但当前设备的实时提示符需在下一轮串口连接后确认，不从历史状态推断。
+- PAN-OS 启动写入是否导致先前 Kingfisher 入口异常仍是未证实假设，不能写成根因结论。
 
 ## 历史检查点（P6-B 完成前，保留审计记录）
 
