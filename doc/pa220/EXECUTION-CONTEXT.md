@@ -46,7 +46,7 @@
 ### 当前独立工作顺序（2026-11-29 重核）
 
 1. **P7-3B 主体验收已关闭**：实机 `pa220 install dry-run 0` PASS，预期 fail-closed（DOS/MBR READ_ONLY、NO_APPROVED_MANIFEST、UNMAPPED、actions=NONE）。不重复测试；报告中原有 Linux boot follow-up 已由 D-028 覆盖/暂停。
-2. **P4-6 DHCP Server**：core + UDP adapter Host/ASan/UBSan（71 core + 22 adapter assertions，0 failures）及 core/adapter Cavium object + N32 link PASS。UDP TX payload 修复、上游 DHCP OFFER/ACK 过滤、volatile environment restoration 已完成。Full U-Boot build at `d9a7fdd5` PASS；最新 preflight/multicast guard full build commit `bda1c7e4` is running Actions `46238207905`. `pa220 web mgt-check` 已加入只读注册/MAC预检（不初始化接口、不启动服务、不证明 link）；Host lifecycle run `46238215087` PASS。下一步：确认最新 full build，再执行 RAM-only `mgt-check`，之后才是隔离直连 DHCP/HTTP 实机测试。
+2. **P4-6 DHCP Server**：core + UDP adapter Host/ASan/UBSan（71 core + 22 adapter assertions，0 failures）及 Cavium object/N32 link PASS。UDP TX payload 修复、上游 DHCP OFFER/ACK 过滤、volatile env restoration、只读 `pa220 web mgt-check` 已完成。Full U-Boot build commit `bda1c7e4` PASS（Actions `46238207905`）；Stage3 BIN SHA-256 `14c3422c7244ee70eff2e4727a8d5b87684b27348dac16aa094a9f562ade0b28`。Host preflight tests PASS（valid registered device accepted; absent/multicast rejected）。下一步：RAM-only 实机 `mgt-check`，再 direct-cable isolated DHCP/HTTP test。
 3. **P4-1 DHCP Client/Ping 实机收尾**：仍需确认 `autoload=n` 后 DHCP-only、Ping success/failure/timeout 和 timeout 后接口恢复；测试不与 Web/DHCP Server 并行，不调用 `saveenv`。
 4. **P5-3 浏览器实机验收**：响应式只读仪表盘已通过 Host 33 scenarios/153 assertions、Cavium N32 compile/link、完整 U-Boot final link。Artifact `15297659006`，1,404,616 bytes，SHA-256 `80634e53de57b4c999808994de965f19f3cd943bf3836d5f1e57dc0d0feb2696`。待 RAM-loaded U-Boot 浏览器检查桌面/移动布局、主题切换和 30 秒刷新。
 5. **P11 集成回归与发布**：功能矩阵、测试计划、构建产物/哈希、用户说明与遗留风险整理。
@@ -274,3 +274,13 @@ P7-3B dry-run live acceptance 已通过，实际根分区/内核路径与旧板�
 - Full U-Boot build after DHCP UDP adapter and volatile environment cleanup at `d9a7fdd5` PASS, run `46237579012`. New full build for MGT preflight/multicast guard at `bda1c7e4`, run `46238207905`, is pending.
 - Report: `reports/pa220/P4-6/DHCP-ADAPTER-IMPLEMENTATION.md`.
 - Next physical gate: RAM-only Stage3, `pa220 web mgt-check` (registration and MAC only), then direct-cable MGT with host DHCP client and packet capture. Do not activate DHCP if MGT registration fails; never connect this test to upstream DHCP. No PAN-OS boot, `saveenv`, or persistent writes.
+
+
+## 2026-11-29 P4-6 software gates closed; physical MGT test pending
+
+- Latest branch checkpoint before this context update: `b436ac822de40d581c50b12dd6f0b3f87fd5df9b`.
+- P4-6 Host core+adapter run `46238207901`: 71 core + 22 adapter assertions, zero failures; adapter sanitizer PASS. Cavium core/adapter objects, N32 link and no-allocation audit PASS.
+- Read-only `pa220 web mgt-check` Host lifecycle run `46238215087` PASS: valid registered interface/MAC accepted; missing registration and multicast MAC rejected; no Ethernet init/DHCP/Web start.
+- Full U-Boot build run `46238207905` SUCCESS on commit `bda1c7e4`; artifact `15301295186`; Stage3 binary 1,410,760 bytes, SHA-256 `14c3422c7244ee70eff2e4727a8d5b87684b27348dac16aa094a9f562ade0b28`. Build time string: Nov 29 2026 07:29:42. P5-1D integrated build run `46238207902` also SUCCESS; its image differs by 9 timestamp/header-related bytes, while System.map is identical. Canonical test image is the P5-2C artifact above.
+- Current report: `reports/pa220/P4-6/DHCP-ADAPTER-IMPLEMENTATION.md`.
+- Next step is device-side only: RAM load canonical image; execute `pa220 web mgt-check`; if it fails, stop. If it passes, connect MGT directly to a PC with DHCP client enabled, no upstream DHCP, run `pa220 web dhcpd`, capture DORA and HTTP, Ctrl-C, verify volatile `ethact/ipaddr/netmask` restored, then power off. No `saveenv`, persistent storage writes, or PAN-OS boot.
