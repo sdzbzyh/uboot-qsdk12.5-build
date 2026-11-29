@@ -58,6 +58,7 @@ jobs:
           git -C "$RUNNER_TEMP/pa220-source" checkout --detach 801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8
           test "$(git -C "$RUNNER_TEMP/pa220-source" rev-parse HEAD)" = 801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8
           U="$RUNNER_TEMP/pa220-source/u-boot"
+          mkdir -p "$U/include/net"
           cp u-boot/net/pa220_dhcpd_core.c "$U/net/pa220_dhcpd_core.c"
           cp u-boot/include/net/pa220_dhcpd_core.h "$U/include/net/pa220_dhcpd_core.h"
           make -C "$U" octeon_pa220_config HOSTCC="$U/tools/hostcc-gnu89"
