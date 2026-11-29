@@ -1,7 +1,7 @@
 # PA-220 P4-6 MGT DHCP Server design baseline
 
 Date: 2026-11-29
-Status: HOST CORE IMPLEMENTED — 60 ASSERTIONS PASS; OCTEON TARGET AUDIT IN PROGRESS; NETWORK INTEGRATION NOT STARTED
+Status: HOST CORE + OCTEON OBJECT/N32 PASS — 71 ASSERTIONS / 0 FAILURES; NETWORK INTEGRATION NOT STARTED
 
 ## Goal
 
@@ -41,9 +41,17 @@ The pure packet/lease core is now present in:
 - `u-boot/net/pa220_dhcpd_core.c`
 - `tests/host/pa220_dhcpd_core/test.c`
 
-Host workflow [46230179309](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46230179309) passed **60 assertions with zero failures**. Covered behavior includes config validation, DISCOVER/OFFER, REQUEST/ACK, wrong server-id ignore, conflict/out-of-pool NAK, RELEASE, DECLINE quarantine, lease expiry across timer wrap, pool exhaustion, malformed options, wrong ports, relay rejection and output-capacity guard.
+Host workflow [46230854996](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46230854996) passed **71 assertions with zero failures**. Covered behavior includes config validation, DISCOVER/OFFER, REQUEST/ACK, wrong server-id ignore, conflict/out-of-pool NAK, RELEASE, DECLINE quarantine, lease expiry across timer wrap, pool exhaustion, malformed options, wrong ports, relay rejection and output-capacity guard.
 
-The current target job is compiling the isolated module against the pinned PA-220 source and Cavium SDK 5.1.0. Even after target object validation, this module is not yet in the firmware Makefile or foreground service loop. Do not claim runtime DHCP service until those integration steps and MGT-only device checks pass.
+Pinned Cavium SDK 5.1.0 target job [46230854996](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46230854996) passed object compilation and N32 relocatable link. Artifact: [15297673758](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46230854996/artifacts/15297673758).
+
+- Target object: 3216 bytes text, zero data/BSS; SHA-256 `420b9eeddc69fa4b58c40ebfc60252c1f1a93397caa3503febb5c12237bb9db3`.
+- N32 relocatable object SHA-256: `cfbf6f211e842e8014c5c41524b0945320de1a05e922731495c494dc7e7a1730`.
+- ELF: ELF32, big-endian, ABI2, Octeon, MIPS64r2.
+- Undefined symbols are limited to `memcmp`, `memcpy`, `memset`; no malloc/calloc/realloc/free dependency.
+- Largest individual frame is `pa220_dhcpd_process` 128 bytes; nested `process → make_reply → put_option` is 128+80+32 = **240 bytes**. See archived `14-stack-usage.su`.
+
+Even after target object validation, this module is not yet in the firmware Makefile or foreground service loop. Do not claim runtime DHCP service until those integration steps and MGT-only device checks pass.
 
 ## Evidence and limitations
 

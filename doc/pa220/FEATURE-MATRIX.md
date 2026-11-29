@@ -19,7 +19,7 @@
 | 板卡信息 | SoC、板型、内存、时钟、启动状态展示 | 既有 pa220 只读补丁 | 已实现-待验证 | 构建后验证字段与寄存器读数 |
 | Web UI | 浏览器状态页、系统信息、网络设置 | P5-2C HTTP/TCP 与五个只读 URI 实机 8/8 PASS；P5-3 内嵌响应式仪表盘已完成 Host 33 scenarios/153 assertions、OCTEON object/N32 link 与完整 U-Boot 构建；桌面/移动浏览器实机验收待做 | **云端/Host/目标构建通过；浏览器实机待验收** | 使用 RAM-loaded U-Boot 做浏览器检查；无命令执行/写入接口；上传另受 P6 validator gate 限制 |
 | DHCP Client | 自动获取 U-Boot 网络地址 | 已配置 | 已配置 | MGT 实机验证 |
-| DHCP Server / MGT DHCP isolation | 在 MGT 维护接口为直连维护电脑自动分配地址，并隔离上游 DHCP OFFER/ACK | 未实现 | 可适配-待实现 | 独立设计地址池/租约/冲突处理、接口绑定与上游 DHCP 报文过滤；Host/目标/实机验证 |
+| DHCP Server / MGT DHCP isolation | 在 MGT 维护接口为直连维护电脑自动分配地址，并隔离上游 DHCP OFFER/ACK | P4-6 独立 parser/lease core 已通过 Host 71 assertions、固定 Cavium SDK 5.1.0 对象编译及 N32 link；尚未接入 UDP handler/服务循环 | **核心通过；服务集成/实机待做** | 接入 `pa220 web dhcpd` 显式启动路径，验证 `octmgmt0`，再做直连 PC DHCP 实机测试；上游 DHCP 仍需物理直连/VLAN 隔离 |
 | DHCP 报文过滤 | 防止上级 DHCP 报文干扰 | uBootKit 具有平台定制逻辑 | 需研究 | 确认 MGT 直连/桥接场景是否需要 |
 | Ping/DNS | 网络诊断 | 已配置相关网络栈能力 | 已配置 | 实机验证 |
 | TFTP | 下载/上传镜像 | PA-220 已有旧版实现；RAM store_block 无 __tmp_load pre-write guard，也无显式 syncw | 已配置，但安全 RAM 接收需加固 | 统一 runtime named-block validator；每 block memcpy 前检查；传输完成后执行 syncw 语义同步；确认 direct-flash 分支关闭 |
