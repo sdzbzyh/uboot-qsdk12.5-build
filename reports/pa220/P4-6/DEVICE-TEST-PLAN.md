@@ -7,6 +7,7 @@ Status: **software gates PASS; device test not yet run** (2026-11-29).
 - Final full U-Boot build: Actions `46239915880`, commit `51a3c1e5`, SUCCESS. Host dispatcher regression, pinned SDK full build, final link and artifact upload all PASS.
 - Stage3 BIN: 1,410,792 bytes; SHA-256 `1f205c4cd4907f4177810ac9c7238fa9b9a10c76c161f51086215136f2cbae67`.
 - Artifact: `15301492977`; artifact ZIP SHA-256 `6e8caecf076ba5d417beb90ddc833befbc08b51129bcb9f0bb41f61ef41361a3`.
+- Artifact run: https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46239915880 (download ZIP, extract `u-boot-octeon_pa220.bin` for the RAM-only TFTP step).
 - Build includes the corrected outer `pa220` dispatcher, three-token argument limit, and help text for `mgt-check`.
 
 ## 1. RAM-load only
