@@ -305,3 +305,26 @@ Workflow `.github/workflows/pa220-p4-6-dhcpd.yml` now additionally audits the N3
 - 每轮实机结束后断电；不启动 PAN-OS，不调用 `saveenv`，不写任何持久化介质。
 
 P4-7 通过后，再关闭 P4 其余独立遗留（DHCP Client/Ping 的成功、超时与接口恢复证据；TFTP PUT 源范围审计等），然后完成 P5-3 浏览器布局验收。P11 只在 P4/P5/P6/P7 适用功能逐项有明确状态、P8/P9/P10 风险边界和用户授权状态均列明后执行，不是替代这些开发阶段的捷径。
+
+
+## 15. P4-7 固定源码 CLI/维护服务调度审计（2026-11-29）
+
+固定 PA-220 源码 `801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8` 的第一轮调度审计已完成：
+
+- `include/configs/octeon_pa220.h` 启用 `CONFIG_SYS_HUSH_PARSER`；Hush 的 U-Boot 输入路径 `get_user_input()` 调用全局 `readline()`。
+- `common/main.c` 的 `main_loop()` 在进入 Hush parser 前调用弱符号 `board_enter_cli()`。PA-220 可在板级覆盖该 hook，作为一次性自动维护服务启动入口；服务初始化失败时 hook 必须返回，让原生 CLI 正常启动。
+- `common/main.c` 的 `readline_into_buffer()` 在启用 `CONFIG_CMDLINE_EDITING` 时调用同文件的 `cread_line()`；编辑路径和非编辑路径最终都会阻塞等待 `getc()`。目前无持续的 Ethernet RX poll，因此只在 `board_enter_cli()` 启动 DHCP 并不能形成后台服务。
+- 可行的协作式入口是在两个 readline 输入路径的串口等待循环中，以 `tstc()` 检查串口输入；串口暂时无字符时调用有界的 `pa220_maintenance_poll()`（一次 `eth_rx()`、DHCP lease expiry、HTTP/TCP poll、watchdog），再短暂 delay，直到串口字符到达。这样网络在 CLI 空闲等待期间持续服务，而不是使用阻塞式前台命令。
+- `common/command.c` 的 `cmd_process()` 通过唯一 `cmd_call()` 调用实际命令函数；源码注释明确这是 U-Boot 唯一命令调用路径。可在该层引入 board/service begin/end hook，以在命令执行期间暂停后台 MGT service，避免它与 DHCP Client、Ping、TFTP、其他 NetLoop 命令竞争全局 Ethernet/UDP handler；命令返回后再恢复服务。需要嵌套深度保护，确保 hush/run_command 的嵌套命令不会重复 halt/init 或错误恢复。
+- 不应在 `getc()` 中直接执行完整网络 poll，因为底层 serial getc 可能阻塞；也不应仅用 `preboot=pa220 web dhcpd`，因为当前命令是无限前台循环，会占住 CLI。
+
+### 下一步实现拆分
+
+1. 在板级维护服务模块中增加一次性启动、poll、pause/resume、stop/status 状态机；默认使用经过校验的 `192.168.1.1/24` 与 `.100-.107`，绑定真实 MGT `octrgmii0`。
+2. 通过 `board_enter_cli()` 自动启动服务；注册维护轮询 hook；初始化失败时回退 CLI。
+3. 在两个 readline 等待分支加入串口空闲时的 poll/delay；保证 serial 输入优先，避免忙等。
+4. 在中央 `cmd_call()` 周围增加可嵌套的服务暂停/恢复 hook；确认网络命令可独占 NetLoop，命令退出后恢复自动维护。
+5. 为上述状态机和调度器建立 Host Harness，覆盖启动/失败回退、空闲轮询、串口输入优先、命令嵌套、网络命令互斥、命令返回恢复、停止/重启、重复初始化与错误清理。
+6. 固定源码补丁必须由生成器从精确源码差异生成，diff 由 `git diff --binary` 产生；独立 Actions 完成 Host、Cavium object、N32 link、完整 U-Boot final link 与 map/stack audit。
+
+审计范围只覆盖固定源码控制流，不代表上述实现已经写入。**当前状态：调度入口已定位；P4-7 生产实现、Host/目标构建和自动启动实机验收仍 NOT DONE。**
