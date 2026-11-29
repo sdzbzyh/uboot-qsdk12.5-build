@@ -15,6 +15,10 @@ static const char request_text[] =
  "GET /api/board HTTP/1.1\r\nHost: host\r\n\r\n";
 
 IPaddr_t NetOurIP;
+IPaddr_t NetOurSubnetMask;
+static uchar tx_buffer[PKTSIZE];
+uchar *NetTxPacket = tx_buffer;
+uchar NetBcastAddr[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
 static struct eth_device device;
 static struct bd_info board_data;
 static struct global_data global_data_storage;
@@ -137,6 +141,23 @@ void net_init(void) { }
 void eth_halt(void) { eth_halt_count++; }
 void eth_set_current(void) { }
 struct eth_device *eth_get_dev(void) { return &device; }
+struct eth_device *eth_get_dev_by_name(const char *name)
+{
+ return !strcmp(name,"octmgmt0") ? &device : NULL;
+}
+int NetSetEther(uchar *pkt, uchar *ether, uint prot)
+{
+ (void)pkt; (void)ether; (void)prot;
+ return 14;
+}
+int NetSendUDPPacket(uchar *ether, IPaddr_t dest, int dport, int sport,
+                     int payload_len)
+{
+ (void)ether; (void)dest; (void)dport; (void)sport; (void)payload_len;
+ return 0;
+}
+rxhand_f *net_get_udp_handler(void) { return NULL; }
+void net_set_udp_handler(rxhand_f *handler) { (void)handler; }
 int eth_init(struct bd_info *bd) { (void)bd; eth_init_count++; return 0; }
 u32 get_timer(u32 base) { (void)base; return fake_time++; }
 void net_set_tcp_handler(void (*handler)(const uchar *,unsigned,IPaddr_t,
