@@ -39,7 +39,8 @@ def main():
     replace_once(
         board,
         'if (argc == 2 && !strcmp(argv[1], "web"))',
-        'if ((argc == 2 || (argc == 3 && !strcmp(argv[2], "dhcpd"))) &&\n'
+        'if ((argc == 2 || (argc == 3 &&\n'
+        '    (!strcmp(argv[2], "dhcpd") || !strcmp(argv[2], "mgt-check")))) &&\n'
         '    !strcmp(argv[1], "web"))'
     )
     replace_once(board, 'U_BOOT_CMD(pa220, 2, 1, do_pa220,',
