@@ -59,7 +59,7 @@ Therefore the current PAN 10.2.11 installation's root filesystem is p3 (`mmc 0:3
 
 The fixed U-Boot board config has `CONFIG_BOOTARGS` undefined and its boot command ends at `numcores=4 endbootargs`, so it supplies no explicit Linux root argument. The p3 filesystem label is now confirmed, but the running kernel's built-in command line / root selection has not yet been established. A normal Linux boot is therefore not yet accepted.
 
-Next, inspect the exact kernel command-line behavior or perform a separately controlled RAM-only diagnostic boot using the confirmed p3 root. Do not repeat the known-failing `run bootcmd`. Do not run `saveenv`, any eMMC write/erase command, filesystem repair, or journal-replaying mount during diagnosis.
+**Superseded by decision D-028 (2026-11-29):** do not perform any original PAN-OS/Linux boot or controlled diagnostic boot until the U-BootKit main project is complete. This report's boot-compatibility question is a post-project optional task. Do not execute `bootoctlinux`, `run bootcmd`, or any other original Linux handoff path in the current phase.
 
 ## Persistence and safety
 
