@@ -13,9 +13,6 @@ on:
       - 'scripts/generate-pa220-p5-1d-patch.sh'
       - 'scripts/generate-pa220-p5-2c-makefile-patch.py'
       - 'scripts/generate-pa220-p4-6-dhcpd-command-patch.py'
-      - 'tests/host/pa220-command-dispatch/**'
-      - 'scripts/generate-pa220-p4-6-dhcpd-command-patch.py'
-      - 'tests/host/pa220-command-dispatch/**'
       - '.github/workflows/pa220-p4-6-dhcpd.yml'
   pull_request:
     paths:
@@ -29,6 +26,8 @@ on:
       - 'scripts/generate-pa220-p5-1d-patch.sh'
       - 'scripts/generate-pa220-p5-2c-makefile-patch.py'
       - '.github/workflows/pa220-p4-6-dhcpd.yml'
+      - 'scripts/generate-pa220-p4-6-dhcpd-command-patch.py'
+      - 'tests/host/pa220-command-dispatch/**'
 
 permissions:
   contents: read
