@@ -46,7 +46,7 @@ def main():
     )
     replace_once(
         net, "COBJS\t:= $(sort $(COBJS-y))\n",
-        "COBJS-$(CONFIG_CMD_NET) += tcp.o tcp_ipv4_tx.o http_request.o http_handler.o http_handler_uboot.o pa220_dhcpd_core.o\n\n"
+        "COBJS-$(CONFIG_CMD_NET) += tcp.o tcp_ipv4_tx.o http_request.o http_handler.o http_handler_uboot.o pa220_dhcpd_core.o pa220_dhcpd_adapter.o\n\n"
         "COBJS\t:= $(sort $(COBJS-y))\n"
     )
     patch = run(root, "diff", "--no-ext-diff", "--no-renames", "--binary",
@@ -57,13 +57,13 @@ def main():
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(patch + "\n")
     for required in ("cmd_pa220_web.o", "tcp.o", "tcp_ipv4_tx.o",
-                     "http_request.o", "http_handler.o", "http_handler_uboot.o", "pa220_dhcpd_core.o"):
+                     "http_request.o", "http_handler.o", "http_handler_uboot.o", "pa220_dhcpd_core.o", "pa220_dhcpd_adapter.o"):
         if required not in patch:
             raise RuntimeError(f"generated patch omitted {required}")
     print(f"PIN={PIN}")
     print(f"PATCH={output}")
     print(f"PATCH_SHA256={__import__('hashlib').sha256(output.read_bytes()).hexdigest()}")
-    print("MAKEFILE_OBJECTS=7")
+    print("MAKEFILE_OBJECTS=8")
     print("DIFF_GENERATED_BY=git diff --binary")
     return 0
 
