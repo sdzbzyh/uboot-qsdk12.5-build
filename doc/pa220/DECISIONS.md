@@ -242,3 +242,13 @@
 - 实施前审计固定源码 U-Boot 2013.07 的 main loop、readline/console polling、NetReceive/eth_rx 所有权和 Ctrl-C/命令退出语义；实现自动维护服务生命周期、明确启动失败回退到正常 CLI 的行为，并提供显式服务状态/停止/重启命令（停止后仍可通过串口恢复）。不得调用 `saveenv`，不得要求持久化环境修改。
 - Host 验证覆盖自动启动/失败回退、串口输入与网络收包并发调度、DHCP DORA、HTTP 请求、服务停止/恢复、重复初始化/清理、错误接口 fail-closed；Cavium SDK 目标对象、N32 link、完整 U-Boot build 后，使用 RAM-only 实机验收冷启动自动发放租约、Web 可用、CLI 仍可操作及断开/重连电脑重新获取地址。
 - 状态：需求已确认；现有显式 DHCP Server 的 Host/目标构建及 DORA/Web 实机成功路径已有证据；**自动启动与 CLI 并行调度尚未实现/验收**。该项作为 P4-7 独立工作单元，不得提前标记 P4 全部完成。
+
+
+## D-030：uBootEnter 兼容的网络中断恢复入口（2026-11-29）
+
+- 用户新增要求：PA-220 U-BootKit 必须具备 [chenxin527/uBootEnter](https://github.com/chenxin527/uBootEnter) 所提供的免按 Reset 键、通过网络中断 autoboot 并进入 Web 维护/恢复界面的能力。
+- 协议已从 README 与 `uBootEnter.py` 核实：Ethernet/IPv4 broadcast，UDP dst port 37541，payload `UBOOT:ABORT`；回复 UDP dst port 37540，payload `UBOOT:ABORTED`；PC 工具约每 300 ms 重发并轮询 `/version`。
+- 实施位置为 P9-1，排在 P4-7、P4/P5 维护网络验收及 P6/P7 主体功能闭环之后、P11 发布之前。详细计划见 `reports/pa220/P9-1/UBOOTENTER-COMPATIBLE-RECOVERY-PLAN.md`。不得打断当前 P4-7 主线。
+- PA-220 只实现协议兼容，复用旧 NetLoop/UDP 能力与经验证的 MGT `octrgmii0`；不移植 IPQ 网络驱动、uBootKit `net_abort.c` 或 HTTPD。与 P4-7 统一协调 Ethernet RX、UDP/timeout handler 和网络缓冲区所有权。
+- 触发只取消 autoboot 并进入本机维护入口；不开放远程任意 CLI/hush/webterm/HTTP 命令执行或未授权持久化操作。原协议无认证，必须限制 MGT 接口和短时 autoboot 窗口，并提供启用/关闭策略、日志和回退。
+- 状态：纳入路线图；未实现、未构建、未实机验收。
