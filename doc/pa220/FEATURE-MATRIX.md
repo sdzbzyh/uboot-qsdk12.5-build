@@ -19,7 +19,7 @@
 | 板卡信息 | SoC、板型、内存、时钟、启动状态展示 | 既有 pa220 只读补丁 | 已实现-待验证 | 构建后验证字段与寄存器读数 |
 | Web UI | 浏览器状态页、系统信息、网络设置 | P5-2C 已实现只读 HTTP 服务与五个 GET URI；实机 HTTP 8/8 PASS | **实机通过（只读范围）** | 后续仅在 RAM validator 完成后评估上传；无命令执行/写入接口 |
 | DHCP Client | 自动获取 U-Boot 网络地址 | 已配置 | 已配置 | MGT 实机验证 |
-| DHCP Server | 给 PC/客户端分配地址 | 未实现 | 可适配-待实现 | 评估地址池、租约、冲突与报文处理 |
+| DHCP Server / MGT DHCP isolation | 在 MGT 维护接口为直连维护电脑自动分配地址，并隔离上游 DHCP OFFER/ACK | 未实现 | 可适配-待实现 | 独立设计地址池/租约/冲突处理、接口绑定与上游 DHCP 报文过滤；Host/目标/实机验证 |
 | DHCP 报文过滤 | 防止上级 DHCP 报文干扰 | uBootKit 具有平台定制逻辑 | 需研究 | 确认 MGT 直连/桥接场景是否需要 |
 | Ping/DNS | 网络诊断 | 已配置相关网络栈能力 | 已配置 | 实机验证 |
 | TFTP | 下载/上传镜像 | PA-220 已有旧版实现；RAM store_block 无 __tmp_load pre-write guard，也无显式 syncw | 已配置，但安全 RAM 接收需加固 | 统一 runtime named-block validator；每 block memcpy 前检查；传输完成后执行 syncw 语义同步；确认 direct-flash 分支关闭 |
@@ -32,7 +32,7 @@
 | SPI NOR | 探测、读、擦写 | SPI NOR/sf 已配置 | 需研究（高风险） | 只读 JEDEC/容量/芯片选择；写入功能默认关闭 |
 | 环境变量 | 查看、设置、持久化 | SPI 环境主区 0xe00000、冗余区 0xe10000 | 已配置（写入危险） | 只读显示；禁止 RAM 测试期间 saveenv |
 | 分区表 | GPT/EFI/DOS 识别 | 相关配置已存在 | 已配置 | 验证实际 eMMC 分区表 |
-| 固件管理 | 识别、解析、安装预览、进度、读回校验 | P7-1 新增只读 parser/`pa220 image preview`；OCTEON/uImage CRC、FIT/FDT bounds、ELF PT_LOAD bounds；目标映射 UNMAPPED；OCTEON 完整目标构建/最终 ELF 符号 PASS；实机 preview 待验证 | **实现中（dry-run only）** | 完成 RAM-only 实机 preview；再取证 FIT 语义、SPI boot chain 与 eMMC GPT 映射；禁止写入 |
+| 固件管理 | 识别、解析、安装预览、进度、读回校验 | P7-1 parser/preview、P7-2 FIT 语义与 SPI/eMMC 只读取证、P7-3A MBR/EBR/GPT inventory、P7-3B manifest-gated dry-run 均已有 Host/目标构建和必要实机证据；当前无 approved manifest，live dry-run fail-closed 输出 `NO_APPROVED_MANIFEST` / `UNMAPPED` / `actions=NONE`。PAN-OS kernel handoff/启动验证按 D-028 延后 | **只读解析与 dry-run 已实现；P7 集成收尾中** | 完成报告/矩阵闭环与 P11 回归；不启动 PAN-OS、不执行存储写入 |
 | 启动管理 | 正常/备用/恢复/RAM 启动 | 有 linux_ram 等现有启动脚本 | 需研究 | 查清内核选择、回退机制和环境依赖 |
 | EEPROM | 读取 MAC/板卡数据 | 板载 TLV EEPROM，MAC 读取逻辑存在 | 已配置 | 只读核对内容与 MAC 地址映射 |
 | I2C/RTC/GPIO | 外设状态与控制 | 配置中存在相应支持 | 需研究 | 分别验证总线、地址、寄存器和安全副作用 |
