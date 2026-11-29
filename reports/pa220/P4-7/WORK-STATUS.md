@@ -134,3 +134,11 @@ P4-7 自动 DHCP/HTTP 与 CLI 协作 **尚未完整实现、未作目标构建�
 - 0010 为 CLI 协作接收使用 POW `NO_WAIT`，对非 MGT ingress port work 直接释放，空队列限频 PHY 查询；普通前台/其他驱动接收路径仍使用原 WAIT。由源码可见设备 `priv->port` 来自 `cvmx_helper_get_ipd_port`、WQE getter 是 ingress port，但 **CN70xx/AGL 映射和共享 POW 队列的设备行为未验证**；丢弃其他端口 work 要求无其他消费者，代码没有通用独占锁。`cvmx_pow_tag_sw_wait`、PHY/发送路径仍可能阻塞，尚无最坏延迟保证。不能由目标编译或 Host mock 证明硬件隔离及实时性。
 - 非 serial console 准入失败不再通过可能网络化的 console 打印；意外当前设备变化时拒绝继续收包并锁存未知状态。活动回调/ARP 检查只是观察，不是完整所有权机制。涉及异步网络消费者、同值/ABA 环境竞争及异常长跳转的行为仍需进一步证明；实验镜像只应在隔离、可恢复、RAM-only 条件下研究，当前不视为已经通过设备验收。
 - 本地验证：生命周期非 mux **235/0**、mux ASan/UBSan **236/0**，HTTP **161/0**，callback/ARP **8/0、9/0**；从实际 0009 命令 hunk 提取编译并链接生产控制器和 mock 的嵌套/失败/重试测试 **26/0**；0008–0010 对固定源文件正向及反向 apply check 通过。测试不执行真实 POW、实际串口、Hush 调度或网卡。目标构建与设备验证以本增量后续实际运行结果为准。
+
+### 协作调度 OCTEON Actions 实验构建结果
+
+提交 `e19585560384508f99b41db3b2247002dc4df558` 的 [run 46256588004](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46256588004) 成功：Host、SDK 校验、固定源码目标构建与链接、符号检查及上传均成功。为了在无法从沙箱读取 artifact 的情况下可核对 BIN 摘要，仅 workflow 增加构建产物比对与 annotation 的提交 `e0327361db532068eed03c32f14d28e38ff711b7` 再执行 [run 46256749439](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46256749439)，所有步骤成功，构建提交 SHA 与预期一致。
+
+- `u-boot-octeon_pa220.bin`：**1,412,104 bytes**；Actions build annotation 报告 SHA-256 **`69c415fdcdf80446466d43fe833acb133ce8c4a2367528d0d04ecf6b196c582e`**，build 中 `cmp` 检查 source BIN 与上传目录 BIN 一致。沙箱下载该 run 的 artifact 时重定向 EOF，故没有独立读回实际文件；使用者应在下载后自己校验大小和 BIN SHA。
+- artifact `pa220-p5-2c-octeon-e0327361db532068eed03c32f14d28e38ff711b7`，ID `15307469368`；API 返回 ZIP digest `sha256:6381c46b1f362fb8d863c1b9c27e89af4e5bd9e678c7969a92c2142902b173c3`，不能当作 BIN digest。
+- 此镜像启用实验性自动调度且禁止 autoboot/preboot/update-TFTP 和 netconsole；**尚未通过实机测试或资源独占证明，不是正式交付**。测试只可在隔离 MGT、无其他网络消费者、RAM-only 和串口可恢复条件下进行；历史 0x81000000 启动路径不是任意系统/设备的安全证明。保留现有 board LED/CPLD 启动逻辑；无 SPI/eMMC 写入授权，不执行 saveenv、刷写或 Linux/PAN-OS handoff。实机需收集全程启动串口、首次无需串口命令的 DORA、实际 IP/HTTP、CLI 命令与暂停恢复、停启及重连结果，异常立即停止。
