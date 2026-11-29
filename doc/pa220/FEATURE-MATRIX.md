@@ -19,7 +19,7 @@
 | 板卡信息 | SoC、板型、内存、时钟、启动状态展示 | 既有 pa220 只读补丁 | 已实现-待验证 | 构建后验证字段与寄存器读数 |
 | Web UI | 浏览器状态页、系统信息、网络设置 | P5-2C HTTP/TCP 与五个只读 URI 实机 8/8 PASS；P5-3 内嵌响应式仪表盘已完成 Host 33 scenarios/153 assertions、OCTEON object/N32 link 与完整 U-Boot 构建；桌面/移动浏览器实机验收待做 | **云端/Host/目标构建通过；浏览器实机待验收** | 使用 RAM-loaded U-Boot 做浏览器检查；无命令执行/写入接口；上传另受 P6 validator gate 限制 |
 | DHCP Client | 自动获取 U-Boot 网络地址 | 已配置 | 已配置 | MGT 实机验证 |
-| DHCP Server / MGT DHCP isolation | 在 PA-220 物理 MGT 维护接口为直连维护电脑自动分配地址，并隔离上游 DHCP OFFER/ACK | P4-6 core/adapter Host 71+22 assertions、ASan/UBSan、Cavium object/N32 link/full U-Boot build PASS；RAM-only 实机待验收。实机证据确定 MGT 为 `octrgmii0`（88E1518 PHY link UP），`octmgmt0` NOT_REGISTERED | **软件通过；正确接口已修复，实机待做** | DHCP opt-in `pa220 web dhcpd` 绑定 `octrgmii0`；read-only `mgt-check`；direct-cable isolated PC DORA + HTTP + env cleanup; upstream DHCP isolation by physical topology |
+| DHCP Server / MGT DHCP isolation | 在 PA-220 物理 MGT 维护接口自动为直连维护电脑分配地址，并隔离上游 DHCP OFFER/ACK | P4-6 core/adapter Host 71+22 assertions、ASan/UBSan、Cavium object/N32 link/full U-Boot build PASS；2026-11-29 实机显式启动 DORA PASS（PC 获得 192.168.1.100，服务器 192.168.1.1），Web 页面可访问；Ctrl-C 停止。自动启动/CLI 并行仍未实现 | **显式启动实机通过；自动启动开发中** | P4-7：上电进入 CLI 自动启动 DHCP+HTTP；串口 CLI 仍可操作；冷启动 DORA、Web、断线重连、命令执行暂停/恢复；不依赖手动 `pa220 web dhcpd` |
 | DHCP 报文过滤 | 防止上级 DHCP 报文干扰 | uBootKit 具有平台定制逻辑 | 需研究 | 确认 MGT 直连/桥接场景是否需要 |
 | Ping/DNS | 网络诊断 | 已配置相关网络栈能力 | 已配置 | 实机验证 |
 | TFTP | 下载/上传镜像 | PA-220 已有旧版实现；RAM store_block 无 __tmp_load pre-write guard，也无显式 syncw | 已配置，但安全 RAM 接收需加固 | 统一 runtime named-block validator；每 block memcpy 前检查；传输完成后执行 syncw 语义同步；确认 direct-flash 分支关闭 |
