@@ -68,54 +68,43 @@ static void pa220_web_dhcpd_udp_rx(uchar *pkt, unsigned dport,
 	u32 reply_dst_ip = 0;
 	int result;
 
-	/*
-	 * DHCP traffic is exclusive while this server is enabled. In particular,
-	 * never pass upstream OFFER/ACK packets to a previous DHCP client handler.
-	 */
-	if (dport == PA220_DHCPD_SERVER_PORT ||
-	    dport == PA220_DHCPD_CLIENT_PORT ||
-	    sport == PA220_DHCPD_SERVER_PORT ||
-	    sport == PA220_DHCPD_CLIENT_PORT) {
-		if (dport != PA220_DHCPD_SERVER_PORT ||
-		    sport != PA220_DHCPD_CLIENT_PORT)
+	result = pa220_dhcpd_udp_process(&pa220_web_dhcpd_state,
+					(const u8 *)pkt, len,
+					 sport, dport,
+					 (u32)get_timer(0),
+					 pa220_web_dhcpd_reply,
+					 sizeof(pa220_web_dhcpd_reply),
+					 &reply_len, &reply_dst_ip);
+	if (result == PA220_DHCPD_UDP_REPLY) {
+		int eth_header_len;
+		int payload_offset;
+
+		/*
+		 * NetSendUDPPacket() builds headers in NetTxPacket but expects
+		 * the caller to have already placed payload bytes after them.
+		 * Copy the generated reply there first; the core reply buffer
+		 * is otherwise never transmitted.
+		 */
+		eth_header_len = NetSetEther(NetTxPacket, NetBcastAddr,
+					 PROT_IP);
+		if (eth_header_len <= 0)
 			return;
-
-		result = pa220_dhcpd_process(&pa220_web_dhcpd_state,
-					     (const u8 *)pkt, len,
-					     sport, dport,
-					     (u32)get_timer(0),
-					     pa220_web_dhcpd_reply,
-					     sizeof(pa220_web_dhcpd_reply),
-					     &reply_len, &reply_dst_ip);
-		if (result == PA220_DHCPD_REPLY) {
-			int eth_header_len;
-			int payload_offset;
-
-			/*
-			 * NetSendUDPPacket() builds headers in NetTxPacket but expects
-			 * the caller to have already placed payload bytes after them.
-			 * Copy the generated reply there first; the core reply buffer
-			 * is otherwise never transmitted.
-			 */
-			eth_header_len = NetSetEther(NetTxPacket, NetBcastAddr,
-						 PROT_IP);
-			if (eth_header_len <= 0)
-				return;
-			payload_offset = eth_header_len + IP_UDP_HDR_SIZE;
-			if (pa220_dhcpd_tx_payload_copy((u8 *)NetTxPacket,
-						 PKTSIZE,
+		payload_offset = eth_header_len + IP_UDP_HDR_SIZE;
+		if (pa220_dhcpd_tx_payload_copy((u8 *)NetTxPacket,
+					 PKTSIZE,
 					 (size_t)payload_offset,
 					 pa220_web_dhcpd_reply,
 					 reply_len))
-				return;
-			(void)NetSendUDPPacket(NetBcastAddr,
-					       (IPaddr_t)reply_dst_ip,
-					       PA220_DHCPD_CLIENT_PORT,
-					       PA220_DHCPD_SERVER_PORT,
-					       (int)reply_len);
-		}
+			return;
+		(void)NetSendUDPPacket(NetBcastAddr,
+				       (IPaddr_t)reply_dst_ip,
+				       PA220_DHCPD_CLIENT_PORT,
+				       PA220_DHCPD_SERVER_PORT,
+				       (int)reply_len);
 		return;
 	}
+	if (result == PA220_DHCPD_UDP_HANDLED)
+		return;
 
 	if (pa220_web_previous_udp_handler &&
 	    pa220_web_previous_udp_handler != pa220_web_dhcpd_udp_rx)
