@@ -284,3 +284,11 @@ P7-3B dry-run live acceptance 已通过，实际根分区/内核路径与旧板�
 - Full U-Boot build run `46238207905` SUCCESS on commit `bda1c7e4`; artifact `15301295186`; Stage3 binary 1,410,760 bytes, SHA-256 `14c3422c7244ee70eff2e4727a8d5b87684b27348dac16aa094a9f562ade0b28`. Build time string: Nov 29 2026 07:29:42. P5-1D integrated build run `46238207902` also SUCCESS; its image differs by 9 timestamp/header-related bytes, while System.map is identical. Canonical test image is the P5-2C artifact above.
 - Current report: `reports/pa220/P4-6/DHCP-ADAPTER-IMPLEMENTATION.md`.
 - Next step is device-side only: RAM load canonical image; execute `pa220 web mgt-check`; if it fails, stop. If it passes, connect MGT directly to a PC with DHCP client enabled, no upstream DHCP, run `pa220 web dhcpd`, capture DORA and HTTP, Ctrl-C, verify volatile `ethact/ipaddr/netmask` restored, then power off. No `saveenv`, persistent storage writes, or PAN-OS boot.
+
+
+## Final 2026-11-29 checkpoint (software complete, MGT physical test pending)
+
+- Current remote branch HEAD before this context update: `77c872d8126f58e717f54663526c6df8be75c8b4`.
+- P4-6 core/adapter Host (71 + 22 assertions) and sanitizer tests PASS; Cavium target objects/N32 link/no-allocation audit PASS; read-only MGT preflight Host tests PASS (registered valid MAC, missing device, multicast MAC cases).
+- Full U-Boot build with preflight/multicast checks: Actions `46238207905` SUCCESS; Stage3 1,410,760 bytes, SHA-256 `14c3422c7244ee70eff2e4727a8d5b87684b27348dac16aa094a9f562ade0b28`. P5-1D integrated build Actions `46238207902` SUCCESS independently.
+- Device procedure is documented in `reports/pa220/P4-6/DEVICE-TEST-PLAN.md`. The only remaining P4-6 gate is physical RAM-only direct-cable MGT DHCP + HTTP, DORA capture and cleanup/environment restoration. Do not start if the preflight fails or an upstream DHCP/network is present. No PAN-OS boot or persistent writes.
