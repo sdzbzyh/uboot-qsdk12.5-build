@@ -117,7 +117,7 @@ int main(void)
 
  fixture(&info);
  route_test("01 GET /","GET / HTTP/1.1\r\nHost: x\r\n\r\n",
-            "200 OK","/api/network");
+            "200 OK","U-Boot online");
  route_test("02 HEAD /","HEAD / HTTP/1.1\r\nHost: x\r\n\r\n",
             "200 OK",NULL);
  route_test("03 GET status","GET /api/status HTTP/1.1\r\n\r\n",
@@ -284,7 +284,7 @@ int main(void)
 
  /* The root route is a self-contained responsive, read-only dashboard. */
  fixture(&info);
- CHECK(parse_request("GET / HTTP/1.1\\r\\n\\r\\n",&request)==0);
+ CHECK(parse_request("GET / HTTP/1.1\r\n\r\n",&request)==0);
  CHECK(http_handler_build(&request,&info,out,sizeof(out),&exact)==0);
  CHECK(exact<=HTTP_HANDLER_TX_CAPACITY);
  CHECK(has(out,exact,"PA-220 U-BootKit"));
@@ -295,7 +295,7 @@ int main(void)
  CHECK(has(out,exact,"8192 MiB"));
  CHECK(has(out,exact,"octrgmii0"));
  CHECK(has(out,exact,"192.168.1.2"));
- CHECK(has(out,exact,"08:30:6b:33:44:55")==0);
+ CHECK(has(out,exact,"00:11:22:33:44:55"));
  CHECK(has(out,exact,"classList.toggle('light')"));
  CHECK(has(out,exact,"location.reload()"));
  CHECK(has(out,exact,"<style>"));
