@@ -47,7 +47,7 @@ def main():
                  'U_BOOT_CMD(pa220, 3, 1, do_pa220,')
     replace_once(
         board,
-        '#define PA220_WEB_HELP "\\npa220 web     - run the foreground TCP/Web lifecycle"',
+        '#define PA220_WEB_HELP "\\npa220 web [dhcpd|mgt-check] - HTTP service; dhcpd enables MGT DHCP, mgt-check is read-only'
         '#define PA220_WEB_HELP "\\npa220 web [dhcpd] - run the HTTP service; dhcpd enables MGT-only DHCP"'
     )
     patch = run(root, "diff", "--no-ext-diff", "--no-renames", "--binary",
@@ -58,7 +58,8 @@ def main():
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(patch + "\n")
     for required in ("U_BOOT_CMD(pa220, 3",
-                     'argc == 3 && !strcmp(argv[2], "dhcpd")',
+                     '!strcmp(argv[2], "dhcpd")',
+                     '!strcmp(argv[2], "mgt-check")',
                      "PA220_WEB_HELP"):
         if required not in patch:
             raise RuntimeError(f"generated patch omitted {required}")
