@@ -30,7 +30,7 @@
 
 - Live read-only output: `ethact=octrgmii0`, `ipaddr=192.168.2.2`, `netmask=255.255.255.0`; `pa220 web mgt-check` reported `octmgmt0 NOT_REGISTERED`.
 - Fixed PA-220 board config identifies the physical MGT port as AGL `octrgmii0`; dedicated `octmgmt0` is not the port selected by the board's default maintenance path. Read-only MDIO evidence: bus `mdio-octeon1`, PHY1 ID `0x01410DD1` (88E1518); BMSR repeated `0x796d` indicates link UP and autoneg complete; Reg17 `0x6c68`. This proves PHY link only, not U-Boot packet RX/TX.
-- Corrected `cmd_pa220_web.c` to bind the read-only `mgt-check` and opt-in DHCP server to `octrgmii0`, without fallback to other interfaces. Commit `3523d125216017ee9e842f7a5c562706209d2e38`. The full P5-2C integration workflow and P4-6 Host/target workflow were triggered by this code change and are currently being verified.
+- Corrected `cmd_pa220_web.c` to bind the read-only `mgt-check` and opt-in DHCP server to `octrgmii0`, without fallback to other interfaces. Commit `3523d125216017ee9e842f7a5c562706209d2e38`. P4-6 workflow run `46242195746` SUCCESS; P5-1D run `46242195700` SUCCESS; P5-2C full U-Boot build run `46242195763` SUCCESS; corrected Host lifecycle regression run `46242296943` SUCCESS after aligning the test mock. Stage3 image is 1,410,792 bytes, SHA-256 `e15a3b3519b3ae2726f1f7160b0486fc92e2be18a20dc5225dd2556e607d0030`, artifact `15302054741`.
 - Device test must use isolated direct cable on the physical MGT port. With current volatile `192.168.2.2/24`, expected pool is `192.168.2.100-.107`; don't start service until the corrected RAM image's preflight passes.
 
 ### 已完成且可复用的 P7 证据
