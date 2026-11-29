@@ -25,6 +25,14 @@
 - uBootKit 审计基线：`chenxin527/uboot-qsdk12.5-build@9ce315735ac88fd0a7c7697bc527a8616ed0a972`
 - 构建入口：`./build-pa220.sh`；Cavium SDK 5.1.0 / GCC 4.7.0；禁止混用 Qualcomm `build.sh`。
 
+
+### 2026-11-29 live interface correction (supersedes the octmgmt0-only preflight assumption)
+
+- Live read-only output: `ethact=octrgmii0`, `ipaddr=192.168.2.2`, `netmask=255.255.255.0`; `pa220 web mgt-check` reported `octmgmt0 NOT_REGISTERED`.
+- Fixed PA-220 board config identifies the physical MGT port as AGL `octrgmii0`; dedicated `octmgmt0` is not the port selected by the board's default maintenance path. Read-only MDIO evidence: bus `mdio-octeon1`, PHY1 ID `0x01410DD1` (88E1518); BMSR repeated `0x796d` indicates link UP and autoneg complete; Reg17 `0x6c68`. This proves PHY link only, not U-Boot packet RX/TX.
+- Corrected `cmd_pa220_web.c` to bind the read-only `mgt-check` and opt-in DHCP server to `octrgmii0`, without fallback to other interfaces. Commit `3523d125216017ee9e842f7a5c562706209d2e38`. The full P5-2C integration workflow and P4-6 Host/target workflow were triggered by this code change and are currently being verified.
+- Device test must use isolated direct cable on the physical MGT port. With current volatile `192.168.2.2/24`, expected pool is `192.168.2.100-.107`; don't start service until the corrected RAM image's preflight passes.
+
 ### 已完成且可复用的 P7 证据
 
 - P7-1 镜像解析器、Host/Sanitizer、OCTEON 完整构建及 RAM-only 实机 preview 已通过。
