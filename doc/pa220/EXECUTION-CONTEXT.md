@@ -328,7 +328,7 @@ P7-3B dry-run live acceptance 已通过，实际根分区/内核路径与旧板�
 
 ## 2026-11-29 evidence archive update
 
-- Current remote branch HEAD: `2cdf202cd7f4668de6ad5750b7d2d7cf28cd8d64`.
+- Current remote branch HEAD: `3681208edb4f883ad0ca48f7ea5152e44e4e538e`.
 - `reports/pa220/P4-6/DEVICE-TEST-PLAN.md` now records the actual explicit-start MGT DORA/Web result: PC MAC `3c:97:0e:d4:e1:0e`, MGT MAC `08:30:6b:e1:be:08`, DORA frames 2-5, server `192.168.1.1`, lease `192.168.1.100`, Web accessible, Ctrl-C stop. It explicitly does not claim exact environment restoration because the matching pre-start snapshot for that specific run is unavailable.
 - `doc/pa220/FEATURE-MATRIX.md` now distinguishes explicit-start physical PASS from boot-time automatic DHCP/CLI concurrency still pending.
 - `doc/pa220/P4-PLAN.md` section 15 records the fixed-source main/readline/command-dispatch audit and P4-7 implementation split.
