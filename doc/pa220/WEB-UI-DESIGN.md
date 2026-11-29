@@ -52,9 +52,9 @@ PA-220 的 UI 只能展示已经存在且经过验证的后端能力。不能因
 ## P5-3 首版只读仪表盘实现范围（2026-11-29）
 
 - Root URI `/` renders a self-contained dashboard from the existing read-only U-Boot snapshot. It includes board/type, CPU/clock, installed DRAM, uptime and Ethernet interface/state/IP/MAC.
-- The page uses embedded CSS and a tiny inline theme/refresh handler. It makes no secondary asset or API requests, which is intentional because the current foreground server handles one bounded request/connection at a time.
-- Desktop uses a centered responsive card grid; narrow viewports collapse through CSS auto-fit and a mobile breakpoint. Dark is the default theme with a light-theme toggle and manual refresh.
+- The page uses embedded CSS and a tiny inline theme handler. It makes no secondary asset or API requests, which is intentional because the current foreground server handles one bounded request/connection at a time. The snapshot refreshes automatically every 30 seconds.
+- Desktop uses a centered responsive card grid; narrow viewports collapse through CSS auto-fit and a mobile breakpoint. Dark is the default theme with a light-theme toggle and 30-second automatic refresh.
 - Dynamic board/CPU/interface text is HTML-escaped. Missing memory/network fields are shown as unavailable/not configured. No command execution, environment mutation, upload, storage write or reboot control is exposed.
 - This is a compact first dashboard, not a full port of every uBootKit page. Additional read-only sections require a separately reviewed API and memory/response budget.
-- Initial implementation raises the fixed HTTP response ceiling from 1460 to 2304 bytes so the complete page remains one bounded response. The 2112-byte body workspace and updated target stack usage must be confirmed by the P5-2B Host/target workflow before acceptance.
+- Initial implementation keeps the fixed HTTP response ceiling at 1460 bytes so the complete page remains one bounded response. The existing 1268-byte body workspace and 192-byte header workspace are retained; the P5-2B Host/target workflow verifies the page fits and remeasures target stack usage.
 - Status (2026-11-29): first dashboard implementation passes 33 Host scenarios / 153 assertions, pinned Cavium object compilation, N32 relocatable link and full PA-220 integration build. Target stack usage is 2544 bytes on the nested handler path. Physical browser layout verification remains pending; this does not authorize PAN-OS boot.

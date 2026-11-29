@@ -20,52 +20,41 @@ struct http_writer {
 };
 
 static const char home_prefix[] =
- "<!doctype html><html lang=en><meta charset=utf-8>"
+ "<!doctype html><html><meta charset=utf-8>"
  "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
- "<title>PA-220 U-BootKit</title><style>"
- ":root{color-scheme:dark;--b:#101827;--c:#19263a;--t:#e8eef8;"
- "--m:#91a2bb;--a:#4b9fff}body{margin:0;background:var(--b);"
- "color:var(--t);font:15px system-ui}main{max-width:1100px;margin:auto;"
- "padding:20px}header{display:flex;justify-content:space-between;"
- "align-items:center;border-bottom:1px solid #30415b}h1{font-size:25px;"
- "margin:8px 0}h2{font-size:18px;overflow-wrap:anywhere}"
- "small,.muted{color:var(--m)}button,.card{background:var(--c);"
- "color:var(--t);border:1px solid #30415b;border-radius:10px;padding:13px}"
- ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));"
- "gap:12px;margin-top:18px}.tag{color:var(--a)}"
- ".light{color-scheme:light;--b:#f2f5fa;--c:#fff;--t:#1b2a40;--m:#63748b}"
- "@media(max-width:600px){main{padding:12px}}"
- "</style><body><main><header><div><small>UBOOTKIT / MAINTENANCE</small>"
- "<h1>PA-220</h1></div><button id=t>Theme</button>"
- "<button id=r>Refresh</button></header>"
- "<p class=muted>Device overview <b class=tag>READ ONLY</b></p>"
+ "<meta http-equiv=refresh content=30><style>"
+ ":root{--b:#101827;--c:#19263a;--t:#e8eef8;--m:#91a2bb}"
+ "body{margin:0;background:var(--b);color:var(--t);font:15px system-ui}"
+ "main{padding:12px}header{display:flex;justify-content:space-between}"
+ ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));"
+ "gap:10px}.card,button{background:var(--c);color:var(--t);"
+ "border:1px solid #30415b;border-radius:9px;padding:10px}"
+ "small{color:var(--m)}"
+ ".light{--b:#f2f5fa;--c:#fff;--t:#1b2a40;--m:#63748b}"
+ "</style><body><main><header><div><small>UBOOTKIT / READ ONLY</small>"
+ "<h1>PA-220</h1></div><button id=t>Theme</button></header>"
  "<div class=grid>";
 static const char home_status_prefix[] =
- "<section class=card><small>STATUS</small><h2>U-Boot online</h2><p>Uptime: ";
-static const char home_status_suffix[] = " s</p></section>";
+ "<section class=card><small>STATUS</small><h2>U-Boot online</h2><p>Uptime ";
+static const char home_status_suffix[] = "s</p></section>";
 static const char home_board_prefix[] =
  "<section class=card><small>BOARD</small><h2>";
-static const char home_board_type[] = "</h2><p>Type: ";
-static const char home_board_cpu[] = "</p><p>CPU: ";
-static const char home_board_clock[] = "</p><p>Clock: ";
+static const char home_board_type[] = "</h2><p>Type ";
+static const char home_board_cpu[] = " · CPU ";
+static const char home_board_clock[] = " · ";
 static const char home_board_suffix[] = " MHz</p></section>";
 static const char home_memory_prefix[] =
- "<section class=card><small>MEMORY</small><h2>";
-static const char home_memory_suffix[] =
- " MiB</h2><p>Installed DRAM</p></section>";
+ "<section class=card><small>DRAM</small><h2>";
+static const char home_memory_suffix[] = " MiB</h2></section>";
 static const char home_network_prefix[] =
  "<section class=card><small>NETWORK</small><h2>";
-static const char home_network_state[] = "</h2><p>State: ";
-static const char home_network_ip[] = "</p><p>IP: ";
-static const char home_network_mac[] = "</p><p>MAC: ";
+static const char home_network_state[] = "</h2><p>";
+static const char home_network_ip[] = " · IP ";
+static const char home_network_mac[] = " · MAC ";
 static const char home_card_suffix[] = "</p></section>";
 static const char home_suffix[] =
- "</div><footer>PA-220 U-BootKit - Read-only maintenance interface"
- "</footer></main><script>"
- "document.getElementById('t').onclick=function(){"
- "document.body.classList.toggle('light')};"
- "document.getElementById('r').onclick=function(){location.reload()}"
- "</script></body></html>";
+ "</div></main><script>document.getElementById('t').onclick=function(){"
+ "document.body.classList.toggle('light')};</script></body></html>";
 static const char error_400[] = "Bad Request\n";
 static const char error_404[] = "Not Found\n";
 static const char error_405[] = "Method Not Allowed\n";
@@ -300,7 +289,6 @@ static void build_home(struct http_writer *w,const struct http_handler_info *inf
 
  writer_bytes(w,home_suffix,sizeof(home_suffix)-1);
 }
-
 static void build_status(struct http_writer *w,const struct http_handler_info *info)
 {
  writer_cstr(w,"{\"state\":\"running\",\"uptime_ms\":");

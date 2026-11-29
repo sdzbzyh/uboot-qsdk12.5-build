@@ -287,7 +287,7 @@ int main(void)
  CHECK(parse_request("GET / HTTP/1.1\r\n\r\n",&request)==0);
  CHECK(http_handler_build(&request,&info,out,sizeof(out),&exact)==0);
  CHECK(exact<=HTTP_HANDLER_TX_CAPACITY);
- CHECK(has(out,exact,"PA-220 U-BootKit"));
+ CHECK(has(out,exact,"UBOOTKIT / READ ONLY"));
  CHECK(has(out,exact,"class=grid"));
  CHECK(has(out,exact,"READ ONLY"));
  CHECK(has(out,exact,"U-Boot online"));
@@ -297,9 +297,9 @@ int main(void)
  CHECK(has(out,exact,"192.168.1.2"));
  CHECK(has(out,exact,"00:11:22:33:44:55"));
  CHECK(has(out,exact,"classList.toggle('light')"));
- CHECK(has(out,exact,"location.reload()"));
+ CHECK(has(out,exact,"content=30"));
  CHECK(has(out,exact,"<style>"));
- CHECK(has(out,exact,"@media(max-width:600px)"));
+ CHECK(has(out,exact,"grid-template-columns:repeat(auto-fit"));
  CHECK(has(out,exact,"<script>"));
  printf("31 self-contained responsive dashboard: PASS\n");
 
