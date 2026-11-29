@@ -397,6 +397,13 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 	int eth_attempted = 0;
 	int ret = 1;
 	int dhcpd_mode = 0;
+	char saved_ethact[32], saved_ipaddr[16], saved_netmask[16];
+	int had_ethact = 0, had_ipaddr = 0, had_netmask = 0;
+	const char *saved_value;
+
+	memset(saved_ethact, 0, sizeof(saved_ethact));
+	memset(saved_ipaddr, 0, sizeof(saved_ipaddr));
+	memset(saved_netmask, 0, sizeof(saved_netmask));
 
 	(void)cmdtp;
 	(void)flag;
@@ -413,17 +420,32 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 			     "is not registered; refusing fallback\n");
 			return CMD_RET_FAILURE;
 		}
+		saved_value = getenv("ethact");
+		if (saved_value) {
+			strncpy(saved_ethact, saved_value, sizeof(saved_ethact) - 1);
+			had_ethact = 1;
+		}
+		saved_value = getenv("ipaddr");
+		if (saved_value) {
+			strncpy(saved_ipaddr, saved_value, sizeof(saved_ipaddr) - 1);
+			had_ipaddr = 1;
+		}
+		saved_value = getenv("netmask");
+		if (saved_value) {
+			strncpy(saved_netmask, saved_value, sizeof(saved_netmask) - 1);
+			had_netmask = 1;
+		}
 		if (setenv("ethact", PA220_WEB_MGT_IFACE)) {
 			puts("pa220 web dhcpd: cannot select MGT interface\n");
-			return CMD_RET_FAILURE;
+			goto cleanup;
 		}
 		if (!getenv("ipaddr") || !*getenv("ipaddr")) {
 			if (setenv("ipaddr", PA220_WEB_DHCP_DEFAULT_IP))
-				return CMD_RET_FAILURE;
+				goto cleanup;
 		}
 		if (!getenv("netmask") || !*getenv("netmask")) {
 			if (setenv("netmask", PA220_WEB_DHCP_DEFAULT_MASK))
-				return CMD_RET_FAILURE;
+				goto cleanup;
 		}
 		/* Select MGT before net_init() so NetOurEther follows octmgmt0. */
 		eth_set_current();
@@ -503,6 +525,9 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 	ret = 0;
 
 cleanup:
+	/* Halt the selected MGT device before restoring the previous ethact. */
+	if (eth_attempted)
+		eth_halt();
 	net_set_tcp_handler(NULL);
 	if (pa220_web_dhcpd_enabled) {
 		net_set_udp_handler(pa220_web_previous_udp_handler);
@@ -511,10 +536,17 @@ cleanup:
 		memset(&pa220_web_dhcpd_state, 0,
 		       sizeof(pa220_web_dhcpd_state));
 	}
+	if (dhcpd_mode) {
+		if (setenv("ethact", had_ethact ? saved_ethact : NULL))
+			puts("pa220 web dhcpd: warning restoring ethact failed\n");
+		if (setenv("ipaddr", had_ipaddr ? saved_ipaddr : NULL))
+			puts("pa220 web dhcpd: warning restoring ipaddr failed\n");
+		if (setenv("netmask", had_netmask ? saved_netmask : NULL))
+			puts("pa220 web dhcpd: warning restoring netmask failed\n");
+		eth_set_current();
+	}
 	pa220_web_http_reset();
 	tcp_ipv4_tx_clear(&pa220_web_peer);
 	tcp_core_init(&pa220_web_connection);
-	if (eth_attempted)
-		eth_halt();
 	return ret;
 }
