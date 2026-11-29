@@ -415,18 +415,18 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 	if (argc == 3 && !strcmp(argv[2], "mgt-check")) {
 		dev = eth_get_dev_by_name(PA220_WEB_MGT_IFACE);
 		if (!dev) {
-			puts("pa220 web mgt-check: octmgmt0 NOT_REGISTERED\\n");
+			puts("pa220 web mgt-check: octmgmt0 NOT_REGISTERED\n");
 			return CMD_RET_FAILURE;
 		}
 		if (strcmp(dev->name, PA220_WEB_MGT_IFACE) ||
 		    !memcmp(dev->enetaddr, zero_mac, sizeof(zero_mac)) ||
 		    !memcmp(dev->enetaddr, broadcast_mac, sizeof(broadcast_mac))) {
-			puts("pa220 web mgt-check: registered device identity/MAC invalid\\n");
+			puts("pa220 web mgt-check: registered device identity/MAC invalid\n");
 			return CMD_RET_FAILURE;
 		}
-		printf("pa220 web mgt-check: octmgmt0 REGISTERED MAC=%pM\\n",
+		printf("pa220 web mgt-check: octmgmt0 REGISTERED MAC=%pM\n",
 		       dev->enetaddr);
-		puts("Link state is not verified by this read-only check.\\n");
+		puts("Link state is not verified by this read-only check.\n");
 		return CMD_RET_SUCCESS;
 	}
 
