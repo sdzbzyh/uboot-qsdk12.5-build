@@ -25,15 +25,14 @@ static const char home_prefix[] =
  "<meta http-equiv=refresh content=30><style>"
  ":root{--b:#101827;--c:#19263a;--t:#e8eef8;--m:#91a2bb}"
  "body{margin:0;background:var(--b);color:var(--t);font:15px system-ui}"
- "main{padding:12px}header{display:flex;justify-content:space-between}"
+ "main{padding:10px}header{display:flex;justify-content:space-between}"
  ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));"
- "gap:10px}.card,button{background:var(--c);color:var(--t);"
- "border:1px solid #30415b;border-radius:9px;padding:10px}"
+ "gap:8px}.card,button{background:var(--c);color:var(--t);"
+ "border:1px solid #30415b;border-radius:8px;padding:10px}"
  "small{color:var(--m)}"
  ".light{--b:#f2f5fa;--c:#fff;--t:#1b2a40;--m:#63748b}"
- "</style><body><main><header><div><small>UBOOTKIT / READ ONLY</small>"
- "<h1>PA-220</h1></div><button id=t>Theme</button></header>"
- "<div class=grid>";
+ "</style><body><main><header><small>UBOOTKIT / READ ONLY</small>"
+ "<button id=t>Theme</button></header><h1>PA-220</h1><div class=grid>";
 static const char home_status_prefix[] =
  "<section class=card><small>STATUS</small><h2>U-Boot online</h2><p>Uptime ";
 static const char home_status_suffix[] = "s</p></section>";
