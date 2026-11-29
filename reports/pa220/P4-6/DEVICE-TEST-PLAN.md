@@ -33,7 +33,7 @@ printenv ethact ipaddr netmask
 pa220 web mgt-check
 ```
 
-Expected: `octmgmt0 REGISTERED MAC=...` and explicit notice that link state is not verified.
+Expected: `octrgmii0 REGISTERED MAC=...` and explicit notice that link state is not verified by this command. Live MDIO on `mdio-octeon1` PHY1 already reports BMSR `0x796d` twice (link UP/autoneg complete); this is separate evidence, not a packet-path test.
 
 Stop if it reports NOT_REGISTERED, invalid identity, or a multicast MAC. The preflight must not initialize Ethernet, change environment, or start DHCP.
 
@@ -53,7 +53,7 @@ Start the server:
 pa220 web dhcpd
 ```
 
-Expected banner: DHCP enabled on MGT `octmgmt0`; pool .100-.107, lease 3600s. Default management address is `192.168.1.1/24` if no existing runtime address/netmask is set.
+Expected banner: DHCP enabled on MGT `octrgmii0`; pool .100-.107, lease 3600s. The device currently has volatile `ipaddr=192.168.2.2`, `netmask=255.255.255.0`; the pool should be `.100-.107` on this subnet. The code's fallback is `192.168.1.1/24` only if these variables are missing.
 
 Expected host behavior:
 - DHCP Discover -> Offer -> Request -> ACK.
