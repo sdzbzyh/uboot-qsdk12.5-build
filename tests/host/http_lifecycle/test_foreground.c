@@ -144,7 +144,7 @@ void eth_set_current(void) { }
 struct eth_device *eth_get_dev(void) { return &device; }
 struct eth_device *eth_get_dev_by_name(const char *name)
 {
- return mgt_registered && !strcmp(name,"octmgmt0") ? &device : NULL;
+ return mgt_registered && !strcmp(name,"octrgmii0") ? &device : NULL;
 }
 int NetSetEther(uchar *pkt, uchar *ether, uint prot)
 {
@@ -213,7 +213,7 @@ int main(void)
  strcpy(device.name,"eth0");
  memcpy(device.enetaddr,(u8[]){0x02,0xaa,0xbb,0xcc,0xdd,0xee},6);
  device.state=ETH_STATE_ACTIVE;
- strcpy(device.name,"octmgmt0");
+ strcpy(device.name,"octrgmii0");
  mgt_registered=1;
  rc=do_pa220_web(NULL,0,3,mgt_check_argv);
  if(rc!=CMD_RET_SUCCESS || eth_init_count || eth_halt_count ||
