@@ -1,0 +1,19 @@
+diff --git a/u-boot/include/configs/octeon_pa220.h b/u-boot/include/configs/octeon_pa220.h
+index f967e74..d865bf8 100644
+--- a/u-boot/include/configs/octeon_pa220.h
++++ b/u-boot/include/configs/octeon_pa220.h
+@@ -207,4 +207,14 @@
+ #define CONFIG_CMD_ZIP			/* zip */
+ /* cpld: custom command in board/octeon/pa220/pa220_board.c */
+ 
++/*
++ * P4-7 RAM-test build: enter the shell without automatic OS handoff.
++ * A negative default alone is not sufficient: environment and FDT can
++ * override bootdelay.  Remove the compiled automatic path until P9-1 has
++ * its own reviewed boot policy.  Explicit boot commands remain available.
++ */
++#undef CONFIG_BOOTDELAY
++#undef CONFIG_PREBOOT
++#undef CONFIG_UPDATE_TFTP
++
+ #endif	/* __CONFIG_H__ */

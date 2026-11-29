@@ -12,6 +12,8 @@ on:
       - 'u-boot/net/http_handler.c'
       - 'u-boot/include/net/**'
       - 'tests/host/http_lifecycle/**'
+      - 'tests/host/pa220-network-idle/**'
+      - 'patches/pa220/0007-pa220-network-idle-observation.patch'
       - 'scripts/generate-pa220-p4-6-dhcpd-command-patch.py'
       - 'tests/host/pa220-command-dispatch/**'
   workflow_dispatch:

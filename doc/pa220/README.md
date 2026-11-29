@@ -4,7 +4,9 @@
 
 ## 首选入口
 
-- [当前执行上下文](EXECUTION-CONTEXT.md)：新会话只需从这里恢复当前 HEAD、唯一主线、下一步和协作规则。
+- [当前要求与执行顺序](CURRENT-REQUIREMENTS.md)：项目目标、安全边界、当前主线和后续阶段的现行索引。
+- [资料索引与执行分工](SOURCE-REFERENCE-MAP.md)：main 根目录取证材料、固定 PA-220 源码、第三方文章及证据边界。
+- [当前执行上下文](EXECUTION-CONTEXT.md)：恢复当前主线、最新交接和协作规则；文件内旧日期检查点保留为历史。
 - [Web UI 设计目标](WEB-UI-DESIGN.md)：uBootKit Argon 风格参考、PA-220 页面规范与功能边界。
 - [P6 RAM-only 接收计划](P6-PLAN.md)：接收生命周期、长度/校验/格式识别及实机测试安排。
 
@@ -23,12 +25,9 @@
 
 ## 当前检查点
 
-- 集成分支：`feature/pa220-ubootkit-web`
-- 当前执行基线（本文件更新前）：`8105ff0cf1da7e3aaf5c2b9c6b628947eb260be6`
-- P6-0 已完成；P6-1A 是下一项生产代码工作：修复 TFTP GET 开始前旧 `filesize` / `fileaddr` 失效失败状态。
-- 本文档不重复历史验收数字；历史结果以各自正式报告为准。
-- P6 首条接收路径仍为 TFTP GET/RRQ；实际接收必须在对应软件安全门和 live RAM reservation 核验完成后安排。
-- HTTP 服务当前已验收的范围不等于完整 Web 前端已交付；最终页面要求见 [WEB-UI-DESIGN.md](WEB-UI-DESIGN.md)。
+- 当前优先工作：P4-7 自动 MGT DHCP/HTTP 与串口 CLI 协作，尚未完成；参见 [当前要求](CURRENT-REQUIREMENTS.md)和 [P4-7 工作记录](../../reports/pa220/P4-7/WORK-STATUS.md)。
+- P6-1A/B/C 软件门及 P6-B 实机矩阵已有后续验收记录；不能再以旧版“P6-1A 是下一项”作为当前计划。各项证据见 [执行上下文](EXECUTION-CONTEXT.md)及 P6 报告。
+- 本文不重复历史验收数字；Host、目标构建和实机结果分别以各自正式报告为准。HTTP 服务已有的验收不等于 P5-3 前端布局验收已完成。
 
 ## 状态约定
 

@@ -98,12 +98,15 @@ enum pa220_plan_status pa220_install_plan_build(
     if (!manifest->manifest_id[0] ||
         manifest->board_type != PA220_PLAN_BOARD_TYPE ||
         !manifest->component_count ||
-        manifest->component_count > PA220_PLAN_MAX_COMPONENTS ||
-        !partitions || partitions->status != PA220_PT_OK ||
+        manifest->component_count > PA220_PLAN_MAX_COMPONENTS) {
+        out->status = PA220_PLAN_BAD_MANIFEST;
+        return out->status;
+    }
+    if (!partitions || partitions->status != PA220_PT_OK ||
         (partitions->format != PA220_PT_DOS_MBR &&
          partitions->format != PA220_PT_GPT) ||
         !partitions->count || partitions->count > PA220_PART_MAX) {
-        out->status = PA220_PLAN_BAD_MANIFEST;
+        out->status = PA220_PLAN_BAD_PARTITION_TABLE;
         return out->status;
     }
     if (!components || !component_count ||
@@ -132,7 +135,7 @@ enum pa220_plan_status pa220_install_plan_build(
             c->size_bytes > policy->max_bytes ||
             !policy->allowed_kind_mask) {
             out->status = PA220_PLAN_BAD_COMPONENT;
-            return out->status;
+            goto fail;
         }
 
         for (j = 0; j < i; j++) {
@@ -142,7 +145,7 @@ enum pa220_plan_status pa220_install_plan_build(
                 (c->source_offset < prior_end &&
                  components[j].source_offset < source_end)) {
                 out->status = PA220_PLAN_OVERLAP;
-                return out->status;
+                goto fail;
             }
         }
 
@@ -150,45 +153,45 @@ enum pa220_plan_status pa220_install_plan_build(
             if (name_equal(selections[j].component_name, c->name)) {
                 if (selection) {
                     out->status = PA220_PLAN_BAD_SELECTION;
-                    return out->status;
+                    goto fail;
                 }
                 selection = &selections[j];
             }
         if (!selection || !selection->partition_index) {
             out->status = PA220_PLAN_BAD_SELECTION;
-            return out->status;
+            goto fail;
         }
         for (j = 0; j < i; j++)
             if (out->items[j].partition_index == selection->partition_index) {
                 out->status = PA220_PLAN_BAD_SELECTION;
-                return out->status;
+                goto fail;
             }
 
         part = find_partition(partitions, selection->partition_index);
         if (!part || part->kind > PA220_PART_GPT ||
             !(policy->allowed_kind_mask & (1U << part->kind))) {
             out->status = PA220_PLAN_TARGET_MISMATCH;
-            return out->status;
+            goto fail;
         }
         if (partitions->format == PA220_PT_DOS_MBR) {
             if (part->kind == PA220_PART_GPT ||
                 !policy->allowed_mbr_type ||
                 part->type != policy->allowed_mbr_type) {
                 out->status = PA220_PLAN_TARGET_MISMATCH;
-                return out->status;
+                goto fail;
             }
         } else if (part->kind != PA220_PART_GPT ||
                    guid_is_zero(policy->gpt_type_guid) ||
                    memcmp(part->type_guid, policy->gpt_type_guid, 16)) {
             out->status = PA220_PLAN_TARGET_MISMATCH;
-            return out->status;
+            goto fail;
         }
 
         required_sectors = c->size_bytes / PA220_PLAN_SECTOR_SIZE;
         if (c->size_bytes % PA220_PLAN_SECTOR_SIZE) {
             if (required_sectors == UINT64_MAX) {
                 out->status = PA220_PLAN_CAPACITY;
-                return out->status;
+                goto fail;
             }
             required_sectors++;
         }
@@ -196,7 +199,7 @@ enum pa220_plan_status pa220_install_plan_build(
             !add_u64(part->start_lba, part->sectors, &target_end) ||
             target_end > partitions->capacity) {
             out->status = PA220_PLAN_CAPACITY;
-            return out->status;
+            goto fail;
         }
 
         out->items[i].partition_index = part->index;
@@ -209,5 +212,11 @@ enum pa220_plan_status pa220_install_plan_build(
     }
 
     out->status = PA220_PLAN_OK;
+    return out->status;
+
+fail:
+    /* Never expose a partial plan as an actionable user selection. */
+    memset(out->items, 0, sizeof(out->items));
+    out->item_count = 0;
     return out->status;
 }

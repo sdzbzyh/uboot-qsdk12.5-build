@@ -11,6 +11,9 @@ on:
       - 'scripts/generate-pa220-p5-2c-makefile-patch.py'
       - 'scripts/generate-pa220-p4-6-dhcpd-command-patch.py'
       - 'tests/host/pa220-command-dispatch/**'
+      - 'tests/host/http_lifecycle/**'
+      - 'tests/host/pa220-network-idle/**'
+      - 'tests/host/pa220-boot-policy/**'
       - 'scripts/generate-pa220-p5-1d-patch.sh'
       - 'build-pa220.sh'
   workflow_dispatch:
@@ -24,8 +27,15 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
-      - name: Host dispatcher regression
-        run: sh tests/host/pa220-command-dispatch/run.sh
+      - name: Host lifecycle, console mux, DHCP and dispatcher regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash tests/host/http_lifecycle/run.sh
+          bash tests/host/http_lifecycle/run-service-sanitized.sh
+          bash tests/host/pa220_dhcpd_core/run.sh
+          bash tests/host/pa220_dhcpd_adapter/run.sh
+          sh tests/host/pa220-command-dispatch/run.sh
       - name: Download and verify pinned OCTEON SDK
         env:
           GH_TOKEN: ${{ secrets.OCTEON_SDK_READ_TOKEN }}
@@ -61,6 +71,7 @@ jobs:
             echo "PA220_SOURCE_PIN=801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8"
             ./build-pa220.sh "$OCTEON_TOOLCHAIN"
             U="$PA220_REPO_DIR/u-boot"
+            PA220_UBOOT_DIR="$U" bash tests/host/pa220-boot-policy/run.sh
             test -s "$U/u-boot-octeon_pa220"
             test -s "$U/u-boot-octeon_pa220.map"
             test -s "$U/System-octeon_pa220.map"
