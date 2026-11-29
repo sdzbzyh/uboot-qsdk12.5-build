@@ -62,3 +62,10 @@ Earlier target gate `46237059750` also passed before UDP dispatch was factored i
 5. DHCP lease/options are intentionally minimal: current server provides IP lease, subnet mask, server ID, and lease duration. Router/DNS options are not yet advertised.
 
 No physical DHCP service test, PAN-OS boot, storage write, flash write, or environment persistence was performed.
+
+
+## Read-only MGT preflight addition (2026-11-29)
+
+- `pa220 web mgt-check` checks that the named `octmgmt0` device is registered and its MAC is nonzero, nonbroadcast, and unicast. It does not select the device, initialize Ethernet, start Web, or start DHCP. It explicitly reports that link state is not verified.
+- Host lifecycle run `46238215087` PASS: registered valid device accepted; missing device and multicast MAC rejected; no service/Ethernet init side effects. P4-6 Host+target run `46238207901` PASS on commit `bda1c7e4` (core/adapter Host tests and Cavium object/N32 link gate).
+- Full U-Boot integration build after this preflight/multicast guard is pending at run `46238207905`; earlier full integration after UDP dispatch and environment cleanup at `46237579012` remains PASS.
