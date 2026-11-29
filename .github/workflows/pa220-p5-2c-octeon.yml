@@ -10,6 +10,7 @@ on:
       - 'patches/pa220/**'
       - 'scripts/generate-pa220-p5-2c-makefile-patch.py'
       - 'scripts/generate-pa220-p4-6-dhcpd-command-patch.py'
+      - 'tests/host/pa220-command-dispatch/**'
       - 'scripts/generate-pa220-p5-1d-patch.sh'
       - 'build-pa220.sh'
   workflow_dispatch:
@@ -19,6 +20,8 @@ jobs:
   octeon-full-build:
     runs-on: ubuntu-latest
     steps:
+      - name: Host dispatcher regression
+        run: sh tests/host/pa220-command-dispatch/run.sh
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
