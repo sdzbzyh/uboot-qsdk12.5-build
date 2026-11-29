@@ -1,7 +1,7 @@
 # PA-220 P4-6 MGT DHCP Server design baseline
 
 Date: 2026-11-29
-Status: DESIGN BASELINE RECORDED — IMPLEMENTATION NOT STARTED
+Status: HOST CORE IMPLEMENTED — 60 ASSERTIONS PASS; OCTEON TARGET AUDIT IN PROGRESS; NETWORK INTEGRATION NOT STARTED
 
 ## Goal
 
@@ -33,6 +33,17 @@ Provide automatic IPv4 assignment to a directly connected maintenance PC on the 
 - Device read-only check proves `octmgmt0` registration and link.
 - RAM-only direct-cable test proves the PC receives an address, renews a lease, and regains normal network state after service exit.
 - No PAN-OS boot, `saveenv`, or SPI/eMMC/NAND/EEPROM/CPLD write.
+
+## Initial implementation and Host evidence
+
+The pure packet/lease core is now present in:
+- `u-boot/include/net/pa220_dhcpd_core.h`
+- `u-boot/net/pa220_dhcpd_core.c`
+- `tests/host/pa220_dhcpd_core/test.c`
+
+Host workflow [46230179309](https://github.com/sdzbzyh/uboot-qsdk12.5-build/actions/runs/46230179309) passed **60 assertions with zero failures**. Covered behavior includes config validation, DISCOVER/OFFER, REQUEST/ACK, wrong server-id ignore, conflict/out-of-pool NAK, RELEASE, DECLINE quarantine, lease expiry across timer wrap, pool exhaustion, malformed options, wrong ports, relay rejection and output-capacity guard.
+
+The current target job is compiling the isolated module against the pinned PA-220 source and Cavium SDK 5.1.0. Even after target object validation, this module is not yet in the firmware Makefile or foreground service loop. Do not claim runtime DHCP service until those integration steps and MGT-only device checks pass.
 
 ## Evidence and limitations
 

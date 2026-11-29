@@ -245,4 +245,4 @@ See `reports/pa220/P4-2/IMPLEMENTATION.md` for the generated patch hash and Host
 
 ### 当前状态
 
-**DESIGN BASELINE RECORDED — IMPLEMENTATION NOT STARTED.** 下一步是基于上述约束实现 PA-220 专用 lease/parser core 和 Host fixture，再接入 `pa220 web` 单一事件循环；不得复制 uBootKit `dhcpd.c` 的有缺陷租约分配器。
+**HOST CORE IMPLEMENTED / TARGET VALIDATION IN PROGRESS / NETWORK INTEGRATION NOT STARTED.** 独立 lease/parser core 与 Host fixture 已提交；Actions Host suite 60 assertions / 0 failures。下一步完成 pinned Cavium N32 object audit，再接入 `pa220 web` 单一事件循环；不得复制 uBootKit `dhcpd.c` 的有缺陷租约分配器。
