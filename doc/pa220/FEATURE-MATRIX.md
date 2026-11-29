@@ -17,7 +17,7 @@
 |---|---|---|---|---|
 | 串口与 CLI | 命令行、命令帮助、脚本/菜单 | 串口 CLI、hush、bootmenu 已配置 | 已配置 | 验证交互和命令兼容性 |
 | 板卡信息 | SoC、板型、内存、时钟、启动状态展示 | 既有 pa220 只读补丁 | 已实现-待验证 | 构建后验证字段与寄存器读数 |
-| Web UI | 浏览器状态页、系统信息、网络设置 | P5-2C 已实现只读 HTTP 服务与五个 GET URI；实机 HTTP 8/8 PASS | **实机通过（只读范围）** | 后续仅在 RAM validator 完成后评估上传；无命令执行/写入接口 |
+| Web UI | 浏览器状态页、系统信息、网络设置 | P5-2C HTTP/TCP 与五个只读 URI 实机 8/8 PASS；P5-3 内嵌响应式仪表盘已完成 Host 33 scenarios/153 assertions、OCTEON object/N32 link 与完整 U-Boot 构建；桌面/移动浏览器实机验收待做 | **云端/Host/目标构建通过；浏览器实机待验收** | 使用 RAM-loaded U-Boot 做浏览器检查；无命令执行/写入接口；上传另受 P6 validator gate 限制 |
 | DHCP Client | 自动获取 U-Boot 网络地址 | 已配置 | 已配置 | MGT 实机验证 |
 | DHCP Server / MGT DHCP isolation | 在 MGT 维护接口为直连维护电脑自动分配地址，并隔离上游 DHCP OFFER/ACK | 未实现 | 可适配-待实现 | 独立设计地址池/租约/冲突处理、接口绑定与上游 DHCP 报文过滤；Host/目标/实机验证 |
 | DHCP 报文过滤 | 防止上级 DHCP 报文干扰 | uBootKit 具有平台定制逻辑 | 需研究 | 确认 MGT 直连/桥接场景是否需要 |

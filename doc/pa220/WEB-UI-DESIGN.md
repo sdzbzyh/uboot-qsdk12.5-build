@@ -57,4 +57,4 @@ PA-220 的 UI 只能展示已经存在且经过验证的后端能力。不能因
 - Dynamic board/CPU/interface text is HTML-escaped. Missing memory/network fields are shown as unavailable/not configured. No command execution, environment mutation, upload, storage write or reboot control is exposed.
 - This is a compact first dashboard, not a full port of every uBootKit page. Additional read-only sections require a separately reviewed API and memory/response budget.
 - Initial implementation raises the fixed HTTP response ceiling from 1460 to 2304 bytes so the complete page remains one bounded response. The 2112-byte body workspace and updated target stack usage must be confirmed by the P5-2B Host/target workflow before acceptance.
-- Status: implementation submitted for Host and pinned OCTEON object/N32 validation; physical browser layout verification remains pending.
+- Status (2026-11-29): first dashboard implementation passes 33 Host scenarios / 153 assertions, pinned Cavium object compilation, N32 relocatable link and full PA-220 integration build. Target stack usage is 2544 bytes on the nested handler path. Physical browser layout verification remains pending; this does not authorize PAN-OS boot.
