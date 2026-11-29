@@ -53,7 +53,7 @@ static int pa220_web_dhcpd_prepare(void)
 
 	if (pa220_dhcpd_init(&pa220_web_dhcpd_state, &config)) {
 		puts("pa220 web dhcpd: invalid MGT address or /100-/107 pool; "
-		     "configure a suitable /24 network\n");
+		     "configure a subnet large enough for offsets .100-.107\n");
 		return -1;
 	}
 	return 0;
@@ -385,11 +385,10 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 	u32 initial_sequence;
 	int eth_attempted = 0;
 	int ret = 1;
+	int dhcpd_mode = 0;
 
 	(void)cmdtp;
 	(void)flag;
-
-	int dhcpd_mode = 0;
 
 	if ((argc != 2 && argc != 3) || strcmp(argv[1], "web") ||
 	    (argc == 3 && strcmp(argv[2], "dhcpd")))
