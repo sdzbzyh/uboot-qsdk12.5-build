@@ -4,11 +4,10 @@ Status: **software gates PASS; device test not yet run** (2026-11-29).
 
 ## Canonical RAM-only Stage3
 
-- Full U-Boot build: Actions `46238207905`, commit `bda1c7e4`, SUCCESS.
-- Binary: 1,410,760 bytes.
-- SHA-256: `14c3422c7244ee70eff2e4727a8d5b87684b27348dac16aa094a9f562ade0b28`.
-- Build timestamp: Nov 29 2026, 07:29:42.
-- Artifact: `15301295186`.
+- Full U-Boot build: Actions `46239775737`, commit `ea028988`, SUCCESS (complete final U-Boot link).
+- Stage3 BIN: 1,410,792 bytes; SHA-256 `c063064a502679653770d5b17ef03012ea3e7b0bf457fe47c5cd883d5830b31d`.
+- Artifact: `15301163326`; artifact ZIP SHA-256 `436451fd56734c483d6e5679a8a7064ba329f4946d567b23ba9725f3a5f9ecd5`.
+- Build source includes the corrected outer `pa220` dispatcher, three-token argument limit, and help text for `mgt-check`. A final rerun with dispatcher Host regression wired into the full-build workflow is pending.
 
 ## 1. RAM-load only
 
@@ -36,6 +35,8 @@ pa220 web mgt-check
 Expected: `octmgmt0 REGISTERED MAC=...` and explicit notice that link state is not verified.
 
 Stop if it reports NOT_REGISTERED, invalid identity, or a multicast MAC. The preflight must not initialize Ethernet, change environment, or start DHCP.
+
+The earlier现场 `pa220 web mgt-check` attempt printed the outer `pa220` Usage because the board dispatcher only allowed `web` and `web dhcpd`. This was a command-dispatch bug, not an MGT hardware failure. The generator now explicitly passes both `dhcpd` and `mgt-check`, sets `U_BOOT_CMD(pa220, 3, ...)`, and updates help. Do not proceed with DHCP until the corrected RAM-loaded image returns a successful preflight.
 
 ## 3. Isolated DHCP + HTTP
 
