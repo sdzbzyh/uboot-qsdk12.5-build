@@ -424,8 +424,9 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 			puts("pa220 web mgt-check: registered device identity/MAC invalid\n");
 			return CMD_RET_FAILURE;
 		}
-		printf("pa220 web mgt-check: octmgmt0 REGISTERED MAC=%pM\n",
-		       dev->enetaddr);
+		printf("pa220 web mgt-check: octmgmt0 REGISTERED MAC=%02x:%02x:%02x:%02x:%02x:%02x\n",
+		       dev->enetaddr[0], dev->enetaddr[1], dev->enetaddr[2],
+		       dev->enetaddr[3], dev->enetaddr[4], dev->enetaddr[5]);
 		puts("Link state is not verified by this read-only check.\n");
 		return CMD_RET_SUCCESS;
 	}
