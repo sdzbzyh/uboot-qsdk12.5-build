@@ -128,7 +128,7 @@ static void test_udp_dispatch(void)
 int main(void)
 {
 	test_udp_dispatch();
-	printf("DHCP UDP adapter: %u assertions, %u failures\\n",
+	printf("DHCP UDP adapter: %u assertions, %u failures\n",
 	       assertions, failures);
 	return failures ? 1 : 0;
 }
