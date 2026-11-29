@@ -6,6 +6,18 @@ on:
       - feature/pa220-ubootkit-web
     paths:
       - 'u-boot/net/pa220_dhcpd_core.c'
+      - 'u-boot/net/pa220_dhcpd_adapter.c'
+      - 'u-boot/include/net/pa220_dhcpd_adapter.h'
+      - 'tests/host/pa220_dhcpd_adapter/**'
+      - 'u-boot/common/cmd_pa220_web.c'
+      - 'scripts/generate-pa220-p5-1d-patch.sh'
+      - 'scripts/generate-pa220-p5-2c-makefile-patch.py'
+      - 'u-boot/net/pa220_dhcpd_adapter.c'
+      - 'u-boot/include/net/pa220_dhcpd_adapter.h'
+      - 'tests/host/pa220_dhcpd_adapter/**'
+      - 'u-boot/common/cmd_pa220_web.c'
+      - 'scripts/generate-pa220-p5-1d-patch.sh'
+      - 'scripts/generate-pa220-p5-2c-makefile-patch.py'
       - 'u-boot/include/net/pa220_dhcpd_core.h'
       - 'tests/host/pa220_dhcpd_core/**'
       - '.github/workflows/pa220-p4-6-dhcpd.yml'
@@ -25,7 +37,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Compile and run DHCP packet/lease core fixtures
-        run: sh tests/host/pa220_dhcpd_core/run.sh
+        run: |
+          sh tests/host/pa220_dhcpd_core/run.sh
+          sh tests/host/pa220_dhcpd_adapter/run.sh
 
   octeon-target:
     needs: host
@@ -61,19 +75,22 @@ jobs:
           mkdir -p "$U/include/net"
           cp u-boot/net/pa220_dhcpd_core.c "$U/net/pa220_dhcpd_core.c"
           cp u-boot/include/net/pa220_dhcpd_core.h "$U/include/net/pa220_dhcpd_core.h"
+          cp u-boot/net/pa220_dhcpd_adapter.c "$U/net/pa220_dhcpd_adapter.c"
+          cp u-boot/include/net/pa220_dhcpd_adapter.h "$U/include/net/pa220_dhcpd_adapter.h"
           make -C "$U" octeon_pa220_config HOSTCC="$U/tools/hostcc-gnu89"
           make -C "$U" V=1 include/generated/generic-asm-offsets.h include/generated/asm-offsets.h HOSTCC="$U/tools/hostcc-gnu89"
-          make -C "$U" V=1 net/pa220_dhcpd_core.o HOSTCC="$U/tools/hostcc-gnu89"
+          make -C "$U" V=1 net/pa220_dhcpd_core.o net/pa220_dhcpd_adapter.o HOSTCC="$U/tools/hostcc-gnu89"
           test -s "$U/net/pa220_dhcpd_core.o"
+          test -s "$U/net/pa220_dhcpd_adapter.o"
           "$TC/bin/mips64-octeon-linux-gnu-readelf" -h "$U/net/pa220_dhcpd_core.o" | tee "$R/11-object-elf-header.txt"
-          "$TC/bin/mips64-octeon-linux-gnu-nm" -u "$U/net/pa220_dhcpd_core.o" | tee "$R/12-object-undefined-symbols.txt"
+          "$TC/bin/mips64-octeon-linux-gnu-nm" -u "$U/net/pa220_dhcpd_adapter.o" | tee "$R/12-object-undefined-symbols.txt"
           if grep -E '(^|[[:space:]])(malloc|calloc|realloc|free)(@|$)' "$R/12-object-undefined-symbols.txt"; then
             echo "unexpected dynamic allocation dependency" >&2
             exit 1
           fi
-          "$TC/bin/mips64-octeon-linux-gnu-size" "$U/net/pa220_dhcpd_core.o" | tee "$R/13-object-size.txt"
+          "$TC/bin/mips64-octeon-linux-gnu-size" "$U/net/pa220_dhcpd_adapter.o" | tee "$R/13-object-size.txt"
           cp "$U/net/pa220_dhcpd_core.su" "$R/14-stack-usage.su"
-          "$GCC" -mabi=n32 -mabicalls -msoft-float -G 0 -nostdlib -Wl,-r "$U/net/pa220_dhcpd_core.o" -o "$R/15-dhcpd-core-n32.o"
+          "$GCC" -mabi=n32 -mabicalls -msoft-float -G 0 -nostdlib -Wl,-r "$U/net/pa220_dhcpd_core.o" "$U/net/pa220_dhcpd_adapter.o" -o "$R/15-dhcpd-core-n32.o"
           "$TC/bin/mips64-octeon-linux-gnu-readelf" -h "$R/15-dhcpd-core-n32.o" | tee "$R/16-linked-elf-header.txt"
           "$TC/bin/mips64-octeon-linux-gnu-nm" -u "$R/15-dhcpd-core-n32.o" | tee "$R/16-linked-undefined-symbols.txt"
           if grep -E '(^|[[:space:]])(malloc|calloc|realloc|free)(@|$)' "$R/16-linked-undefined-symbols.txt"; then
@@ -81,7 +98,7 @@ jobs:
             exit 1
           fi
           "$TC/bin/mips64-octeon-linux-gnu-size" "$R/15-dhcpd-core-n32.o" | tee "$R/16-linked-size.txt"
-          sha256sum "$U/net/pa220_dhcpd_core.o" "$R/15-dhcpd-core-n32.o" | tee "$R/17-sha256.txt"
+          sha256sum "$U/net/pa220_dhcpd_core.o" "$U/net/pa220_dhcpd_adapter.o" "$R/15-dhcpd-core-n32.o" | tee "$R/17-sha256.txt"
           echo "P4_6_OCTEON_OBJECT_AND_N32_LINK=PASS" | tee "$R/18-result.txt"
       - uses: actions/upload-artifact@v4
         with:
