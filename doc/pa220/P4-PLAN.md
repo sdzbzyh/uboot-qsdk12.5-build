@@ -328,3 +328,15 @@ P4-7 通过后，再关闭 P4 其余独立遗留（DHCP Client/Ping 的成功、
 6. 固定源码补丁必须由生成器从精确源码差异生成，diff 由 `git diff --binary` 产生；独立 Actions 完成 Host、Cavium object、N32 link、完整 U-Boot final link 与 map/stack audit。
 
 审计范围只覆盖固定源码控制流，不代表上述实现已经写入。**当前状态：调度入口已定位；P4-7 生产实现、Host/目标构建和自动启动实机验收仍 NOT DONE。**
+
+
+## 16. P4-7 fixed-source path correction (2026-11-29)
+
+During implementation preparation, the fixed PA-220 source tree was checked directly at `801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8`. The earlier section 15 named `common/cli_readline.c`; that path does **not** exist in this source snapshot. This is corrected here before generating any production patch.
+
+- Both interactive serial input paths are implemented in `u-boot/common/main.c`, not `common/cli_readline.c`: `cread_line()` has the `while (!tstc())` wait loops around lines 789/798, and `readline_into_buffer()` has the corresponding wait loops around lines 1067/1076. The poll hook must be inserted only in the idle/no-serial-input portions, with serial input priority and watchdog servicing preserved.
+- `u-boot/common/main.c` already defines weak `board_enter_cli()` and calls it once after `process_boot_delay()` before entering Hush. `u-boot/board/octeon/pa220/pa220_board.c` supplies a strong implementation that turns on the PA-220 ALM green CLI indicator (CPLD reg7 bit2). P4-7 must extend this existing board function and preserve its CPLD behavior; it must not add a second conflicting definition.
+- `u-boot/common/command.c` has the central `cmd_call()` around the actual command function call. The begin/end maintenance pause hooks belong around that call, with a nesting counter and guaranteed resume after command return. Hook failure must not suppress the original command.
+- `u-boot/net/net.c` owns global `udp_packet_handler`, `NetSetTimeout()` and the legacy `NetLoop()` lifecycle. Background maintenance must save/restore the prior UDP and timeout handlers and must never run `NetLoop()` recursively or call `eth_rx()` while a NetLoop-based command owns the network stack.
+
+No source code was changed by this correction. The previous section 15's path reference is superseded by this exact-source correction. Production implementation and all Host/target/device gates remain NOT DONE.
