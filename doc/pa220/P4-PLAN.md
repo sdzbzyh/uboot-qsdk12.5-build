@@ -265,3 +265,8 @@ The existing pure packet/lease core and Host fixture were reviewed before integr
 4. Real-device test must use the dedicated MGT port directly connected to an isolated host with no upstream DHCP; test remains sequential with Web/TCP services and RAM-only settings, no `saveenv`.
 
 Status: core review recorded; target object/N32 link/full U-Boot link and adapter integration remain unverified/pending.
+
+
+### 2026-11-29 target validation gate tightened
+
+Workflow `.github/workflows/pa220-p4-6-dhcpd.yml` now additionally audits the N32 relocatable-link result: captures undefined symbols, rejects dynamic allocation references, and archives linked size. Change committed as `b3edfc3ae3c78ac109a852f08f13dca9c2967a3d`. This commit modifies a workflow path and should trigger Host + target jobs on the integration branch. Connector status/run listing currently returned no runs/status for this commit, so execution is **trigger expected / result not verified**, not PASS.
