@@ -206,6 +206,7 @@ void eth_rx(void)
 int main(void)
 {
  char *argv[]={"pa220","web"};
+ char *mgt_check_argv[]={"pa220","web","mgt-check"};
  int rc;
  memcpy(&NetOurIP,local_ip,4);
  memset(&device,0,sizeof(device));
@@ -217,14 +218,14 @@ int main(void)
  rc=do_pa220_web(NULL,0,3,mgt_check_argv);
  if(rc!=CMD_RET_SUCCESS || eth_init_count || eth_halt_count ||
     handler_register_count) {
-  fprintf(stderr,"read-only MGT check should pass without starting network\\n");
+  fprintf(stderr,"read-only MGT check should pass without starting network\n");
   return 1;
  }
  mgt_registered=0;
  rc=do_pa220_web(NULL,0,3,mgt_check_argv);
  if(rc!=CMD_RET_FAILURE || eth_init_count || eth_halt_count ||
     handler_register_count) {
-  fprintf(stderr,"read-only MGT check should fail closed without side effects\\n");
+  fprintf(stderr,"read-only MGT check should fail closed without side effects\n");
   return 1;
  }
  mgt_registered=1;
