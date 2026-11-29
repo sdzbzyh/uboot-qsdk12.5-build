@@ -106,6 +106,16 @@ mkdir -p "$ROOT_DIR/reports/pa220/P4-6"
 python3 "$ROOT_DIR/scripts/generate-pa220-p4-6-dhcpd-command-patch.py" \
     --source-root "$PA220_SOURCE_ROOT" \
     --output "$ROOT_DIR/reports/pa220/P4-6/0001-pa220-dhcpd-command-dispatch.patch"
+DHCPD_COMMAND_PATCH="$ROOT_DIR/reports/pa220/P4-6/0001-pa220-dhcpd-command-dispatch.patch"
+if git -C "$PA220_SOURCE_ROOT" apply --reverse --check "$DHCPD_COMMAND_PATCH" >/dev/null 2>&1; then
+    echo "PA-220 P4-6 command dispatch patch already applied"
+else
+    git -C "$PA220_SOURCE_ROOT" apply --check "$DHCPD_COMMAND_PATCH" || \
+        fail "P4-6 command-dispatch patch does not apply cleanly"
+    git -C "$PA220_SOURCE_ROOT" apply "$DHCPD_COMMAND_PATCH" || \
+        fail "failed to apply P4-6 command-dispatch patch"
+    echo "Applied PA-220 P4-6 command dispatch patch"
+fi
 
 # Optional read-only bootinfo/FDT diagnostics for the PA-220 original-kernel handoff.
 # The patch is generated from the pinned source with Python's unified-diff engine.
