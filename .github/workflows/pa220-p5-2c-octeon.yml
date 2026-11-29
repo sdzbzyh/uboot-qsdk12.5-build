@@ -20,12 +20,12 @@ jobs:
   octeon-full-build:
     runs-on: ubuntu-latest
     steps:
-      - name: Host dispatcher regression
-        run: sh tests/host/pa220-command-dispatch/run.sh
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
+      - name: Host dispatcher regression
+        run: sh tests/host/pa220-command-dispatch/run.sh
       - name: Download and verify pinned OCTEON SDK
         env:
           GH_TOKEN: ${{ secrets.OCTEON_SDK_READ_TOKEN }}
