@@ -221,6 +221,14 @@ int main(void)
   fprintf(stderr,"read-only MGT check should pass without starting network\n");
   return 1;
  }
+ device.enetaddr[0]=0x01; /* multicast MAC must fail closed */
+ rc=do_pa220_web(NULL,0,3,mgt_check_argv);
+ if(rc!=CMD_RET_FAILURE || eth_init_count || eth_halt_count ||
+    handler_register_count) {
+  fprintf(stderr,"read-only MGT check should reject multicast MAC\n");
+  return 1;
+ }
+ device.enetaddr[0]=0x02;
  mgt_registered=0;
  rc=do_pa220_web(NULL,0,3,mgt_check_argv);
  if(rc!=CMD_RET_FAILURE || eth_init_count || eth_halt_count ||
