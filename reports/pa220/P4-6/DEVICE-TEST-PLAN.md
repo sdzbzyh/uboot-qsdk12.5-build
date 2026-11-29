@@ -1,6 +1,6 @@
 # PA-220 P4-6 DHCP Server isolated device test
 
-Status: **software gates PASS; device test not yet run** (2026-11-29).
+Status: **explicit-start MGT DHCP + HTTP physical success path PASS; exact environment restoration comparison and boot-time automatic startup remain pending** (2026-11-29).
 
 ## Canonical RAM-only Stage3
 
@@ -82,3 +82,33 @@ Acceptance requires: correct DORA sequence/lease, HTTP dashboard response on MGT
 - Any upstream DHCP/network present -> do not start server.
 - Any unexpected interface selection, env restoration failure, or persistent-write request -> stop and report.
 - No PAN-OS/Linux boot, SPI/eMMC/NAND/EEPROM/CPLD writes, installation, erase, or saveenv in this test.
+
+
+## Actual device result — explicit-start DORA + Web (2026-11-29)
+
+The user supplied the following physical capture and serial evidence:
+
+- Physical MGT interface: `octrgmii0`; MAC `08:30:6b:e1:be:08`.
+- PC MAC: `3c:97:0e:d4:e1:0e`.
+- DORA capture:
+  - Frame 2: Discover, PC -> broadcast.
+  - Frame 3: Offer, PA-220 `192.168.1.1` -> broadcast, yiaddr `192.168.1.100`.
+  - Frame 4: Request, PC -> broadcast.
+  - Frame 5: ACK, PA-220, yiaddr `192.168.1.100`.
+- PC obtained lease `192.168.1.100`; browser successfully opened the Web page.
+- Service was started explicitly from the U-Boot CLI; Ctrl-C printed `pa220 web: foreground service stopped by user`.
+- Post-stop serial snapshot: `ethact=octrgmii0`; `ipaddr` and `netmask` were undefined.
+- This accepts the explicit-start DHCP+HTTP success path on the physical MGT port. It does not prove boot-time automatic service startup, simultaneous serial CLI usability during service, disconnect/reconnect lease behavior, or exact before/after environment equality (the exact pre-start snapshot for this run is not available in the archived evidence).
+- Do not repeat this successful explicit-start DORA/Web test. The next physical round must test the new P4-7 automatic-start image after Host and OCTEON target/full-link gates pass.
+
+## Acceptance split
+
+| Gate | Result |
+|---|---|
+| MGT device selection / packet path | PASS |
+| DHCP DORA / lease 192.168.1.100 | PASS |
+| Browser Web access | PASS |
+| Ctrl-C service stop | PASS |
+| Exact environment restoration comparison | NOT PROVEN (pre-start snapshot missing) |
+| Automatic startup after normal U-Boot entry | NOT IMPLEMENTED |
+| Serial CLI remains usable while automatic service is active | NOT IMPLEMENTED |
