@@ -7,6 +7,8 @@
 #include <command.h>
 #include <net.h>
 #include <net/tcp.h>
+#include <net/pa220_dhcpd_core.h>
+#include <environment.h>
 #include <net/tcp_ipv4_tx.h>
 #include <net/http_request.h>
 #include <net/http_handler.h>
@@ -22,6 +24,82 @@ DECLARE_GLOBAL_DATA_PTR;
 #define PA220_WEB_RX_CHUNK              TCP_CORE_MAX_MSS
 
 static struct tcp_core_connection pa220_web_connection;
+
+#define PA220_WEB_MGT_IFACE "octmgmt0"
+#define PA220_WEB_DHCP_DEFAULT_IP "192.168.1.1"
+#define PA220_WEB_DHCP_DEFAULT_MASK "255.255.255.0"
+
+static struct pa220_dhcpd_state pa220_web_dhcpd_state;
+static rxhand_f *pa220_web_previous_udp_handler;
+static uchar pa220_web_dhcpd_reply[PA220_DHCPD_REPLY_MAX];
+static int pa220_web_dhcpd_enabled;
+
+static int pa220_web_dhcpd_prepare(void)
+{
+	struct pa220_dhcpd_config config;
+	u32 network;
+
+	if (!NetOurIP || !NetOurSubnetMask) {
+		puts("pa220 web dhcpd: ipaddr/netmask unavailable\n");
+		return -1;
+	}
+
+	config.server_ip = (u32)NetOurIP;
+	config.netmask = (u32)NetOurSubnetMask;
+	network = config.server_ip & config.netmask;
+	config.pool_start = network + 100U;
+	config.pool_end = network + 107U;
+	config.lease_seconds = 3600U;
+
+	if (pa220_dhcpd_init(&pa220_web_dhcpd_state, &config)) {
+		puts("pa220 web dhcpd: invalid MGT address or /100-/107 pool; "
+		     "configure a suitable /24 network\n");
+		return -1;
+	}
+	return 0;
+}
+
+static void pa220_web_dhcpd_udp_rx(uchar *pkt, unsigned dport,
+				   IPaddr_t sip, unsigned sport,
+				   unsigned len)
+{
+	size_t reply_len = 0;
+	u32 reply_dst_ip = 0;
+	int result;
+
+	/*
+	 * DHCP traffic is exclusive while this server is enabled. In particular,
+	 * never pass upstream OFFER/ACK packets to a previous DHCP client handler.
+	 */
+	if (dport == PA220_DHCPD_SERVER_PORT ||
+	    dport == PA220_DHCPD_CLIENT_PORT ||
+	    sport == PA220_DHCPD_SERVER_PORT ||
+	    sport == PA220_DHCPD_CLIENT_PORT) {
+		if (dport != PA220_DHCPD_SERVER_PORT ||
+		    sport != PA220_DHCPD_CLIENT_PORT)
+			return;
+
+		result = pa220_dhcpd_process(&pa220_web_dhcpd_state,
+					     (const u8 *)pkt, len,
+					     sport, dport,
+					     (u32)get_timer(0),
+					     pa220_web_dhcpd_reply,
+					     sizeof(pa220_web_dhcpd_reply),
+					     &reply_len, &reply_dst_ip);
+		if (result == PA220_DHCPD_REPLY)
+			(void)NetSendUDPPacket(NetBcastAddr,
+					       (IPaddr_t)reply_dst_ip,
+					       PA220_DHCPD_CLIENT_PORT,
+					       PA220_DHCPD_SERVER_PORT,
+					       (int)reply_len);
+		return;
+	}
+
+	if (pa220_web_previous_udp_handler &&
+	    pa220_web_previous_udp_handler != pa220_web_dhcpd_udp_rx)
+		pa220_web_previous_udp_handler(pkt, dport, sip, sport, len);
+}
+
 static struct tcp_ipv4_tx_peer pa220_web_peer;
 
 /*
@@ -311,8 +389,35 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 	(void)cmdtp;
 	(void)flag;
 
-	if (argc != 2 || strcmp(argv[1], "web"))
+	int dhcpd_mode = 0;
+
+	if ((argc != 2 && argc != 3) || strcmp(argv[1], "web") ||
+	    (argc == 3 && strcmp(argv[2], "dhcpd")))
 		return CMD_RET_USAGE;
+	if (argc == 3)
+		dhcpd_mode = 1;
+
+	if (dhcpd_mode) {
+		if (!eth_get_dev_by_name(PA220_WEB_MGT_IFACE)) {
+			puts("pa220 web dhcpd: dedicated MGT interface octmgmt0 "
+			     "is not registered; refusing fallback\n");
+			return CMD_RET_FAILURE;
+		}
+		if (setenv("ethact", PA220_WEB_MGT_IFACE)) {
+			puts("pa220 web dhcpd: cannot select MGT interface\n");
+			return CMD_RET_FAILURE;
+		}
+		if (!getenv("ipaddr") || !*getenv("ipaddr")) {
+			if (setenv("ipaddr", PA220_WEB_DHCP_DEFAULT_IP))
+				return CMD_RET_FAILURE;
+		}
+		if (!getenv("netmask") || !*getenv("netmask")) {
+			if (setenv("netmask", PA220_WEB_DHCP_DEFAULT_MASK))
+				return CMD_RET_FAILURE;
+		}
+		/* Select MGT before net_init() so NetOurEther follows octmgmt0. */
+		eth_set_current();
+	}
 
 	net_init();
 	eth_halt();
@@ -320,6 +425,11 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 	dev = eth_get_dev();
 	if (!dev) {
 		puts("pa220 web: no current Ethernet device\n");
+		goto cleanup;
+	}
+	if (dhcpd_mode && strcmp(dev->name, PA220_WEB_MGT_IFACE)) {
+		puts("pa220 web dhcpd: current device is not octmgmt0; refusing "
+		     "to serve on another interface\n");
 		goto cleanup;
 	}
 	if (!memcmp(dev->enetaddr, zero_mac, sizeof(zero_mac)) ||
@@ -331,6 +441,8 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 		puts("pa220 web: ipaddr is not configured\n");
 		goto cleanup;
 	}
+	if (dhcpd_mode && pa220_web_dhcpd_prepare())
+		goto cleanup;
 
 	eth_attempted = 1;
 	if (eth_init(gd->bd) < 0) {
@@ -350,6 +462,14 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 	tcp_ipv4_tx_clear(&pa220_web_peer);
 	pa220_web_http_reset();
 	net_set_tcp_handler(pa220_web_tcp_rx);
+	if (dhcpd_mode) {
+		pa220_web_previous_udp_handler = net_get_udp_handler();
+		net_set_udp_handler(pa220_web_dhcpd_udp_rx);
+		pa220_web_dhcpd_enabled = 1;
+		puts("pa220 web: RAM-only DHCP server enabled on MGT octmgmt0\n");
+		puts("Pool: subnet .100-.107, lease 3600s; use a direct cable or "
+		     "isolated VLAN\n");
+	}
 	puts("pa220 web: bounded read-only HTTP service on TCP port 80\n");
 	puts("One request per connection; GET/HEAD; five read-only URIs.\n");
 	puts("Keep-Alive, pipelining and concurrent peers are disabled.\n");
@@ -362,6 +482,8 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 		eth_rx();
 		now = (u32)get_timer(0);
 		pa220_web_service(now);
+		if (pa220_web_dhcpd_enabled)
+			pa220_dhcpd_expire(&pa220_web_dhcpd_state, now);
 		(void)tcp_core_poll(&pa220_web_connection, now,
 				    tcp_ipv4_tx_emit, &pa220_web_peer);
 		pa220_web_service(now);
@@ -372,6 +494,13 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 
 cleanup:
 	net_set_tcp_handler(NULL);
+	if (pa220_web_dhcpd_enabled) {
+		net_set_udp_handler(pa220_web_previous_udp_handler);
+		pa220_web_previous_udp_handler = NULL;
+		pa220_web_dhcpd_enabled = 0;
+		memset(&pa220_web_dhcpd_state, 0,
+		       sizeof(pa220_web_dhcpd_state));
+	}
 	pa220_web_http_reset();
 	tcp_ipv4_tx_clear(&pa220_web_peer);
 	tcp_core_init(&pa220_web_connection);

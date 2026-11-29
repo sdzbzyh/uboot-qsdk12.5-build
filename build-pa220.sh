@@ -101,6 +101,12 @@ if [ -d "$PATCH_DIR" ]; then
     done
 fi
 
+# Generate the P4-6 command-dispatch extension after the P5-2C pa220 web command patch.
+mkdir -p "$ROOT_DIR/reports/pa220/P4-6"
+python3 "$ROOT_DIR/scripts/generate-pa220-p4-6-dhcpd-command-patch.py" \
+    --source-root "$PA220_SOURCE_ROOT" \
+    --output "$ROOT_DIR/reports/pa220/P4-6/0001-pa220-dhcpd-command-dispatch.patch"
+
 # Optional read-only bootinfo/FDT diagnostics for the PA-220 original-kernel handoff.
 # The patch is generated from the pinned source with Python's unified-diff engine.
 DIAG_REPORT_DIR="$ROOT_DIR/reports/pa220/P7-4"
@@ -133,11 +139,13 @@ mkdir -p "$UBOOT_DIR/include/net"
 cp "$ROOT_DIR/u-boot/common/cmd_pa220_web.c" "$UBOOT_DIR/common/cmd_pa220_web.c"
 cp "$ROOT_DIR/u-boot/net/tcp.c" "$ROOT_DIR/u-boot/net/tcp_ipv4_tx.c" \
    "$ROOT_DIR/u-boot/net/http_request.c" "$ROOT_DIR/u-boot/net/http_handler.c" \
-   "$ROOT_DIR/u-boot/net/http_handler_uboot.c" "$UBOOT_DIR/net/"
+   "$ROOT_DIR/u-boot/net/http_handler_uboot.c" \
+   "$ROOT_DIR/u-boot/net/pa220_dhcpd_core.c" "$UBOOT_DIR/net/"
 cp "$ROOT_DIR/u-boot/include/net/tcp.h" \
    "$ROOT_DIR/u-boot/include/net/tcp_ipv4_tx.h" \
    "$ROOT_DIR/u-boot/include/net/http_request.h" \
-   "$ROOT_DIR/u-boot/include/net/http_handler.h" "$UBOOT_DIR/include/net/"
+   "$ROOT_DIR/u-boot/include/net/http_handler.h" \
+   "$ROOT_DIR/u-boot/include/net/pa220_dhcpd_core.h" "$UBOOT_DIR/include/net/"
 mkdir -p "$UBOOT_DIR/arch/mips/cpu/octeon" \
          "$UBOOT_DIR/arch/mips/include/asm/arch-octeon"
 cp "$ROOT_DIR/u-boot/arch/mips/cpu/octeon/octeon_load_range.c" \
