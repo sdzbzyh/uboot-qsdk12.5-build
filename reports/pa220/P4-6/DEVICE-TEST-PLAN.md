@@ -4,10 +4,10 @@ Status: **software gates PASS; device test not yet run** (2026-11-29).
 
 ## Canonical RAM-only Stage3
 
-- Full U-Boot build: Actions `46239775737`, commit `ea028988`, SUCCESS (complete final U-Boot link).
-- Stage3 BIN: 1,410,792 bytes; SHA-256 `c063064a502679653770d5b17ef03012ea3e7b0bf457fe47c5cd883d5830b31d`.
-- Artifact: `15301163326`; artifact ZIP SHA-256 `436451fd56734c483d6e5679a8a7064ba329f4946d567b23ba9725f3a5f9ecd5`.
-- Build source includes the corrected outer `pa220` dispatcher, three-token argument limit, and help text for `mgt-check`. A final rerun with dispatcher Host regression wired into the full-build workflow is pending.
+- Final full U-Boot build: Actions `46239915880`, commit `51a3c1e5`, SUCCESS. Host dispatcher regression, pinned SDK full build, final link and artifact upload all PASS.
+- Stage3 BIN: 1,410,792 bytes; SHA-256 `1f205c4cd4907f4177810ac9c7238fa9b9a10c76c161f51086215136f2cbae67`.
+- Artifact: `15301492977`; artifact ZIP SHA-256 `6e8caecf076ba5d417beb90ddc833befbc08b51129bcb9f0bb41f61ef41361a3`.
+- Build includes the corrected outer `pa220` dispatcher, three-token argument limit, and help text for `mgt-check`.
 
 ## 1. RAM-load only
 
