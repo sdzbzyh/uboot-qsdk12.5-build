@@ -205,6 +205,23 @@ static void test_release_and_decline(void)
 	n = make_request(req, 1, mac2, 0, 0, 0);
 	CHECK(process(&s, req, n, 300, reply, sizeof(reply), &rn, &dst) == 1);
 	CHECK(get32(reply + 16) == c.pool_start + 1);
+
+	/* A DECLINE without our server-id must not quarantine the lease. */
+	CHECK(pa220_dhcpd_init(&s, &c) == 0);
+	n = make_request(req, 1, mac1, 0, 0, 0);
+	CHECK(process(&s, req, n, 100, reply, sizeof(reply), &rn, &dst) == 1);
+	n = make_request(req, 4, mac1, 0, c.pool_start, 0);
+	CHECK(process(&s, req, n, 200, reply, sizeof(reply), &rn, &dst) == 0);
+	n = make_request(req, 3, mac1, 0, c.pool_start, c.server_ip);
+	CHECK(process(&s, req, n, 300, reply, sizeof(reply), &rn, &dst) == 1);
+	CHECK(reply_type(reply, rn) == 5);
+
+	/* A RELEASE without our server-id must not free the active lease. */
+	n = make_request(req, 7, mac1, c.pool_start, 0, 0);
+	CHECK(process(&s, req, n, 400, reply, sizeof(reply), &rn, &dst) == 0);
+	n = make_request(req, 3, mac1, c.pool_start, 0, 0);
+	CHECK(process(&s, req, n, 500, reply, sizeof(reply), &rn, &dst) == 1);
+	CHECK(reply_type(reply, rn) == 5);
 }
 
 static void test_expiry_and_pool_exhaustion(void)
@@ -274,6 +291,15 @@ static void test_malformed_and_boundaries(void)
 	CHECK(process(&s, req, n, 100, reply, sizeof(reply), &rn, &dst) == 0);
 	req[3] = 0;
 	put32(req + 24, 0xc0a80102U);
+	CHECK(process(&s, req, n, 100, reply, sizeof(reply), &rn, &dst) == 0);
+
+	n = make_request(req, 1, mac, 0, 0, 0);
+	req[28] = 1; /* Multicast chaddr is not a valid client identity. */
+	CHECK(process(&s, req, n, 100, reply, sizeof(reply), &rn, &dst) == 0);
+	req[28] = 0;
+	memset(req + 28, 0, 6);
+	CHECK(process(&s, req, n, 100, reply, sizeof(reply), &rn, &dst) == 0);
+	n = make_request(req, 1, mac, c.pool_start, 0, 0);
 	CHECK(process(&s, req, n, 100, reply, sizeof(reply), &rn, &dst) == 0);
 
 	n = make_request(req, 1, mac, 0, 0, 0);

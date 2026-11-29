@@ -190,6 +190,23 @@ static int parse_options(const uint8_t *packet, size_t packet_len,
 	return 0;
 }
 
+static int mac_is_unicast(const uint8_t mac[6])
+{
+	unsigned int i;
+	int nonzero = 0;
+	int all_ones = 1;
+
+	if (mac[0] & 1U)
+		return 0;
+	for (i = 0; i < 6; i++) {
+		if (mac[i])
+			nonzero = 1;
+		if (mac[i] != 0xff)
+			all_ones = 0;
+	}
+	return nonzero && !all_ones;
+}
+
 static int mac_equal(const uint8_t a[6], const uint8_t b[6])
 {
 	return memcmp(a, b, 6) == 0;
@@ -349,7 +366,8 @@ int pa220_dhcpd_process(struct pa220_dhcpd_state *state,
 	    read_be32(packet + 24) != 0 ||
 	    read_be32(packet + 236) != DHCP_COOKIE)
 		return PA220_DHCPD_IGNORED;
-	if (parse_options(packet, packet_len, &options))
+	if (!mac_is_unicast(packet + 28) ||
+	    parse_options(packet, packet_len, &options))
 		return PA220_DHCPD_IGNORED;
 
 	pa220_dhcpd_expire(state, now_ms);
@@ -363,6 +381,8 @@ int pa220_dhcpd_process(struct pa220_dhcpd_state *state,
 
 	switch (options.message_type) {
 	case DHCP_DISCOVER:
+		if (ciaddr)
+			return PA220_DHCPD_IGNORED;
 		lease_index = find_active_mac(state, mac);
 		if (lease_index >= 0) {
 			refresh_lease(state, lease_index, now_ms);
@@ -429,7 +449,7 @@ int pa220_dhcpd_process(struct pa220_dhcpd_state *state,
 				  reply_dst_ip);
 
 	case DHCP_DECLINE:
-		if (!options.have_requested_ip)
+		if (!options.have_server_id || !options.have_requested_ip)
 			return PA220_DHCPD_IGNORED;
 		lease_index = find_active_mac(state, mac);
 		if (lease_index < 0 ||
@@ -440,6 +460,8 @@ int pa220_dhcpd_process(struct pa220_dhcpd_state *state,
 		return PA220_DHCPD_IGNORED;
 
 	case DHCP_RELEASE:
+		if (!options.have_server_id)
+			return PA220_DHCPD_IGNORED;
 		desired_ip = ciaddr ? ciaddr : options.requested_ip;
 		if (!desired_ip)
 			return PA220_DHCPD_IGNORED;
