@@ -142,3 +142,17 @@ P4-7 自动 DHCP/HTTP 与 CLI 协作 **尚未完整实现、未作目标构建�
 - `u-boot-octeon_pa220.bin`：**1,412,104 bytes**；Actions build annotation 报告 SHA-256 **`69c415fdcdf80446466d43fe833acb133ce8c4a2367528d0d04ecf6b196c582e`**，build 中 `cmp` 检查 source BIN 与上传目录 BIN 一致。沙箱下载该 run 的 artifact 时重定向 EOF，故没有独立读回实际文件；使用者应在下载后自己校验大小和 BIN SHA。
 - artifact `pa220-p5-2c-octeon-e0327361db532068eed03c32f14d28e38ff711b7`，ID `15307469368`；API 返回 ZIP digest `sha256:6381c46b1f362fb8d863c1b9c27e89af4e5bd9e678c7969a92c2142902b173c3`，不能当作 BIN digest。
 - 此镜像启用实验性自动调度且禁止 autoboot/preboot/update-TFTP 和 netconsole；**尚未通过实机测试或资源独占证明，不是正式交付**。测试只可在隔离 MGT、无其他网络消费者、RAM-only 和串口可恢复条件下进行；历史 0x81000000 启动路径不是任意系统/设备的安全证明。保留现有 board LED/CPLD 启动逻辑；无 SPI/eMMC 写入授权，不执行 saveenv、刷写或 Linux/PAN-OS handoff。实机需收集全程启动串口、首次无需串口命令的 DORA、实际 IP/HTTP、CLI 命令与暂停恢复、停启及重连结果，异常立即停止。
+
+### 设备测试首条现场反馈
+
+用户确认可以使用串口、历史 RAM 启动方式及 PA-220 MGT 与测试电脑的隔离直连；明确允许本轮启动期的 CPLD LED 寄存器 7/6 写入和寄存器 d watchdog 位脉冲，不包括持久化存储写入或保存环境。用户报告设备已经启动，串口末尾如下：
+
+```text
+pa220 web: RAM-only DHCP server enabled on MGT octrgmii0
+Pool: subnet .100-.107, lease 3600s; use a direct cable or isolated VLAN
+pa-220# octrgmii0: Down (port 24) (AGL)
+octrgmii0: Up 1000 Mbps Full duplex (port 24) (AGL)
+pa-220#
+```
+
+该反馈表明已观察到服务启用提示和 AGL 链路由 down 变为 1000 Mbps full duplex；尚未核实本次加载文件的哈希、完整启动日志和 DORA/HTTP/CLI 行为，不能把输出本身当成自动 DHCP、隔离或并发验收 PASS。后续先在不发串口命令的状态下观察 PC 的 DHCP 和 HTTP，再测试 CLI 并记录暂停恢复；遇到异常或不能确认隔离立即停止。
