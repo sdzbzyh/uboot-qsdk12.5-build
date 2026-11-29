@@ -43,13 +43,13 @@
 - `reports/pa220/P7-3/P7-3B-DEVICE-ACCEPTANCE.md`
 - `reports/pa220/P7-4/PAN-KERNEL-BOOTINFO-ABI-RECONCILIATION.md`
 
-### 当前独立工作顺序
+### 当前独立工作顺序（2026-11-29 重核）
 
-1. **恢复自编译 Stage3 命令行**：在 Kingfisher/OEM U-Boot 下，使用已验证的 TFTP wrapper → RAM copy → compare → `go 0x81000000` 流程。不得运行原机 Linux。确认最新 U-Boot build identity、`pa220 status`、`pa220 memory`、网络接口和只读命令。
-2. **P7 收尾（dry-run only）**：复核 P7-3B 只读 dry-run 的目标构建/实机报告与当前 HEAD；更新状态，不添加任何安装写入。原机 Linux ABI handoff 从本阶段验收中移除并延后。
-3. **P4 网络维护收尾**：DHCP Client、Ping 成功/失败与接口恢复的必要实机验证；P4-6 MGT DHCP Server 设计基线已记录，下一步实现 Host-tested PA-220 lease/parser core，再接入同一前台事件循环。只绑定经实机确认的专用 MGT 口；外部上游 DHCP 隔离须由直连线或 VLAN 保证。所有环境更改仅 RAM、不调用 `saveenv`。
-4. **P5-3 浏览器实机验收**：响应式只读仪表盘已完成；Host 33 场景/153 断言、Cavium N32 编译/链接、完整 U-Boot final link 均通过。最新镜像 artifact `15297659006`，1,404,616 bytes，SHA-256 `80634e53de57b4c999808994de965f19f3cd943bf3836d5f1e57dc0d0feb2696`。下一步只需在 RAM-loaded U-Boot 上检查浏览器桌面/移动布局、主题切换和 30 秒自动刷新；不增加 API 并发请求、任意命令、环境持久化或刷写接口。
-5. **P11 集成回归与发布**：更新功能矩阵、测试计划、完整构建产物/哈希、用户说明和遗留风险。
+1. **P7-3B 主体验收已关闭**：实机 `pa220 install dry-run 0` PASS，预期 fail-closed（DOS/MBR READ_ONLY、NO_APPROVED_MANIFEST、UNMAPPED、actions=NONE）。不重复测试；报告中原有 Linux boot follow-up 已由 D-028 覆盖/暂停。
+2. **P4-6 DHCP Server 持续推进**：独立 lease/parser core 与 Host fixture 已完成（60 assertions/0 failures）；下一门是固定 Cavium SDK 5.1.0/GCC 4.7.0 目标对象/N32 link/full U-Boot build 审计，再接入 `pa220 web` 单一前台事件循环。当前不启动服务或触发网络测试；实机必须在专用 MGT 口直连、无上游 DHCP 的隔离环境中验证。
+3. **P4-1 DHCP Client/Ping 实机收尾**：仍需确认 `autoload=n` 后 DHCP-only、Ping success/failure/timeout 和 timeout 后接口恢复；测试不与 Web/DHCP Server 并行，不调用 `saveenv`。
+4. **P5-3 浏览器实机验收**：响应式只读仪表盘已通过 Host 33 scenarios/153 assertions、Cavium N32 compile/link、完整 U-Boot final link。Artifact `15297659006`，1,404,616 bytes，SHA-256 `80634e53de57b4c999808994de965f19f3cd943bf3836d5f1e57dc0d0feb2696`。待 RAM-loaded U-Boot 浏览器检查桌面/移动布局、主题切换和 30 秒刷新。
+5. **P11 集成回归与发布**：功能矩阵、测试计划、构建产物/哈希、用户说明与遗留风险整理。
 
 ### 实机和持久化边界
 
