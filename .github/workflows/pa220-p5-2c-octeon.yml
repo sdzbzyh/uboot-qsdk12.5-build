@@ -63,7 +63,7 @@ jobs:
             test -s "$U/u-boot-octeon_pa220.map"
             test -s "$U/System-octeon_pa220.map"
             test -s "$U/u-boot-octeon_pa220.bin"
-            for O in common/cmd_pa220_web net/tcp net/tcp_ipv4_tx net/http_request net/http_handler net/http_handler_uboot; do
+            for O in common/cmd_pa220_web net/tcp net/tcp_ipv4_tx net/http_request net/http_handler net/http_handler_uboot net/pa220_dhcpd_core; do
               test -s "$U/$O.o"
               "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-readelf" -h "$U/$O.o" > "$R/$(basename "$O")-elf-header.txt"
               "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-nm" -u "$U/$O.o" > "$R/$(basename "$O")-undefined-symbols.txt"
@@ -71,14 +71,40 @@ jobs:
             done
             "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-gcc" -mabi=n32 -mabicalls -msoft-float -G 0 -nostdlib -Wl,-r \
               "$U/common/cmd_pa220_web.o" "$U/net/tcp.o" "$U/net/tcp_ipv4_tx.o" \
-              "$U/net/http_request.o" "$U/net/http_handler.o" "$U/net/http_handler_uboot.o" \
-              -o "$R/pa220-http-lifecycle-n32.o"
-            "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-readelf" -h "$R/pa220-http-lifecycle-n32.o" | tee "$R/20-n32-elf-header.txt"
-            "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-nm" -u "$R/pa220-http-lifecycle-n32.o" | tee "$R/21-n32-undefined-symbols.txt"
+              "$U/net/http_request.o" "$U/net/http_handler.o" "$U/net/http_handler_uboot.o" "$U/net/pa220_dhcpd_core.o" \
+              -o "$R/pa220-http-dhcpd-n32.o"
+            "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-readelf" -h "$R/pa220-http-dhcpd-n32.o" | tee "$R/20-n32-elf-header.txt"
+            "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-nm" -u "$R/pa220-http-dhcpd-n32.o" | tee "$R/21-n32-undefined-symbols.txt"
+            "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-nm" "$U/net/pa220_dhcpd_core.o" | grep -E " pa220_dhcpd_(init|process|expire|validate_config)$" | tee "$R/22-dhcpd-core-symbols.txt"
+            test "$(wc -l < "$R/22-dhcpd-core-symbols.txt")" -eq 4
             "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-readelf" -h "$U/u-boot-octeon_pa220" | tee "$R/30-final-elf-header.txt"
             "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-nm" -n "$U/u-boot-octeon_pa220" > "$R/31-final-symbols.txt"
-            grep -E ' [Tt] (do_pa220_web|tcp_core_input|tcp_core_poll|tcp_ipv4_tx_emit|http_request_parser_feed|http_handler_build)$' "$R/31-final-symbols.txt" | tee "$R/32-required-symbols.txt"
-            test "$(wc -l < "$R/32-required-symbols.txt")" -eq 6
+            grep -E ' [Tt] (do_pa220_web|tcp_core_input|tcp_core_poll|tcp_ipv4_tx_emit|http_request_parser_feed|http_handler_build|pa220_dhcpd_init|pa220_dhcpd_process|pa220_dhcpd_expire|pa220_dhcpd_validate_config)
+            sha256sum "$U/u-boot-octeon_pa220" "$U/u-boot-octeon_pa220.map" "$U/System-octeon_pa220.map" "$U/u-boot-octeon_pa220.bin" | tee "$R/33-final-artifact-sha256.txt"
+            echo "P5_2C_HTTP_DHCPD_N32_RELOCATABLE_LINK=PASS"
+            echo "P5_2C_FULL_UBOOT_LINK=PASS"
+          } 2>&1 | tee "$R/20-full-build.log"
+      - name: Upload full-build evidence and image
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pa220-p5-2c-octeon-${{ github.sha }}
+          path: |
+            reports/pa220/P5-2C/
+            ${{ runner.temp }}/pa220-output/u-boot-octeon_pa220.bin
+            ${{ runner.temp }}/pa220-openwrt/u-boot/u-boot-octeon_pa220
+            ${{ runner.temp }}/pa220-openwrt/u-boot/u-boot-octeon_pa220.map
+            ${{ runner.temp }}/pa220-openwrt/u-boot/System-octeon_pa220.map
+            ${{ runner.temp }}/pa220-openwrt/u-boot/common/cmd_pa220_web.su
+            ${{ runner.temp }}/pa220-openwrt/u-boot/net/tcp.su
+            ${{ runner.temp }}/pa220-openwrt/u-boot/net/tcp_ipv4_tx.su
+            ${{ runner.temp }}/pa220-openwrt/u-boot/net/http_request.su
+            ${{ runner.temp }}/pa220-openwrt/u-boot/net/http_handler.su
+            ${{ runner.temp }}/pa220-openwrt/u-boot/net/http_handler_uboot.su
+          if-no-files-found: warn
+          retention-days: 30
+ "$R/31-final-symbols.txt" | tee "$R/32-required-symbols.txt"
+            test "$(wc -l < "$R/32-required-symbols.txt")" -eq 10
             sha256sum "$U/u-boot-octeon_pa220" "$U/u-boot-octeon_pa220.map" "$U/System-octeon_pa220.map" "$U/u-boot-octeon_pa220.bin" | tee "$R/33-final-artifact-sha256.txt"
             echo "P5_2C_N32_RELOCATABLE_LINK=PASS"
             echo "P5_2C_FULL_UBOOT_LINK=PASS"
