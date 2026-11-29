@@ -209,3 +209,40 @@ P4-2 的 validator 和 TFTP guard Host/目标编译门已通过，但不代表�
 - Optional `CONFIG_SYS_DIRECT_FLASH_TFTP` retains a `flash_write()` branch in `store_block()`. The CN70XX validator runs before the RAM/flash branch and rejects non-RAM destinations; the flash configuration/path is not runtime-tested and must remain unused.
 
 See `reports/pa220/P4-2/IMPLEMENTATION.md` for the generated patch hash and Host/target evidence.
+
+
+## 12. P4-6：MGT DHCP Server 与上游 DHCP 隔离（2026-11-29 新增）
+
+目标：PA-220 在专用 MGT 维护接口上为直连维护电脑自动分配 IPv4 地址，使串口/TFTP/Web 维护不必依赖用户手工给 PC 配置静态地址。此项是新增设计/实现任务，尚未实现或验收。
+
+### 已有源码证据与不能直接移植的部分
+
+- 固定 uBootKit 审计报告 `audit/P1-A3-BOOTP-DHCP.md` 已确认其 DHCP Server 在 `dhcpd.c`，通过全局 UDP handler 与网络主循环处理 DHCPDISCOVER/REQUEST；它不调用 `saveenv()`。
+- 该 uBootKit 实现存在必须修复的缺陷：8 个 lease 槽与 101 地址池不匹配、租约没有内部过期回收、池耗尽可能重复分配、不同 netmask 的默认池回退可能不在当前子网、缺少 DECLINE/RELEASE 处理。不得原样移植。
+- 固定 PA-220 源码 `sdzbzyh/pa220-openwrt@801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8` 已有旧 NetLoop UDP 收包/发送能力：`NetReceive()` 把 UDP payload 交给当前 `udp_packet_handler`；`net_get_udp_handler()` / `net_set_udp_handler()` 管理 handler；`NetSendUDPPacket()` 使用 `NetTxPacket` 发送 UDP。
+- 当前集成树的 TCP IPv4 emitter 使用独立的静态 `tcp_ipv4_tx_frame`，不使用 `NetTxPacket`；`pa220 web` 前台循环持续调用 `eth_rx()`，因此 DHCP UDP 与 HTTP TCP 共用单一收包循环在架构上可行，但必须通过 Host/目标测试证明 handler 生命周期和报文缓冲互不干扰。
+- PA-220 专用管理口初始化路径在静态审计中注册为 `octmgmt0`；`octrgmii0` 是另一条 AGL/SGMII 接口路径。DHCP Server 不得默认绑定当前任意 Ethernet 设备。
+
+### 实施约束
+
+1. DHCP Server 默认关闭；仅由显式的维护服务参数启用，例如 `pa220 web dhcpd`。普通 `pa220 web` 不启动 DHCP Server。
+2. 启动时必须确认当前接口是经实机确认的专用 MGT 设备（预期名称 `octmgmt0`）；设备缺失或名称不符时 fail closed，不回退到 `octrgmii0` 或其它接口。
+3. DHCP Server 与 DHCP Client 不并行运行；不创建第二个 NetLoop，也不覆盖 TCP handler。DHCP handler 只处理 UDP dst 67 / src 68、BOOTP REQUEST、Ethernet htype/hlen、有效 magic cookie 和受支持的 DHCP message type。其它 UDP 报文交还原 handler（若存在）。
+4. DHCP 服务不得使用全局 `NetSetTimeout()` 与 TCP/其它协议争用唯一 timeout handler；租约到期由现有前台主循环按 wrap-safe timer 轮询。
+5. 采用小型一致的地址池与租约槽（首版最多 8 个客户端），每个地址最多一个活动 lease；内部记录到期时间，支持续租和 RELEASE/DECLINE 回收；池耗尽必须拒绝，绝不回退到池首地址。
+6. 地址池必须从明确的 server IP/netmask 推导，拒绝非连续掩码、网络/广播地址、server 自身地址、组播/环回/零地址、池范围溢出和与 server 子网不匹配的配置。不得无条件沿用 uBootKit 的 192.168.1.100–200 回退池。
+7. 初步候选默认网络为 MGT `192.168.1.1/24`，首版候选池 `192.168.1.100–192.168.1.107`，lease 3600 秒；该默认值须先在 PA-220 实机确认 MGT link/接口映射后才可固化。DHCP option 不通告不存在的 gateway、DNS、PXE 或 bootfile 服务。
+8. 所有配置只存在 RAM；不调用 `saveenv`，不写 SPI/eMMC/NAND/EEPROM/CPLD。
+9. “上游 DHCP 隔离”必须区分设备自身与二层网络：服务端 handler 应忽略上游 OFFER/ACK（它们不是发往 server UDP 67 的 BOOTREQUEST）；但 U-Boot 无法阻止共享交换机把其它 DHCP Server 的广播 OFFER 直接送达 PC。最终维护场景必须使用 PC 与 MGT 口直连，或由外部 VLAN/隔离交换机提供二层隔离。不得声称仅靠 U-Boot DHCP handler 就能过滤外部交换机上的上游服务器。
+10. DHCP Server 只在用户显式启用后启动；Web UI 不提供任意网络参数写入或保存配置的按钮。
+
+### 先 Host、后目标、再实机的验收顺序
+
+- Host fixture：DHCPDISCOVER/OFFER、REQUEST/ACK、错误 server-id/请求地址/子网、NAK、RELEASE/DECLINE、续租、租约到期、地址池耗尽、重复 MAC、不同 MAC 冲突、畸形 option 长度/缺失 END/重复 option、非 BOOTREQUEST、relay giaddr、非 DHCP UDP 包链式处理、计时器回绕。
+- 固定 Cavium SDK 5.1.0 下 DHCP module object、N32 relocatable link、完整 U-Boot final link。
+- 设备只读确认 `octmgmt0` 注册和 link；再通过 RAM-loaded U-Boot 启动显式 DHCPD 服务，用 PC 直连 MGT 验证自动获得地址、续租和退出恢复。
+- 不连接上级 DHCP 网络进行首次实机验证；不执行原厂 PAN-OS 启动。
+
+### 当前状态
+
+**DESIGN BASELINE RECORDED — IMPLEMENTATION NOT STARTED.** 下一步是基于上述约束实现 PA-220 专用 lease/parser core 和 Host fixture，再接入 `pa220 web` 单一事件循环；不得复制 uBootKit `dhcpd.c` 的有缺陷租约分配器。
