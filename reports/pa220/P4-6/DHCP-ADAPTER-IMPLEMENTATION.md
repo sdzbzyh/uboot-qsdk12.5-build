@@ -17,11 +17,11 @@ The DHCP packet/lease core produced OFFER/ACK payloads, but the production callb
   - UDP port dispatcher: client 68 -> server 67 invokes the DHCP core; packets involving DHCP ports are owned and suppressed from the previous handler when not client requests, including upstream OFFER/ACK; unrelated UDP is returned to the previous handler.
 - `cmd_pa220_web.c`:
   - DHCP replies are copied to `NetTxPacket` after the Ethernet header length returned by `NetSetEther()` plus `IP_UDP_HDR_SIZE`, then transmitted through the native UDP sender.
-  - DHCP mode remains explicitly opt-in as `pa220 web dhcpd`, on `octmgmt0` only; no fallback to front ports.
+  - DHCP mode remains explicitly opt-in as `pa220 web dhcpd`, on `octrgmii0` only; no fallback to front ports.
   - Runtime `ethact`, `ipaddr`, and `netmask` are captured/restored on cleanup. Missing original variables are removed again (volatile `setenv(name,NULL)`); no `saveenv`.
   - After restoring the selected interface/environment, `net_init()` refreshes the volatile network globals.
 - Build integration stages adapter source/header; Makefile generator adds adapter object; full-build workflow checks its object, N32 link, final symbol, and stack-usage report.
-- Added `pa220 web mgt-check`: read-only, does not select/init the interface or start DHCP. It verifies named `octmgmt0` registration and a nonzero/nonbroadcast/unicast MAC, and explicitly does **not** claim link-state proof.
+- Added `pa220 web mgt-check`: read-only, does not select/init the interface or start DHCP. It verifies named `octrgmii0` registration and a nonzero/nonbroadcast/unicast MAC, and explicitly does **not** claim link-state proof.
 
 ## Host test
 
@@ -66,7 +66,7 @@ No physical DHCP service test, PAN-OS boot, storage write, flash write, or envir
 
 ## Read-only MGT preflight addition (2026-11-29)
 
-- `pa220 web mgt-check` checks that the named `octmgmt0` device is registered and its MAC is nonzero, nonbroadcast, and unicast. It does not select the device, initialize Ethernet, start Web, or start DHCP. It explicitly reports that link state is not verified.
+- `pa220 web mgt-check` checks that the named `octrgmii0` device is registered and its MAC is nonzero, nonbroadcast, and unicast. It does not select the device, initialize Ethernet, start Web, or start DHCP. It explicitly reports that link state is not verified.
 - Host lifecycle run `46238215087` PASS: registered valid device accepted; missing device and multicast MAC rejected; no service/Ethernet init side effects. P4-6 Host+target run `46238207901` PASS on commit `bda1c7e4` (core/adapter Host tests and Cavium object/N32 link gate).
 - Full U-Boot integration build after this preflight/multicast guard is pending at run `46238207905`; earlier full integration after UDP dispatch and environment cleanup at `46237579012` remains PASS.
 
@@ -90,4 +90,4 @@ No physical DHCP service test, PAN-OS boot, storage write, flash write, or envir
 
 ## Interface correction 2026-11-29
 
-The earlier implementation and report assumed the dedicated `octmgmt0` device was the PA-220 physical MGT port. Live device evidence and the pinned board configuration corrected this mapping: the board MGT path is AGL `octrgmii0`; `octmgmt0` is not registered on the current build. Production command source has been corrected to bind DHCP and read-only preflight to `octrgmii0` (commit `3523d125216017ee9e842f7a5c562706209d2e38`). The current physical PHY reports ID `0x01410DD1` and repeated BMSR `0x796d` (link up/autoneg complete). This still does not prove packet RX/TX; the corrected Stage3 full build and direct-cable device test remain pending.
+The earlier implementation and report assumed the dedicated `octrgmii0` device was the PA-220 physical MGT port. Live device evidence and the pinned board configuration corrected this mapping: the board MGT path is AGL `octrgmii0`; `octrgmii0` is not registered on the current build. Production command source has been corrected to bind DHCP and read-only preflight to `octrgmii0` (commit `3523d125216017ee9e842f7a5c562706209d2e38`). The current physical PHY reports ID `0x01410DD1` and repeated BMSR `0x796d` (link up/autoneg complete). This still does not prove packet RX/TX; the corrected Stage3 full build and direct-cable device test remain pending.
