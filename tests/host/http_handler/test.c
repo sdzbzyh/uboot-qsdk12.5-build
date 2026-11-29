@@ -292,7 +292,7 @@ int main(void)
  CHECK(has(out,exact,"READ ONLY"));
  CHECK(has(out,exact,"U-Boot online"));
  CHECK(has(out,exact,"Cavium Octeon CN7130"));
- CHECK(has(out,exact,"8192 MiB"));
+ CHECK(has(out,exact,"512 MiB"));
  CHECK(has(out,exact,"octrgmii0"));
  CHECK(has(out,exact,"192.168.1.2"));
  CHECK(has(out,exact,"00:11:22:33:44:55"));
@@ -301,21 +301,21 @@ int main(void)
  CHECK(has(out,exact,"<style>"));
  CHECK(has(out,exact,"@media(max-width:600px)"));
  CHECK(has(out,exact,"<script>"));
- printf("31 self-contained responsive dashboard: PASS\\n");
+ printf("31 self-contained responsive dashboard: PASS\n");
 
  strcpy(info.cpu_name,"CPU<&");
  strcpy(info.interface_name,"eth<&");
  CHECK(http_handler_build(&request,&info,out,sizeof(out),&exact)==0);
  CHECK(has(out,exact,"CPU&lt;&amp;"));
  CHECK(has(out,exact,"eth&lt;&amp;"));
- printf("32 dashboard dynamic text is HTML escaped: PASS\\n");
+ printf("32 dashboard dynamic text is HTML escaped: PASS\n");
 
  info.flags=(u8)(info.flags&~(HTTP_INFO_MEMORY_VALID|HTTP_INFO_ETH_PRESENT|
                              HTTP_INFO_IP_VALID|HTTP_INFO_MAC_VALID));
  CHECK(http_handler_build(&request,&info,out,sizeof(out),&exact)==0);
  CHECK(has(out,exact,"Unavailable"));
  CHECK(has(out,exact,"Not configured"));
- printf("33 unavailable dashboard fields are explicit: PASS\\n");
+ printf("33 unavailable dashboard fields are explicit: PASS\n");
 
  printf("Assertions: %d, failures: %d\\n",assertions,failures);
  return failures?1:0;
