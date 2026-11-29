@@ -236,3 +236,12 @@ P7-3B dry-run live acceptance 已通过，实际根分区/内核路径与旧板�
 - OEM FDT 与重建 FDT 均含 MMC 与 CN7130 USB 节点；先前 raw GPIO phandle 2/11 的差异不能直接解释为接线不同，因为 phandle 是 tree-local identifier。
 - 已扩展 `scripts/pa220/boot-handoff-audit.py`：解析 GPIO phandle 实际目标路径、记录 OEM/重建 FDT SHA-256，并导出两份 DTB。已把该只读审计接入 `.github/workflows/pa220-pan-kernel-abi-compat-build.yml`，构建时用原始 SPI 备份和新鲜 U-Boot BIN 复核。最新工作流提交为 `478597e5bf4c6af1a77cbae75db708b330331e70`；等待 Actions 结果后再决定是否需要 FDT 代码修改。
 - 当前不重复 PA-HDF 等待测试，不猜测修改 GPIO/FDT，不写 SPI/eMMC，不执行 `saveenv`。
+
+
+## 2026-11-29 continuation checkpoint (P4-6 target gate pending)
+
+- Remote branch HEAD was re-read before this continuation: `b097dfed03ffbbe80fc9f9526cdf4972ec6d0e82`.
+- The latest P4-6 target workflow `.github/workflows/pa220-p4-6-dhcpd.yml` includes pinned SDK object compile, N32 relocatable link, undefined-symbol/allocation-symbol audit, size and stack usage capture, and SHA-256 evidence. Its target result has not been verified.
+- GitHub commit status queried for `b097dfed03ffbbe80fc9f9526cdf4972ec6d0e82`: `pending`, zero reported statuses; check-runs endpoint returned zero check-runs. The prior target-workflow commit `b3edfc3ae3c78ac109a852f08f13dca9c2967a3d` also reports `pending` with zero statuses. Do not call this PASS or infer the Actions jobs completed.
+- Do not repeat the DHCP core Host fixture or source review already recorded. Next gate is confirmation of the exact target object/N32 link result; only after that proceed to the adapter and single-loop integration. No DHCP service/network test or device boot is initiated in this checkpoint.
+- P5-3 browser layout test remains physical-device/browser dependent; no new device test is claimed.
