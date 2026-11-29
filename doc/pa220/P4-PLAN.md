@@ -270,3 +270,38 @@ Status: core review recorded; target object/N32 link/full U-Boot link and adapte
 ### 2026-11-29 target validation gate tightened
 
 Workflow `.github/workflows/pa220-p4-6-dhcpd.yml` now additionally audits the N32 relocatable-link result: captures undefined symbols, rejects dynamic allocation references, and archives linked size. Change committed as `b3edfc3ae3c78ac109a852f08f13dca9c2967a3d`. This commit modifies a workflow path and should trigger Host + target jobs on the integration branch. Connector status/run listing currently returned no runs/status for this commit, so execution is **trigger expected / result not verified**, not PASS.
+
+
+## 14. P4-6 实机 DORA/Web 成功与 P4-7 自动启动（2026-11-29）
+
+### P4-6 显式启动服务实机证据补充
+
+用户提供的抓包和串口结果确认：
+- MGT 物理接口为 `octrgmii0`，MAC `08:30:6b:e1:be:08`。
+- DORA 顺序：frame 2 Discover（PC MAC `3c:97:0e:d4:e1:0e` -> broadcast）；frame 3 Offer（PA-220 `192.168.1.1` -> broadcast，yiaddr `192.168.1.100`）；frame 4 Request；frame 5 ACK（yiaddr `192.168.1.100`）。
+- PC 成功获得 `192.168.1.100` 租约，浏览器可打开 PA-220 Web 页面。
+- 服务由显式命令启动，Ctrl-C 后输出 foreground service stopped by user。此结果证明当前显式 DHCP+HTTP 路径实机成功；不证明默认启动时自动运行。
+- 用户要求最终版本正常进入 U-Boot 后自动启动 DHCP Server，电脑连接 MGT 并设置自动获取地址即可使用。默认网段优先采用 `192.168.1.0/24`，服务器 `192.168.1.1`，池 `.100-.107`，仍需保留有效配置/子网校验。
+
+### P4-7：自动维护服务与串口 CLI 协作
+
+**状态：需求已确认；实现未开始。** 这是当前唯一优先工作单元，不得跳到 P11。
+
+目标：U-Boot 正常进入命令行时，MGT DHCP Server 自动就绪；维护电脑无需串口启动命令即可获得地址。HTTP/Web 同时可访问，串口 CLI 仍然可交互。
+
+设计要求：
+1. 不得直接在 `preboot`/默认启动命令中调用当前阻塞式 `pa220 web dhcpd`；它会占用命令行，不能作为后台服务方案。
+2. 审计固定 PA-220 源码中的 `main_loop`、readline/console polling、`tstc/getc`、`eth_rx` 和 NetLoop 生命周期，找出单一、无重入的协作式轮询入口。
+3. 维护服务轮询至少处理 MGT Ethernet RX、DHCP UDP、HTTP TCP 状态机/超时、租约过期和 watchdog；串口输入必须及时回到原生 CLI parser。网络无流量时不能忙等耗尽 CPU。
+4. 自动启动只初始化 RAM 状态和 MGT 接口；不调用 `saveenv`，不写 SPI/eMMC/NAND/EEPROM/CPLD。若 MGT 注册/初始化失败，打印明确错误并回退正常 CLI，不影响串口命令。
+5. 维护服务与 DHCP Client/Ping/TFTP 等其他 NetLoop 命令之间必须有明确互斥/暂停规则，避免多个模块同时拥有 UDP handler 或 Ethernet RX。
+6. 提供可观察的状态及显式停止/恢复入口；服务停止后串口 CLI 不失效，恢复服务不得重复注册 handler 或泄漏状态。
+7. DHCP 默认地址/池从经过校验的服务地址和掩码推导；默认候选为 `192.168.1.1/24` 与 `.100-.107`。保留用户显式配置的可选覆盖能力，但不将历史 TFTP 主机网段 `192.168.2.0/24` 固定为产品默认值。
+
+验证顺序：
+- Host Harness：自动启动成功/失败回退、console 输入与网络 poll 交替、DORA、HTTP、lease expiry、服务停止/恢复、handler 生命周期、NetLoop 命令互斥、重复初始化/清理。
+- OCTEON SDK 5.1.0 / GCC 4.7.0：目标对象、N32 relocatable link、完整 U-Boot final link、map/stack/符号审计。
+- RAM-only 实机：冷启动进入 U-Boot 后无需命令即捕获 DORA；PC 获得 `192.168.1.100-107`；HTTP 页面可用；同时可通过串口执行 `pa220 status` 等命令；PC 断开/重连可重新获取租约；关闭/恢复服务后无残留 handler/环境变化。
+- 每轮实机结束后断电；不启动 PAN-OS，不调用 `saveenv`，不写任何持久化介质。
+
+P4-7 通过后，再关闭 P4 其余独立遗留（DHCP Client/Ping 的成功、超时与接口恢复证据；TFTP PUT 源范围审计等），然后完成 P5-3 浏览器布局验收。P11 只在 P4/P5/P6/P7 适用功能逐项有明确状态、P8/P9/P10 风险边界和用户授权状态均列明后执行，不是替代这些开发阶段的捷径。
