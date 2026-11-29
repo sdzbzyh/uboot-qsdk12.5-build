@@ -26,7 +26,7 @@ DECLARE_GLOBAL_DATA_PTR;
 
 static struct tcp_core_connection pa220_web_connection;
 
-#define PA220_WEB_MGT_IFACE "octmgmt0"
+#define PA220_WEB_MGT_IFACE "octrgmii0"
 #define PA220_WEB_DHCP_DEFAULT_IP "192.168.1.1"
 #define PA220_WEB_DHCP_DEFAULT_MASK "255.255.255.0"
 
@@ -415,7 +415,7 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 	if (argc == 3 && !strcmp(argv[2], "mgt-check")) {
 		dev = eth_get_dev_by_name(PA220_WEB_MGT_IFACE);
 		if (!dev) {
-			puts("pa220 web mgt-check: octmgmt0 NOT_REGISTERED\n");
+			puts("pa220 web mgt-check: octrgmii0 NOT_REGISTERED\n");
 			return CMD_RET_FAILURE;
 		}
 		if (strcmp(dev->name, PA220_WEB_MGT_IFACE) ||
@@ -425,7 +425,7 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 			puts("pa220 web mgt-check: registered device identity/MAC invalid\n");
 			return CMD_RET_FAILURE;
 		}
-		printf("pa220 web mgt-check: octmgmt0 REGISTERED MAC=%02x:%02x:%02x:%02x:%02x:%02x\n",
+		printf("pa220 web mgt-check: octrgmii0 REGISTERED MAC=%02x:%02x:%02x:%02x:%02x:%02x\n",
 		       dev->enetaddr[0], dev->enetaddr[1], dev->enetaddr[2],
 		       dev->enetaddr[3], dev->enetaddr[4], dev->enetaddr[5]);
 		puts("Link state is not verified by this read-only check.\n");
@@ -439,7 +439,7 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 
 	if (dhcpd_mode) {
 		if (!eth_get_dev_by_name(PA220_WEB_MGT_IFACE)) {
-			puts("pa220 web dhcpd: dedicated MGT interface octmgmt0 "
+			puts("pa220 web dhcpd: physical PA-220 MGT interface octrgmii0 "
 			     "is not registered; refusing fallback\n");
 			return CMD_RET_FAILURE;
 		}
@@ -483,7 +483,7 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 		goto cleanup;
 	}
 	if (dhcpd_mode && strcmp(dev->name, PA220_WEB_MGT_IFACE)) {
-		puts("pa220 web dhcpd: current device is not octmgmt0; refusing "
+		puts("pa220 web dhcpd: current device is not octrgmii0; refusing "
 		     "to serve on another interface\n");
 		goto cleanup;
 	}
@@ -522,7 +522,7 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 		pa220_web_previous_udp_handler = net_get_udp_handler();
 		net_set_udp_handler(pa220_web_dhcpd_udp_rx);
 		pa220_web_dhcpd_enabled = 1;
-		puts("pa220 web: RAM-only DHCP server enabled on MGT octmgmt0\n");
+		puts("pa220 web: RAM-only DHCP server enabled on MGT octrgmii0\n");
 		puts("Pool: subnet .100-.107, lease 3600s; use a direct cable or "
 		     "isolated VLAN\n");
 	}
