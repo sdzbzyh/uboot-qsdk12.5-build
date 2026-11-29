@@ -160,3 +160,5 @@ pa-220#
 用户随后反馈：测试电脑已获取 IP 地址，网页可打开；串口无后续输出。用户提供的 Kingfisher 日志显示 TFTP 加载 `u-boot-octeon_pa220.bin` 到 `0x81000000`，传输 **1,412,104 bytes（0x158c08）**，随后执行 `inv_icache` 和 `go 0x81000000`。大小与 Actions 实验 BIN 一致，但仅凭大小不能识别镜像，用户尚未计算 SHA-256；尚未提供实际地址、DHCP 包或 HTTP 页面细节，也尚未实测该次自动服务与串口命令共存。当前这是用户现场报告，不应提升为完整 P4-7 验收或资源隔离证明。
 
 用户继续报告：执行 `pa220 web status` 时输出 `PAUSED (command active)`，返回前出现 MGT DHCP 服务重新启用提示，执行后网页仍可打开。这支持一次串口命令期间的暂停及命令后 HTTP 恢复；不能单独证明长时间交互、连续 TCP、不间断 DHCP 租约、失败恢复或完整资源互斥。用户尝试校验哈希时把路径写作 `Read-Host` 的提示文本并直接回车，得到空变量，故 **SHA-256 尚未验证**；Wireshark 尚未运行。
+
+用户提供 Windows `Get-Item` 和 `Get-FileHash` 结果：TFTP 目录下的 `u-boot-octeon_pa220.bin` 大小 1,412,104 bytes，SHA-256 `69c415fdcdf80446466d43fe833acb133ce8c4a2367528d0d04ecf6b196c582e`，与 Actions build annotation 一致。此前设备 TFTP 记录传输大小一致；这是对电脑端文件及传输长度的现场报告，不是设备 RAM 内容的独立 SHA 校验。自动 DHCP 获取地址和 HTTP、一次 status 命令后 HTTP 恢复均已获用户报告；实际 PC IP、抓包及 stop/start、重连、失败路径尚待测试。用户暂时离开，后续从此节点继续；不得假定设备在离开期间持续开机或其网络和 RAM 状态不变。
