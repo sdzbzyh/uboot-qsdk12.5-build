@@ -16,3 +16,9 @@ serial-console tests. The P4-7 work status is recorded in
   captured after explicit stop/start, not during initial automatic startup.
 - Captures can contain MAC addresses, hostnames and other network metadata;
   upload only with the user's knowledge and consent.
+
+## HTTP / serial input comparison
+
+The user uploaded `p4-7-http-cli.pcapng`. See
+[HTTP-CLI capture analysis](HTTP-CLI-CAPTURE-ANALYSIS.md). The observed round
+had six successful sequential requests and did not reproduce the earlier timeout.

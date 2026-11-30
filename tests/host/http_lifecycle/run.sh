@@ -39,7 +39,15 @@ CC=${CC:-cc}
   "$ROOT/u-boot/net/pa220_dhcpd_core.c" \
   "$ROOT/u-boot/net/pa220_dhcpd_adapter.c" \
   -o "$BUILD_DIR/test_service_lifecycle"
+"$CC" -std=c99 -O2 -g -Wall -Wextra \
+  -I"$TEST_DIR/include" -I"$ROOT/u-boot/include" \
+  "$TEST_DIR/test_timewait_slot.c" \
+  "$ROOT/u-boot/net/tcp.c" \
+  "$ROOT/u-boot/net/http_request.c" \
+  "$ROOT/u-boot/net/http_handler.c" \
+  -o "$BUILD_DIR/test_timewait_slot"
 "$BUILD_DIR/test_foreground"
 "$BUILD_DIR/test_service_lifecycle"
 "$BUILD_DIR/test_http_lifecycle"
+"$BUILD_DIR/test_timewait_slot"
 python3 "$ROOT/tests/host/pa220-network-idle/run.py"

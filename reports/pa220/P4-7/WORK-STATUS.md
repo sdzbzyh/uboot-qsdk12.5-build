@@ -182,3 +182,7 @@ Windows 检查确认测试接口 GUID 与 dumpcap 列表第 6 项一致；该接
 用户报告在串口输入 `help` 但尚未提交时，按要求连续发出 3 次 PowerShell HTTP 请求，结果为 HTTP 200、超时、HTTP 200；按回车执行命令后出现维护服务重新启用提示，网页随后可以打开。故串口空闲输入时的连续 HTTP 稳定性**未通过**，不能将单次网页可用当作所有请求均成功。此轮没有 TCP 抓包，不能断言第二次超时原因，也不能从第三次成功推断问题消失。
 
 源码审计发现一个值得验证的候选：TCP 引擎只有单个连接槽（`u-boot/net/tcp.c`），主动关闭后可能进入 `TCP_CORE_TIME_WAIT`；`TCP_CORE_TIME_WAIT_MS` 为 60000，期间不同四元组的新连接不会被该连接接受。其他可能包括重传、FIN/ACK、客户端或链路问题。必须通过同时记录正常空提示符与部分输入阶段的 TCP/ARP 包和请求时长区分，不能先将该候选写成已确认根因，也不能直接绕过 TIME_WAIT 而忽略旧连接包的隔离。
+
+用户上传比较抓包（提交 `29169da9c79a1008c5f859ec874502da46e4f176`），报告阶段 A 空提示符三次 200（244/104/107 ms），阶段 B 输入 help 未回车三次 200（106/109/108 ms），命令后出现 DHCP 服务重新启用提示。原始 pcapng 17,052 bytes，SHA-256 `28f7a0910a0f2a732cc4c3350a8a7c0422dcc49d414bec8953005d72c6cd768d`，GitHub API 与本地字节一致。详见 [HTTP 与串口抓包分析](physical-evidence/HTTP-CLI-CAPTURE-ANALYSIS.md)：六条 TCP 均有完整 HTTP 200/Content-Length 及关闭交换，均由客户端先发 FIN；这一轮未复现前次请求超时，也没有运行出服务端主动关闭的 TIME_WAIT 路径，不能声称已解决前次失败或证明延迟上界。
+
+新增 `tests/host/http_lifecycle/test_timewait_slot.c` 使用生产 TCP core 做 Host 特性描述：服务端先关闭、进入 TIME_WAIT 时，不同来源端口的新 SYN 被忽略，直至 60 秒超时后才接受；**19 checks / 0 failures 表示已重现当前限制，不表示产品验收通过**。与原始设备失败是否有关仍未知；修复需要安全保留旧四元组/延迟包处理和新的并发准入，并进行单元、集成及设备测试，不能仅缩短或删除 TIME_WAIT。Host 主回归通过：非 mux 235/0、HTTP 161/0、callback/ARP 8/0 与 9/0，前台 fixture PASS；生产代码未因该调查更改。
