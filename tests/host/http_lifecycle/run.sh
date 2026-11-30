@@ -29,5 +29,17 @@ CC=${CC:-cc}
   "$ROOT/u-boot/net/pa220_dhcpd_core.c" \
   "$ROOT/u-boot/net/pa220_dhcpd_adapter.c" \
   -o "$BUILD_DIR/test_foreground"
+"$CC" -std=gnu99 -O2 -g -Wall -Wextra \
+  -I"$TEST_DIR/include" -I"$ROOT/u-boot/include" \
+  "$TEST_DIR/test_service_lifecycle.c" \
+  "$ROOT/u-boot/net/tcp.c" \
+  "$ROOT/u-boot/net/http_request.c" \
+  "$ROOT/u-boot/net/http_handler.c" \
+  "$ROOT/u-boot/net/http_handler_uboot.c" \
+  "$ROOT/u-boot/net/pa220_dhcpd_core.c" \
+  "$ROOT/u-boot/net/pa220_dhcpd_adapter.c" \
+  -o "$BUILD_DIR/test_service_lifecycle"
 "$BUILD_DIR/test_foreground"
+"$BUILD_DIR/test_service_lifecycle"
 "$BUILD_DIR/test_http_lifecycle"
+python3 "$ROOT/tests/host/pa220-network-idle/run.py"

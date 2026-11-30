@@ -19,6 +19,7 @@ extern uchar NetBcastAddr[6];
 #define IP_UDP_HDR_SIZE 28
 #define PROT_IP 0x0800
 void net_init(void);
+int net_pa220_callbacks_idle(void);
 void eth_halt(void);
 void eth_set_current(void);
 struct eth_device *eth_get_dev(void);

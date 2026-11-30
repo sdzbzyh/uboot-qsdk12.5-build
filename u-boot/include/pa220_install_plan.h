@@ -86,6 +86,8 @@ struct pa220_install_plan {
     struct pa220_plan_item items[PA220_PLAN_MAX_COMPONENTS];
 };
 
+/* On non-OK return with a non-NULL out, status describes the rejection and
+ * item_count and all items are zero; no partial plan may be acted upon. */
 enum pa220_plan_status pa220_install_plan_build(
     const struct pa220_install_manifest *manifest,
     const struct pa220_partition_table *partitions,

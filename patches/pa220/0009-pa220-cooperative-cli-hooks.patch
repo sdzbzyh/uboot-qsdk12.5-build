@@ -1,0 +1,139 @@
+diff --git a/u-boot/common/command.c b/u-boot/common/command.c
+index f245fbe..4aed9da 100644
+--- a/u-boot/common/command.c
++++ b/u-boot/common/command.c
+@@ -11,6 +11,9 @@
+ 
+ #include <common.h>
+ #include <command.h>
++#ifdef CONFIG_OCTEON_PA220
++#include <net/pa220_maintenance.h>
++#endif
+ #include <linux/ctype.h>
+ 
+ extern char uboot_prompt[];
+@@ -493,7 +496,25 @@ static int cmd_call(cmd_tbl_t *cmdtp, int flag, int argc, char * const argv[])
+ {
+ 	int result;
+ 
++#ifdef CONFIG_OCTEON_PA220
++	if (pa220_maintenance_in_cli() && pa220_maintenance_command_begin()) {
++		/* A partial cleanup may have left network globals inconsistent.
++		 * Keep basic serial diagnostics available, but fail closed for
++		 * arbitrary commands (including scripts and network commands). */
++		if (!strcmp(cmdtp->name, "help") ||
++		    !strcmp(cmdtp->name, "printenv") ||
++		    (!strcmp(cmdtp->name, "pa220") && argc == 3 &&
++		     !strcmp(argv[1], "web") && !strcmp(argv[2], "status")))
++			return (cmdtp->cmd)(cmdtp, flag, argc, argv);
++		puts("pa220 maintenance: command blocked after cleanup failure; use pa220 web status\n");
++		return CMD_RET_FAILURE;
++	}
++#endif
+ 	result = (cmdtp->cmd)(cmdtp, flag, argc, argv);
++#ifdef CONFIG_OCTEON_PA220
++	if (pa220_maintenance_in_cli() && pa220_maintenance_command_end())
++		puts("pa220 maintenance: command finished; service not resumed\n");
++#endif
+ 	if (result)
+ 		debug("Command failed, result=%d", result);
+ 	return result;
+diff --git a/u-boot/common/main.c b/u-boot/common/main.c
+index 562f387..9b0ddcb 100644
+--- a/u-boot/common/main.c
++++ b/u-boot/common/main.c
+@@ -20,6 +20,9 @@
+ #include <post.h>
+ #include <version.h>
+ #include <watchdog.h>
++#ifdef CONFIG_OCTEON_PA220
++#include <net/pa220_maintenance.h>
++#endif
+ #include <linux/ctype.h>
+ 
+ DECLARE_GLOBAL_DATA_PTR;
+@@ -483,6 +486,9 @@ void main_loop(void)
+ #endif
+ 	/* Autoboot was interrupted or failed: we are entering the shell */
+ 	board_enter_cli();
++#ifdef CONFIG_OCTEON_PA220
++	pa220_maintenance_enter_cli();
++#endif
+ 
+ 	/*
+ 	 * Main Loop for Monitor Command Processing
+@@ -575,6 +581,18 @@ void reset_cmd_timeout(void)
+ }
+ #endif
+ 
++/* Input wins over network polling.  Command dispatch pauses the service, so
++ * readline invoked by a command never polls it. */
++#ifdef CONFIG_OCTEON_PA220
++static void pa220_console_idle(void)
++{
++	if (pa220_maintenance_in_cli()) {
++		pa220_maintenance_poll();
++		udelay(1000);
++	}
++}
++#endif
++
+ #ifdef CONFIG_CMDLINE_EDITING
+ 
+ /*
+@@ -790,6 +808,9 @@ static int cread_line(const char *const prompt, char *buf, unsigned int *len,
+ 			if (retry_time >= 0 && get_ticks() > endtime)
+ 				return (-2);	/* timed out */
+ 			WATCHDOG_RESET();
++#ifdef CONFIG_OCTEON_PA220
++			pa220_console_idle();
++#endif
+ 		}
+ #endif
+ 		if (first && timeout) {
+@@ -799,10 +820,19 @@ static int cread_line(const char *const prompt, char *buf, unsigned int *len,
+ 				if (get_ticks() >= etime)
+ 					return -2;	/* timed out */
+ 				WATCHDOG_RESET();
++#ifdef CONFIG_OCTEON_PA220
++				pa220_console_idle();
++#endif
+ 			}
+ 			first = 0;
+ 		}
+ 
++#ifdef CONFIG_OCTEON_PA220
++		while (!tstc()) {
++			WATCHDOG_RESET();
++			pa220_console_idle();
++		}
++#endif
+ 		ichar = getcmd_getch();
+ 
+ 		if ((ichar == '\n') || (ichar == '\r')) {
+@@ -1068,6 +1098,9 @@ int readline_into_buffer(const char *const prompt, char *buffer, int timeout)
+ 			if (retry_time >= 0 && get_ticks() > endtime)
+ 				return (-2);	/* timed out */
+ 			WATCHDOG_RESET();
++#ifdef CONFIG_OCTEON_PA220
++			pa220_console_idle();
++#endif
+ 		}
+ #endif
+ 		WATCHDOG_RESET();		/* Trigger watchdog, if needed */
+@@ -1076,6 +1109,15 @@ int readline_into_buffer(const char *const prompt, char *buffer, int timeout)
+ 		while (!tstc()) {
+ 			show_activity(0);
+ 			WATCHDOG_RESET();
++#ifdef CONFIG_OCTEON_PA220
++			pa220_console_idle();
++#endif
++		}
++#endif
++#ifdef CONFIG_OCTEON_PA220
++		while (!tstc()) {
++			WATCHDOG_RESET();
++			pa220_console_idle();
+ 		}
+ #endif
+ 		c = getc();

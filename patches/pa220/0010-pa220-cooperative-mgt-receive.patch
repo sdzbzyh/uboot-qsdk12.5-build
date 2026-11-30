@@ -1,0 +1,74 @@
+diff --git a/u-boot/drivers/net/octeon_eth.c b/u-boot/drivers/net/octeon_eth.c
+index d52a778..18c9a0d 100644
+--- a/u-boot/drivers/net/octeon_eth.c
++++ b/u-boot/drivers/net/octeon_eth.c
+@@ -1087,9 +1087,10 @@ static const char *rx_error_codes[] = {
+  * This function is used to poll packets.  In turn it calls NetReceive
+  * to process the packets.
+  */
+-int octeon_eth_recv(struct eth_device *dev)
++static int octeon_eth_recv_mode(struct eth_device *dev, int cooperative)
+ {				/* Check for received packets     */
+-	cvmx_wqe_t *work = cvmx_pow_work_request_sync(1);
++	cvmx_wqe_t *work = cvmx_pow_work_request_sync(cooperative ?
++					    CVMX_POW_NO_WAIT : CVMX_POW_WAIT);
+ 	cvmx_buf_ptr_t buf_ptr;
+ 	struct octeon_eth_info *oct_eth_info =
+ 					(struct octeon_eth_info *)dev->priv;
+@@ -1116,7 +1117,15 @@ int octeon_eth_recv(struct eth_device *dev)
+ 		 * On some interfaces this is really slow.
+ 		 * getwork timeout is set to maximum.
+ 		 */
+-		cvm_oct_configure_rgmii_speed(dev);
++		/* The serial idle path must not perform slow PHY probing for
++		 * every empty queue.  The link callback can itself still be slow. */
++		static ulong last_cooperative_link_check;
++
++		if (!cooperative || get_timer(last_cooperative_link_check) >= 1000) {
++			if (cooperative)
++				last_cooperative_link_check = get_timer(0);
++			cvm_oct_configure_rgmii_speed(dev);
++		}
+ 		return 0;
+ 	}
+ 	if ((error_code = cvmx_wqe_get_rcv_err(work))) {
+@@ -1141,6 +1150,14 @@ int octeon_eth_recv(struct eth_device *dev)
+ 		return 0;
+ 	}
+ 
++	/* During CLI service, dispatch only work from the selected MGT IPD
++	 * port.  Foreign work is discarded: the caller must own the queue. */
++	if (cooperative && cvmx_wqe_get_port(work) != oct_eth_info->port) {
++		cvmx_helper_free_packet_data(work);
++		cvmx_wqe_free(work);
++		return 0;
++	}
++
+ 	buf_ptr = cvmx_wqe_get_packet_ptr(work);
+ 	packet_data = cvmx_phys_to_ptr(buf_ptr.s.addr);
+ 	length = cvmx_wqe_get_len(work);
+@@ -1165,6 +1182,24 @@ int octeon_eth_recv(struct eth_device *dev)
+ 	return length;
+ }
+ 
++int octeon_eth_recv(struct eth_device *dev)
++{
++	return octeon_eth_recv_mode(dev, 0);
++}
++
++#ifdef CONFIG_OCTEON_PA220
++/* This does not acquire ownership of Ethernet or the POW work queue. */
++int pa220_octeon_mgt_rx(void)
++{
++	struct eth_device *dev = eth_get_dev();
++
++	if (!dev || strcmp(dev->name, "octrgmii0") ||
++	    dev->recv != octeon_eth_recv)
++		return -1;
++	return octeon_eth_recv_mode(dev, 1);
++}
++#endif
++
+ static void octeon_eth_halt_bgx(struct eth_device *dev,
+ 				cvmx_helper_interface_mode_t mode)
+ {

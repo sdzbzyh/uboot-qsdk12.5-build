@@ -1,5 +1,7 @@
 # PA-220 U-BootKit 项目路线图
 
+> 本文包含按时间追加的历史状态，旧段落中的“当前”和阶段状态不一定仍然有效。当前要求与顺序见 [CURRENT-REQUIREMENTS.md](CURRENT-REQUIREMENTS.md)，P4-7 最新工作见 [工作记录](../../reports/pa220/P4-7/WORK-STATUS.md)。
+
 ## 节点总览
 
 | 节点 | 名称 | 主要交付 | 完成判据 |

@@ -1,6 +1,8 @@
 # PA-220 P4 计划：网络维护基础
 
-- 状态：**IN PROGRESS — P4-2 validator Host 42/161 + OCTEON full link PASS；TFTP guard Host 14/64 + tftp.o target compile PASS；实际接收与 DHCP/Ping 实机验证未完成**
+> 当前 P4-7 要求及工作进展以 [当前要求](CURRENT-REQUIREMENTS.md)和 [P4-7 工作记录](../../reports/pa220/P4-7/WORK-STATUS.md)为准；下方按时间保留历史记录，其中 P4-2 时的“实际接收未完成”不代表 P6-B 的后续实机验收状态。
+
+- 历史 P4-2 检查点：**IN PROGRESS — P4-2 validator Host 42/161 + OCTEON full link PASS；TFTP guard Host 14/64 + tftp.o target compile PASS；当时实际接收与 DHCP/Ping 实机验证未完成**
 - 启动日期：2026-11-19
 - 集成分支：`feature/pa220-ubootkit-web`
 - PA-220 固定源码：`IronDemiGod/pa220-openwrt@801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8`
@@ -314,7 +316,7 @@ P4-7 通过后，再关闭 P4 其余独立遗留（DHCP Client/Ping 的成功、
 - `include/configs/octeon_pa220.h` 启用 `CONFIG_SYS_HUSH_PARSER`；Hush 的 U-Boot 输入路径 `get_user_input()` 调用全局 `readline()`。
 - `common/main.c` 的 `main_loop()` 在进入 Hush parser 前调用弱符号 `board_enter_cli()`。PA-220 可在板级覆盖该 hook，作为一次性自动维护服务启动入口；服务初始化失败时 hook 必须返回，让原生 CLI 正常启动。
 - `common/main.c` 的 `readline_into_buffer()` 在启用 `CONFIG_CMDLINE_EDITING` 时调用同文件的 `cread_line()`；编辑路径和非编辑路径最终都会阻塞等待 `getc()`。目前无持续的 Ethernet RX poll，因此只在 `board_enter_cli()` 启动 DHCP 并不能形成后台服务。
-- 可行的协作式入口是在两个 readline 输入路径的串口等待循环中，以 `tstc()` 检查串口输入；串口暂时无字符时调用有界的 `pa220_maintenance_poll()`（一次 `eth_rx()`、DHCP lease expiry、HTTP/TCP poll、watchdog），再短暂 delay，直到串口字符到达。这样网络在 CLI 空闲等待期间持续服务，而不是使用阻塞式前台命令。
+- 候选协作式入口是在两个 readline 输入路径的串口等待循环中，以 `tstc()` 检查串口输入；串口暂时无字符时调用 `pa220_maintenance_poll()`（一次 `eth_rx()`、DHCP lease expiry、HTTP/TCP poll、watchdog），再短暂 delay，直到串口字符到达。**单次 `eth_rx()` 的耗时上界尚未证明**；固定驱动使用等待式 work request，空闲时还会检查链路，不能仅凭调用一次就称为有界。相关设备队列、时延和所有权问题解决并验证后才可接入，而不是使用阻塞式前台命令。
 - `common/command.c` 的 `cmd_process()` 通过唯一 `cmd_call()` 调用实际命令函数；源码注释明确这是 U-Boot 唯一命令调用路径。可在该层引入 board/service begin/end hook，以在命令执行期间暂停后台 MGT service，避免它与 DHCP Client、Ping、TFTP、其他 NetLoop 命令竞争全局 Ethernet/UDP handler；命令返回后再恢复服务。需要嵌套深度保护，确保 hush/run_command 的嵌套命令不会重复 halt/init 或错误恢复。
 - 不应在 `getc()` 中直接执行完整网络 poll，因为底层 serial getc 可能阻塞；也不应仅用 `preboot=pa220 web dhcpd`，因为当前命令是无限前台循环，会占住 CLI。
 

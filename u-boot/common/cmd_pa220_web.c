@@ -9,7 +9,12 @@
 #include <net/tcp.h>
 #include <net/pa220_dhcpd_core.h>
 #include <net/pa220_dhcpd_adapter.h>
+#include <net/pa220_maintenance.h>
 #include <environment.h>
+#include <stdio_dev.h>
+#ifdef CONFIG_CONSOLE_MUX
+#include <iomux.h>
+#endif
 #include <net/tcp_ipv4_tx.h>
 #include <net/http_request.h>
 #include <net/http_handler.h>
@@ -29,8 +34,10 @@ static struct tcp_core_connection pa220_web_connection;
 #define PA220_WEB_MGT_IFACE "octrgmii0"
 #define PA220_WEB_DHCP_DEFAULT_IP "192.168.1.1"
 #define PA220_WEB_DHCP_DEFAULT_MASK "255.255.255.0"
+#define PA220_WEB_NO_ETH_ROTATION "no"
 
 static struct pa220_dhcpd_state pa220_web_dhcpd_state;
+static struct eth_device *pa220_web_owner_dev;
 static rxhand_f *pa220_web_previous_udp_handler;
 static uchar pa220_web_dhcpd_reply[PA220_DHCPD_REPLY_MAX];
 static int pa220_web_dhcpd_enabled;
@@ -385,6 +392,489 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 	pa220_web_service(now);
 }
 
+/* The background path uses a PA-220-specific no-wait receive.  This avoids
+ * the driver's ordinary POW wait; it is not a proven hard latency bound. */
+static int pa220_web_poll_once(int cooperative)
+{
+	u32 now;
+
+	WATCHDOG_RESET();
+	if (cooperative) {
+		if (!pa220_web_owner_dev || eth_get_dev() != pa220_web_owner_dev ||
+		    pa220_octeon_mgt_rx() < 0)
+			return -1;
+	} else {
+		eth_rx();
+	}
+	now = (u32)get_timer(0);
+	pa220_web_service(now);
+	if (pa220_web_dhcpd_enabled)
+		pa220_dhcpd_expire(&pa220_web_dhcpd_state, now);
+	(void)tcp_core_poll(&pa220_web_connection, now,
+			    tcp_ipv4_tx_emit, &pa220_web_peer);
+	pa220_web_service(now);
+	return 0;
+}
+
+/* Foreground-owned state.  Not yet safe to share with CLI or NetLoop. */
+struct pa220_web_runtime {
+	int active;
+	int eth_attempted;
+	int tcp_registered;
+	int env_snapshot;
+	int env_current_selected;
+	int net_initialized;
+	int changed_ethact, changed_ipaddr, changed_netmask, changed_ethrotate;
+	int had_ethact, had_ipaddr, had_netmask, had_ethrotate;
+	char saved_ethact[32], saved_ipaddr[16], saved_netmask[16];
+	char saved_ethrotate[32];
+};
+
+static struct pa220_web_runtime pa220_web_runtime;
+/* Startup's rollback result must remain visible to the CLI fault policy. */
+static int pa220_web_last_cleanup_failed;
+
+/* Restore only a value still owned by this service.  Do not overwrite a
+ * value changed by another actor after startup.  A failed setenv may also
+ * have left the original value intact, in which case no restore is needed. */
+static int pa220_web_restore_env(const char *name, int changed, int had_value,
+				 const char *saved_value, const char *owned_value)
+{
+	const char *current;
+
+	if (!changed)
+		return 0;
+	current = getenv(name);
+	if ((!had_value && !current) ||
+	    (had_value && current && !strcmp(current, saved_value)))
+		return 0;
+	if (!current || strcmp(current, owned_value)) {
+		printf("pa220 web dhcpd: %s changed externally; not overwriting\n",
+		       name);
+		return -1;
+	}
+	return setenv(name, had_value ? saved_value : NULL) ? -1 : 0;
+}
+
+/* Reverse acquired resources and report incomplete environment restoration. */
+static int pa220_web_stop(void)
+{
+	struct pa220_web_runtime *r = &pa220_web_runtime;
+	int failed = 0;
+	int ethact_restored = 1;
+
+	if (r->eth_attempted)
+		eth_halt();
+	if (r->tcp_registered)
+		net_set_tcp_handler(NULL);
+	if (pa220_web_dhcpd_enabled) {
+		net_set_udp_handler(pa220_web_previous_udp_handler);
+		pa220_web_previous_udp_handler = NULL;
+		pa220_web_dhcpd_enabled = 0;
+		memset(&pa220_web_dhcpd_state, 0,
+		       sizeof(pa220_web_dhcpd_state));
+	}
+	if (r->env_snapshot) {
+		if (pa220_web_restore_env("ethrotate", r->changed_ethrotate,
+					  r->had_ethrotate, r->saved_ethrotate,
+					  PA220_WEB_NO_ETH_ROTATION)) {
+			puts("pa220 web dhcpd: warning restoring ethrotate failed\n");
+			failed = 1;
+		}
+		if (pa220_web_restore_env("ethact", r->changed_ethact,
+					  r->had_ethact, r->saved_ethact,
+					  PA220_WEB_MGT_IFACE)) {
+			puts("pa220 web dhcpd: warning restoring ethact failed\n");
+			failed = 1;
+			ethact_restored = 0;
+		}
+		if (pa220_web_restore_env("ipaddr", r->changed_ipaddr,
+					  r->had_ipaddr, r->saved_ipaddr,
+					  PA220_WEB_DHCP_DEFAULT_IP)) {
+			puts("pa220 web dhcpd: warning restoring ipaddr failed\n");
+			failed = 1;
+		}
+		if (pa220_web_restore_env("netmask", r->changed_netmask,
+					  r->had_netmask, r->saved_netmask,
+					  PA220_WEB_DHCP_DEFAULT_MASK)) {
+			puts("pa220 web dhcpd: warning restoring netmask failed\n");
+			failed = 1;
+		}
+		/* eth_set_current() can rewrite even a value which we did not
+		 * own or could not restore.  Never normalize such a conflict. */
+		if (r->env_current_selected && ethact_restored &&
+		    !r->changed_ethact) {
+			const char *current = getenv("ethact");
+
+			if ((!r->had_ethact && current) ||
+			    (r->had_ethact &&
+			     (!current || strcmp(current, r->saved_ethact)))) {
+				puts("pa220 web dhcpd: ethact changed externally; "
+				     "not reselecting interface\n");
+				failed = 1;
+				ethact_restored = 0;
+			}
+		}
+		/* Do not initialize or reselect a network that startup never touched.
+		 * In particular the first net_init() clears callbacks and ARP. */
+		if (r->env_current_selected && ethact_restored)
+			eth_set_current();
+		if (r->net_initialized)
+			net_init();
+		/* eth_set_current() may itself recreate or normalize ethact. */
+		if (r->changed_ethact && ethact_restored) {
+			const char *current = getenv("ethact");
+
+			if ((!r->had_ethact && current) ||
+			    (r->had_ethact &&
+			     (!current || strcmp(current, r->saved_ethact)))) {
+				puts("pa220 web dhcpd: ethact changed during interface restore\n");
+				failed = 1;
+			}
+		}
+	}
+	pa220_web_http_reset();
+	tcp_ipv4_tx_clear(&pa220_web_peer);
+	tcp_core_init(&pa220_web_connection);
+	pa220_web_owner_dev = NULL;
+	memset(r, 0, sizeof(*r));
+	pa220_web_last_cleanup_failed = failed;
+	return failed ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+}
+
+static int pa220_web_start(int dhcpd_mode)
+{
+	struct pa220_web_runtime *r = &pa220_web_runtime;
+	struct eth_device *dev;
+	static const uchar zero_mac[6] = { 0, 0, 0, 0, 0, 0 };
+	static const uchar broadcast_mac[6] =
+		{ 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+	u8 local_ip[4];
+	u32 initial_sequence;
+	const char *saved_value;
+
+	if (r->active)
+		return CMD_RET_FAILURE;
+	pa220_web_last_cleanup_failed = 0;
+	memset(r, 0, sizeof(*r));
+	if (dhcpd_mode) {
+		if (!eth_get_dev_by_name(PA220_WEB_MGT_IFACE)) {
+			puts("pa220 web dhcpd: physical PA-220 MGT interface octrgmii0 "
+			     "is not registered; refusing fallback\n");
+			return CMD_RET_FAILURE;
+		}
+		r->env_snapshot = 1;
+		saved_value = getenv("ethact");
+		if (saved_value) {
+			if (strlen(saved_value) >= sizeof(r->saved_ethact)) {
+				puts("pa220 web dhcpd: ethact too long to restore safely\n");
+				r->env_snapshot = 0;
+				return CMD_RET_FAILURE;
+			}
+			strncpy(r->saved_ethact, saved_value, sizeof(r->saved_ethact) - 1);
+			r->had_ethact = 1;
+		}
+		saved_value = getenv("ipaddr");
+		if (saved_value) {
+			if (strlen(saved_value) >= sizeof(r->saved_ipaddr)) {
+				puts("pa220 web dhcpd: ipaddr too long to restore safely\n");
+				r->env_snapshot = 0;
+				return CMD_RET_FAILURE;
+			}
+			strncpy(r->saved_ipaddr, saved_value, sizeof(r->saved_ipaddr) - 1);
+			r->had_ipaddr = 1;
+		}
+		saved_value = getenv("netmask");
+		if (saved_value) {
+			if (strlen(saved_value) >= sizeof(r->saved_netmask)) {
+				puts("pa220 web dhcpd: netmask too long to restore safely\n");
+				r->env_snapshot = 0;
+				return CMD_RET_FAILURE;
+			}
+			strncpy(r->saved_netmask, saved_value, sizeof(r->saved_netmask) - 1);
+			r->had_netmask = 1;
+		}
+		saved_value = getenv("ethrotate");
+		if (saved_value) {
+			if (strlen(saved_value) >= sizeof(r->saved_ethrotate)) {
+				puts("pa220 web dhcpd: ethrotate too long to restore safely\n");
+				r->env_snapshot = 0;
+				return CMD_RET_FAILURE;
+			}
+			strncpy(r->saved_ethrotate, saved_value,
+				sizeof(r->saved_ethrotate) - 1);
+			r->had_ethrotate = 1;
+		}
+		/* Mark attempted changes before calling setenv so cleanup also
+		 * handles a failing setter that nevertheless changed a value. */
+		if (!r->had_ethrotate ||
+		    strcmp(r->saved_ethrotate, PA220_WEB_NO_ETH_ROTATION)) {
+			r->changed_ethrotate = 1;
+			if (setenv("ethrotate", PA220_WEB_NO_ETH_ROTATION)) {
+				puts("pa220 web dhcpd: cannot disable interface rotation\n");
+				goto fail;
+			}
+		}
+		if (!r->had_ethact || strcmp(r->saved_ethact, PA220_WEB_MGT_IFACE)) {
+			r->changed_ethact = 1;
+			if (setenv("ethact", PA220_WEB_MGT_IFACE)) {
+				puts("pa220 web dhcpd: cannot select MGT interface\n");
+				goto fail;
+			}
+		}
+		if (!r->had_ipaddr || !r->saved_ipaddr[0]) {
+			r->changed_ipaddr = 1;
+			if (setenv("ipaddr", PA220_WEB_DHCP_DEFAULT_IP))
+				goto fail;
+		}
+		if (!r->had_netmask || !r->saved_netmask[0]) {
+			r->changed_netmask = 1;
+			if (setenv("netmask", PA220_WEB_DHCP_DEFAULT_MASK))
+				goto fail;
+		}
+		/* Select MGT before net_init() so NetOurEther follows octrgmii0. */
+		r->env_current_selected = 1;
+		eth_set_current();
+	}
+
+	r->net_initialized = 1;
+	net_init();
+	eth_halt();
+	eth_set_current();
+	dev = eth_get_dev();
+	if (!dev) {
+		puts("pa220 web: no current Ethernet device\n");
+		goto fail;
+	}
+	if (dhcpd_mode && strcmp(dev->name, PA220_WEB_MGT_IFACE)) {
+		puts("pa220 web dhcpd: current device is not octrgmii0; refusing "
+		     "to serve on another interface\n");
+		goto fail;
+	}
+	if (!memcmp(dev->enetaddr, zero_mac, sizeof(zero_mac)) ||
+	    !memcmp(dev->enetaddr, broadcast_mac, sizeof(broadcast_mac)) ||
+	    (dev->enetaddr[0] & 1)) {
+		puts("pa220 web: current Ethernet device has no valid MAC\n");
+		goto fail;
+	}
+	if (!NetOurIP) {
+		puts("pa220 web: ipaddr is not configured\n");
+		goto fail;
+	}
+	if (dhcpd_mode && pa220_web_dhcpd_prepare())
+		goto fail;
+
+	r->eth_attempted = 1;
+	if (eth_init(gd->bd) < 0) {
+		puts("pa220 web: Ethernet initialization failed\n");
+		goto fail;
+	}
+	/* eth_init() can change the current device and update its MAC from
+	 * the environment.  Do not register handlers until both are rechecked. */
+	if (dhcpd_mode && (eth_get_dev() != dev ||
+			   strcmp(dev->name, PA220_WEB_MGT_IFACE))) {
+		puts("pa220 web dhcpd: interface changed during initialization\n");
+		goto fail;
+	}
+	dev = eth_get_dev();
+	if (!dev || !memcmp(dev->enetaddr, zero_mac, sizeof(zero_mac)) ||
+	    !memcmp(dev->enetaddr, broadcast_mac, sizeof(broadcast_mac)) ||
+	    (dev->enetaddr[0] & 1)) {
+		puts("pa220 web: Ethernet MAC invalid after initialization\n");
+		goto fail;
+	}
+	/* Refresh NetOurEther after eth_init() applies environment MAC values. */
+	net_init();
+
+	memcpy(local_ip, &NetOurIP, sizeof(local_ip));
+	initial_sequence = (u32)get_timer(0) ^ (u32)NetOurIP;
+	tcp_core_init(&pa220_web_connection);
+	if (tcp_core_listen(&pa220_web_connection, local_ip,
+			    PA220_WEB_TCP_PORT, initial_sequence)) {
+		puts("pa220 web: TCP listener initialization failed\n");
+		goto fail;
+	}
+
+	tcp_ipv4_tx_clear(&pa220_web_peer);
+	pa220_web_http_reset();
+	pa220_web_owner_dev = dev;
+	net_set_tcp_handler(pa220_web_tcp_rx);
+	r->tcp_registered = 1;
+	if (dhcpd_mode) {
+		pa220_web_previous_udp_handler = net_get_udp_handler();
+		net_set_udp_handler(pa220_web_dhcpd_udp_rx);
+		pa220_web_dhcpd_enabled = 1;
+		puts("pa220 web: RAM-only DHCP server enabled on MGT octrgmii0\n");
+		puts("Pool: subnet .100-.107, lease 3600s; use a direct cable or "
+		     "isolated VLAN\n");
+	}
+	r->active = 1;
+	return CMD_RET_SUCCESS;
+
+fail:
+	pa220_web_stop();
+	return CMD_RET_FAILURE;
+}
+
+/* P4-7 cooperative CLI control.  This is single-threaded scheduling, not
+ * a general network/POW lock.  See the P4-7 work status for limitations.
+ * A pause drops active TCP connections and lease state; resume starts afresh. */
+static struct {
+	unsigned int command_depth;
+	int desired;
+	int running;
+	int failed;
+	int unsafe_cleanup;
+	int cli_entered;
+} pa220_maintenance;
+
+/* Network console reads and writes can themselves use NetLoop/NetTxPacket.
+ * Require exactly the registered serial device on all actual I/O routes.
+ * In particular, environment variables alone do not describe a mux safely. */
+static int pa220_maintenance_serial_console_only(void)
+{
+	int i;
+
+	for (i = 0; i < MAX_FILES; i++) {
+#ifdef CONFIG_CONSOLE_MUX
+		if (cd_count[i] != 1 || !console_devices[i] ||
+		    !console_devices[i][0] ||
+		    strcmp(console_devices[i][0]->name, "serial"))
+			return 0;
+#else
+		if (!stdio_devices[i] || strcmp(stdio_devices[i]->name, "serial"))
+			return 0;
+#endif
+	}
+	return 1;
+}
+
+enum pa220_maintenance_status pa220_maintenance_status(void)
+{
+	if (pa220_maintenance.failed)
+		return PA220_MAINTENANCE_FAILED;
+	if (pa220_maintenance.running)
+		return PA220_MAINTENANCE_RUNNING;
+	if (pa220_maintenance.desired && pa220_maintenance.command_depth)
+		return PA220_MAINTENANCE_PAUSED;
+	return PA220_MAINTENANCE_OFF;
+}
+
+int pa220_maintenance_enable(void)
+{
+	if (pa220_maintenance.failed)
+		return CMD_RET_FAILURE;
+	if (pa220_maintenance.running)
+		return CMD_RET_SUCCESS;
+	pa220_maintenance.desired = 1;
+	if (pa220_maintenance.command_depth)
+		return CMD_RET_SUCCESS;
+	/* Do not print on a possibly network-backed console at this boundary. */
+	if (!pa220_maintenance_serial_console_only()) {
+		pa220_maintenance.desired = 0;
+		pa220_maintenance.failed = 1;
+		return CMD_RET_FAILURE;
+	}
+	/* net_init() can erase pre-existing callbacks on its first call.  This
+	 * observation is only an admission check, never a substitute for the
+	 * external network ownership protocol required by this controller. */
+	if (!net_pa220_callbacks_idle()) {
+		puts("pa220 maintenance: network callbacks or ARP are busy\n");
+		pa220_maintenance.desired = 0;
+		pa220_maintenance.failed = 1;
+		return CMD_RET_FAILURE;
+	}
+	if (pa220_web_start(1)) {
+		pa220_maintenance.desired = 0;
+		pa220_maintenance.failed = 1;
+		pa220_maintenance.unsafe_cleanup = pa220_web_last_cleanup_failed;
+		return CMD_RET_FAILURE;
+	}
+	pa220_maintenance.running = 1;
+	return CMD_RET_SUCCESS;
+}
+
+int pa220_maintenance_disable(void)
+{
+	pa220_maintenance.desired = 0;
+	if (pa220_maintenance.running) {
+		pa220_maintenance.running = 0;
+		if (pa220_web_stop()) {
+			pa220_maintenance.failed = 1;
+			pa220_maintenance.unsafe_cleanup = 1;
+		}
+	}
+	return pa220_maintenance.failed ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+}
+
+int pa220_maintenance_command_begin(void)
+{
+	/* A failed startup with complete rollback must not lock the CLI.  A
+	 * failed cleanup is different: refuse ordinary commands until recovery. */
+	if (pa220_maintenance.failed && pa220_maintenance.unsafe_cleanup)
+		return CMD_RET_FAILURE;
+	if (pa220_maintenance.command_depth == ~0U) {
+		(void)pa220_maintenance_disable();
+		pa220_maintenance.failed = 1;
+		return CMD_RET_FAILURE;
+	}
+	if (pa220_maintenance.running) {
+		pa220_maintenance.running = 0;
+		if (pa220_web_stop()) {
+			pa220_maintenance.desired = 0;
+			pa220_maintenance.failed = 1;
+			pa220_maintenance.unsafe_cleanup = 1;
+			return CMD_RET_FAILURE;
+		}
+	}
+	pa220_maintenance.command_depth++;
+	return CMD_RET_SUCCESS;
+}
+
+int pa220_maintenance_command_end(void)
+{
+	if (!pa220_maintenance.command_depth) {
+		(void)pa220_maintenance_disable();
+		pa220_maintenance.failed = 1;
+		return CMD_RET_FAILURE;
+	}
+	pa220_maintenance.command_depth--;
+	if (pa220_maintenance.failed)
+		return pa220_maintenance.unsafe_cleanup ?
+			CMD_RET_FAILURE : CMD_RET_SUCCESS;
+	if (!pa220_maintenance.command_depth && pa220_maintenance.desired)
+		return pa220_maintenance_enable();
+	return CMD_RET_SUCCESS;
+}
+
+void pa220_maintenance_poll(void)
+{
+	if (pa220_maintenance.running && !pa220_maintenance.command_depth &&
+	    !pa220_maintenance.failed && pa220_web_poll_once(1) < 0) {
+		/* Current device/driver changed unexpectedly.  Do not halt or clear
+		 * callbacks potentially owned by somebody else.  Fail closed. */
+		pa220_maintenance.running = 0;
+		pa220_maintenance.desired = 0;
+		pa220_maintenance.failed = 1;
+		pa220_maintenance.unsafe_cleanup = 1;
+		puts("pa220 maintenance: RX ownership lost; service disabled\n");
+	}
+}
+
+/* Entry is separate from the board LED hook so its existing early return and
+ * CPLD behaviour are unaffected.  Startup failure must return to the shell. */
+void pa220_maintenance_enter_cli(void)
+{
+	pa220_maintenance.cli_entered = 1;
+	if (pa220_maintenance_enable() && pa220_maintenance_serial_console_only())
+		puts("pa220 maintenance: automatic service unavailable\n");
+}
+
+int pa220_maintenance_in_cli(void)
+{
+	return pa220_maintenance.cli_entered;
+}
+
 int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 		 char * const argv[])
 {
@@ -392,24 +882,40 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 	static const uchar zero_mac[6] = { 0, 0, 0, 0, 0, 0 };
 	static const uchar broadcast_mac[6] =
 		{ 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
-	u8 local_ip[4];
-	u32 initial_sequence;
-	int eth_attempted = 0;
-	int ret = 1;
 	int dhcpd_mode = 0;
-	char saved_ethact[32], saved_ipaddr[16], saved_netmask[16];
-	int had_ethact = 0, had_ipaddr = 0, had_netmask = 0;
-	const char *saved_value;
-
-	memset(saved_ethact, 0, sizeof(saved_ethact));
-	memset(saved_ipaddr, 0, sizeof(saved_ipaddr));
-	memset(saved_netmask, 0, sizeof(saved_netmask));
 
 	(void)cmdtp;
 	(void)flag;
 
 	if ((argc != 2 && argc != 3) || strcmp(argv[1], "web"))
 		return CMD_RET_USAGE;
+
+	if (argc == 3 && !strcmp(argv[2], "status")) {
+		const char *state;
+
+		switch (pa220_maintenance_status()) {
+		case PA220_MAINTENANCE_RUNNING: state = "RUNNING"; break;
+		case PA220_MAINTENANCE_PAUSED: state = "PAUSED (command active)"; break;
+		case PA220_MAINTENANCE_FAILED: state = "FAILED"; break;
+		default: state = "OFF"; break;
+		}
+		printf("pa220 maintenance: %s\n", state);
+		if (pa220_maintenance.unsafe_cleanup)
+			puts("pa220 maintenance: cleanup incomplete; network commands blocked\n");
+		return CMD_RET_SUCCESS;
+	}
+	if (argc == 3 && !strcmp(argv[2], "stop"))
+		return pa220_maintenance_disable();
+	if (argc == 3 && !strcmp(argv[2], "start")) {
+		if (!pa220_maintenance.cli_entered) {
+			puts("pa220 maintenance: CLI scheduler not active\n");
+			return CMD_RET_FAILURE;
+		}
+		/* Retry only after a failure with complete rollback. */
+		if (pa220_maintenance.failed && !pa220_maintenance.unsafe_cleanup)
+			pa220_maintenance.failed = 0;
+		return pa220_maintenance_enable();
+	}
 
 	/* Read-only registration preflight: do not select or initialize the port. */
 	if (argc == 3 && !strcmp(argv[2], "mgt-check")) {
@@ -437,142 +943,16 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 	if (argc == 3)
 		dhcpd_mode = 1;
 
-	if (dhcpd_mode) {
-		if (!eth_get_dev_by_name(PA220_WEB_MGT_IFACE)) {
-			puts("pa220 web dhcpd: physical PA-220 MGT interface octrgmii0 "
-			     "is not registered; refusing fallback\n");
-			return CMD_RET_FAILURE;
-		}
-		saved_value = getenv("ethact");
-		if (saved_value) {
-			strncpy(saved_ethact, saved_value, sizeof(saved_ethact) - 1);
-			had_ethact = 1;
-		}
-		saved_value = getenv("ipaddr");
-		if (saved_value) {
-			strncpy(saved_ipaddr, saved_value, sizeof(saved_ipaddr) - 1);
-			had_ipaddr = 1;
-		}
-		saved_value = getenv("netmask");
-		if (saved_value) {
-			strncpy(saved_netmask, saved_value, sizeof(saved_netmask) - 1);
-			had_netmask = 1;
-		}
-		if (setenv("ethact", PA220_WEB_MGT_IFACE)) {
-			puts("pa220 web dhcpd: cannot select MGT interface\n");
-			goto cleanup;
-		}
-		if (!getenv("ipaddr") || !*getenv("ipaddr")) {
-			if (setenv("ipaddr", PA220_WEB_DHCP_DEFAULT_IP))
-				goto cleanup;
-		}
-		if (!getenv("netmask") || !*getenv("netmask")) {
-			if (setenv("netmask", PA220_WEB_DHCP_DEFAULT_MASK))
-				goto cleanup;
-		}
-		/* Select MGT before net_init() so NetOurEther follows octmgmt0. */
-		eth_set_current();
-	}
-
-	net_init();
-	eth_halt();
-	eth_set_current();
-	dev = eth_get_dev();
-	if (!dev) {
-		puts("pa220 web: no current Ethernet device\n");
-		goto cleanup;
-	}
-	if (dhcpd_mode && strcmp(dev->name, PA220_WEB_MGT_IFACE)) {
-		puts("pa220 web dhcpd: current device is not octrgmii0; refusing "
-		     "to serve on another interface\n");
-		goto cleanup;
-	}
-	if (!memcmp(dev->enetaddr, zero_mac, sizeof(zero_mac)) ||
-	    !memcmp(dev->enetaddr, broadcast_mac, sizeof(broadcast_mac)) ||
-	    (dev->enetaddr[0] & 1)) {
-		puts("pa220 web: current Ethernet device has no valid MAC\n");
-		goto cleanup;
-	}
-	if (!NetOurIP) {
-		puts("pa220 web: ipaddr is not configured\n");
-		goto cleanup;
-	}
-	if (dhcpd_mode && pa220_web_dhcpd_prepare())
-		goto cleanup;
-
-	eth_attempted = 1;
-	if (eth_init(gd->bd) < 0) {
-		puts("pa220 web: Ethernet initialization failed\n");
-		goto cleanup;
-	}
-
-	memcpy(local_ip, &NetOurIP, sizeof(local_ip));
-	initial_sequence = (u32)get_timer(0) ^ (u32)NetOurIP;
-	tcp_core_init(&pa220_web_connection);
-	if (tcp_core_listen(&pa220_web_connection, local_ip,
-			    PA220_WEB_TCP_PORT, initial_sequence)) {
-		puts("pa220 web: TCP listener initialization failed\n");
-		goto cleanup;
-	}
-
-	tcp_ipv4_tx_clear(&pa220_web_peer);
-	pa220_web_http_reset();
-	net_set_tcp_handler(pa220_web_tcp_rx);
-	if (dhcpd_mode) {
-		pa220_web_previous_udp_handler = net_get_udp_handler();
-		net_set_udp_handler(pa220_web_dhcpd_udp_rx);
-		pa220_web_dhcpd_enabled = 1;
-		puts("pa220 web: RAM-only DHCP server enabled on MGT octrgmii0\n");
-		puts("Pool: subnet .100-.107, lease 3600s; use a direct cable or "
-		     "isolated VLAN\n");
-	}
+	if (pa220_web_start(dhcpd_mode))
+		return CMD_RET_FAILURE;
 	puts("pa220 web: bounded read-only HTTP service on TCP port 80\n");
 	puts("One request per connection; GET/HEAD; five read-only URIs.\n");
 	puts("Keep-Alive, pipelining and concurrent peers are disabled.\n");
 	puts("Press Ctrl-C to stop.\n");
 
-	while (!ctrlc()) {
-		u32 now;
-
-		WATCHDOG_RESET();
-		eth_rx();
-		now = (u32)get_timer(0);
-		pa220_web_service(now);
-		if (pa220_web_dhcpd_enabled)
-			pa220_dhcpd_expire(&pa220_web_dhcpd_state, now);
-		(void)tcp_core_poll(&pa220_web_connection, now,
-				    tcp_ipv4_tx_emit, &pa220_web_peer);
-		pa220_web_service(now);
-	}
+	while (!ctrlc())
+		(void)pa220_web_poll_once(0);
 
 	puts("\npa220 web: foreground service stopped by user\n");
-	ret = 0;
-
-cleanup:
-	/* Halt the selected MGT device before restoring the previous ethact. */
-	if (eth_attempted)
-		eth_halt();
-	net_set_tcp_handler(NULL);
-	if (pa220_web_dhcpd_enabled) {
-		net_set_udp_handler(pa220_web_previous_udp_handler);
-		pa220_web_previous_udp_handler = NULL;
-		pa220_web_dhcpd_enabled = 0;
-		memset(&pa220_web_dhcpd_state, 0,
-		       sizeof(pa220_web_dhcpd_state));
-	}
-	if (dhcpd_mode) {
-		if (setenv("ethact", had_ethact ? saved_ethact : NULL))
-			puts("pa220 web dhcpd: warning restoring ethact failed\n");
-		if (setenv("ipaddr", had_ipaddr ? saved_ipaddr : NULL))
-			puts("pa220 web dhcpd: warning restoring ipaddr failed\n");
-		if (setenv("netmask", had_netmask ? saved_netmask : NULL))
-			puts("pa220 web dhcpd: warning restoring netmask failed\n");
-		eth_set_current();
-		/* Refresh volatile network globals from the restored environment. */
-		net_init();
-	}
-	pa220_web_http_reset();
-	tcp_ipv4_tx_clear(&pa220_web_peer);
-	tcp_core_init(&pa220_web_connection);
-	return ret;
+	return pa220_web_stop();
 }

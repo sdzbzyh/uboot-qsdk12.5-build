@@ -5,6 +5,17 @@
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x); failures++; } else assertions++; } while (0)
 static int assertions, failures;
 
+static int plan_has_no_items(const struct pa220_install_plan *p)
+{
+    struct pa220_plan_item zero;
+    unsigned i;
+    memset(&zero, 0, sizeof(zero));
+    if (p->item_count != 0) return 0;
+    for (i=0; i<PA220_PLAN_MAX_COMPONENTS; i++)
+        if (memcmp(&p->items[i], &zero, sizeof(zero))) return 0;
+    return 1;
+}
+
 static void setup(struct pa220_install_manifest *m,
                   struct pa220_partition_table *t,
                   struct pa220_plan_component *c,
@@ -91,6 +102,44 @@ int main(void)
     CHECK(pa220_install_plan_build(&m,&t,0x10000,c,2,s,2,&p)==PA220_PLAN_OK);
     memset(m.components[1].gpt_type_guid,0x33,16);
     CHECK(pa220_install_plan_build(&m,&t,0x10000,c,2,s,2,&p)==PA220_PLAN_TARGET_MISMATCH);
+    CHECK(p.status==PA220_PLAN_TARGET_MISMATCH && plan_has_no_items(&p));
+
+    /* A later component must never leave a partial/stale plan on failure. */
+    setup(&m,&t,c,s);
+    CHECK(pa220_install_plan_build(&m,&t,0x10000,c,2,s,2,&p)==PA220_PLAN_OK);
+    c[1].integrity_verified=0;
+    CHECK(pa220_install_plan_build(&m,&t,0x10000,c,2,s,2,&p)==PA220_PLAN_BAD_COMPONENT);
+    CHECK(p.status==PA220_PLAN_BAD_COMPONENT && plan_has_no_items(&p));
+    setup(&m,&t,c,s); s[1].partition_index=1;
+    CHECK(pa220_install_plan_build(&m,&t,0x10000,c,2,s,2,&p)==PA220_PLAN_BAD_SELECTION);
+    CHECK(p.status==PA220_PLAN_BAD_SELECTION && plan_has_no_items(&p));
+    setup(&m,&t,c,s); c[1].source_offset=0x1800;
+    CHECK(pa220_install_plan_build(&m,&t,0x10000,c,2,s,2,&p)==PA220_PLAN_OVERLAP);
+    CHECK(p.status==PA220_PLAN_OVERLAP && plan_has_no_items(&p));
+    setup(&m,&t,c,s); t.parts[1].sectors=1;
+    CHECK(pa220_install_plan_build(&m,&t,0x10000,c,2,s,2,&p)==PA220_PLAN_CAPACITY);
+    CHECK(p.status==PA220_PLAN_CAPACITY && plan_has_no_items(&p));
+
+    /* Distinguish invalid partition inventory from a malformed manifest. */
+    setup(&m,&t,c,s); t.status=PA220_PT_CORRUPT;
+    CHECK(pa220_install_plan_build(&m,&t,0x10000,c,2,s,2,&p)==PA220_PLAN_BAD_PARTITION_TABLE);
+    CHECK(p.status==PA220_PLAN_BAD_PARTITION_TABLE && plan_has_no_items(&p));
+    setup(&m,&t,c,s);
+    CHECK(pa220_install_plan_build(&m,NULL,0x10000,c,2,s,2,&p)==PA220_PLAN_BAD_PARTITION_TABLE);
+    CHECK(plan_has_no_items(&p));
+    setup(&m,&t,c,s); t.format=PA220_PT_NONE;
+    CHECK(pa220_install_plan_build(&m,&t,0x10000,c,2,s,2,&p)==PA220_PLAN_BAD_PARTITION_TABLE);
+    CHECK(plan_has_no_items(&p));
+    setup(&m,&t,c,s); t.count=0;
+    CHECK(pa220_install_plan_build(&m,&t,0x10000,c,2,s,2,&p)==PA220_PLAN_BAD_PARTITION_TABLE);
+    CHECK(plan_has_no_items(&p));
+    setup(&m,&t,c,s); t.count=PA220_PART_MAX+1;
+    CHECK(pa220_install_plan_build(&m,&t,0x10000,c,2,s,2,&p)==PA220_PLAN_BAD_PARTITION_TABLE);
+    CHECK(plan_has_no_items(&p));
+    setup(&m,&t,c,s);
+    CHECK(pa220_install_plan_build(&m,&t,0x10000,c,2,s,2,NULL)==PA220_PLAN_BAD_COMPONENT);
+    CHECK(pa220_install_plan_build(&m,&t,0x10000,c,2,s,2,&p)==PA220_PLAN_OK);
+    CHECK(p.item_count==2);
 
     printf("P7_3B_ASSERTIONS=%d\nP7_3B_FAILURES=%d\n",
            assertions,failures);

@@ -1,13 +1,10 @@
 #ifndef PA220_HOST_ENVIRONMENT_H
 #define PA220_HOST_ENVIRONMENT_H
 
-/* Host-only shim for U-Boot's two-argument volatile setenv API. */
-static inline int pa220_host_setenv(const char *name, const char *value)
-{
-	(void)name;
-	(void)value;
-	return 0;
-}
+/* Host-only shims for U-Boot's volatile environment API. */
+char *pa220_host_getenv(const char *name);
+int pa220_host_setenv(const char *name, const char *value);
+#define getenv pa220_host_getenv
 #define setenv pa220_host_setenv
 
 #endif

@@ -1,5 +1,7 @@
 # PA-220 U-BootKit 项目章程
 
+> 历史状态及分支描述具有时间属性；当前要求见 [CURRENT-REQUIREMENTS.md](CURRENT-REQUIREMENTS.md)，资料范围及用户/云端分工见 [SOURCE-REFERENCE-MAP.md](SOURCE-REFERENCE-MAP.md)。
+
 ## 1. 项目目标
 
 将 uBootKit 中所有经过评估、能够在 PA-220 上合理实现的功能，系统性移植到 PA-220 专用 U-Boot。目标不仅是增加若干命令，还包括建立可通过串口和 MGT 网口使用的维护环境，并尽可能提供信息展示、网络维护、镜像识别、存储维护和启动管理能力。
@@ -12,7 +14,7 @@
 - CPU/ABI：MIPS64，大端，n32 ABI（以 PA-220 源码配置为准）。
 - U-Boot：Cavium OCTEON SDK 5.1.0，U-Boot 2013.07。
 - 启动角色：自定义 U-Boot 是 SPI 启动链的 Stage 3，由 Palo Alto 原厂前级 Stage 2 加载；原厂前级已经初始化 DRAM。它不是可独立替换原厂前级的 Boot ROM。
-- 链接地址：0xC0000000；安装资料中的 RAM 测试加载地址：0x81000000。二者用途不同。
+- 链接地址 `0xC0000000` 与上游安装资料中的 `0x81000000` 用途不同。后者仅是历史资料中的原厂加载器示例，**不能作为本项目 U-Boot 接收地址**：P1 审计将其标为不安全；接收前必须根据当前运行时 `__tmp_load` 和 validator 核验地址与范围。不同加载器/阶段的历史 RAM 启动记录也不能互相套用。
 - 主要维护接口：串口与 MGT 网口。Web 管理优先限制在 MGT 维护网络。
 - 存储：板载 eMMC、正常/备用 SPI NOR、板载 EEPROM；USB 控制器和 CPLD 由板级资料定义，实机能力仍须验证。
 

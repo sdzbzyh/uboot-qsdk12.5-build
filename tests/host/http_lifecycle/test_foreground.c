@@ -1,5 +1,6 @@
 #include <common.h>
 #include <command.h>
+#include <stdio_dev.h>
 #include <net.h>
 #include <net/tcp.h>
 #include <net/tcp_ipv4_tx.h>
@@ -24,6 +25,11 @@ static int mgt_registered = 1;
 static struct bd_info board_data;
 static struct global_data global_data_storage;
 struct global_data *gd = &global_data_storage;
+struct stdio_dev *stdio_devices[MAX_FILES];
+#ifdef CONFIG_CONSOLE_MUX
+struct stdio_dev **console_devices[MAX_FILES];
+int cd_count[MAX_FILES];
+#endif
 
 static void (*rx_handler)(const uchar *, unsigned, IPaddr_t, IPaddr_t,
                           const uchar [6]);
@@ -36,6 +42,7 @@ static unsigned response_bytes_acked;
 static unsigned response_bytes_acked_at_fin;
 static unsigned output_count;
 static unsigned rx_events;
+static unsigned watchdog_resets;
 static unsigned eth_init_count;
 static unsigned eth_halt_count;
 static unsigned handler_register_count;
@@ -138,7 +145,13 @@ int tcp_ipv4_tx_emit(void *arg,const u8 src[4],const u8 dst[4],
  return 0;
 }
 
+void pa220_host_watchdog_reset(void) { watchdog_resets++; }
+char *pa220_host_getenv(const char *name) { (void)name; return NULL; }
+int pa220_host_setenv(const char *name, const char *value)
+{ (void)name; (void)value; return 0; }
 void net_init(void) { }
+int net_pa220_callbacks_idle(void) { return 1; }
+int pa220_octeon_mgt_rx(void) { return 0; }
 void eth_halt(void) { eth_halt_count++; }
 void eth_set_current(void) { }
 struct eth_device *eth_get_dev(void) { return &device; }
@@ -264,8 +277,23 @@ int main(void)
  if(rx_handler||handler_register_count!=2||eth_init_count!=1||eth_halt_count!=2) {
   fprintf(stderr,"foreground cleanup invariant failed\n"); return 1;
  }
+ if(!rx_events || watchdog_resets!=rx_events) {
+  fprintf(stderr,"expected one watchdog reset per RX poll: resets=%u rx=%u\n",
+          watchdog_resets,rx_events); return 1;
+ }
+ /* A second start with Ctrl-C already pending must not poll at all. */
+ {
+  unsigned old_rx=rx_events, old_watchdog=watchdog_resets;
+  rc=do_pa220_web(NULL,0,2,argv);
+  if(rc!=0 || rx_events!=old_rx || watchdog_resets!=old_watchdog ||
+     rx_handler || handler_register_count!=4 ||
+     eth_init_count!=2 || eth_halt_count!=4) {
+   fprintf(stderr,"immediate stop or repeated foreground cleanup failed\n");
+   return 1;
+  }
+ }
  printf("FOREGROUND HOST: PASS; rx_events=%u outputs=%u response_bytes=%u; "
-        "FIN after all response ACKs; cleanup verified\n",
+        "FIN after all response ACKs; poll watchdog and repeated cleanup verified\n",
         rx_events,output_count,response_bytes_sent);
  return 0;
 }
