@@ -34,4 +34,14 @@ int http_handler_get_device_info(struct http_handler_info *info);
 int http_handler_build(const struct http_request *request,
  const struct http_handler_info *info, u8 *output,
  u16 output_capacity, u16 *output_length);
+/*
+ * Build only the response header block (CRLF-CRLF terminated).  body_len may
+ * exceed 65535: large fsdata bodies stream separately through the service
+ * loop.  content_encoding (e.g. "gzip") is emitted before Content-Length
+ * when non-NULL.  head_only still advertises the full body_len (HEAD).
+ */
+int http_handler_build_header(const struct http_request *request,
+ int status, const char *content_type, const char *content_encoding,
+ u32 body_len, int head_only, u8 *output, u16 output_capacity,
+ u16 *output_length);
 #endif

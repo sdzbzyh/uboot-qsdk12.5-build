@@ -388,29 +388,53 @@ static int build_response(const struct http_request *request,int status,
  const char *type,const u8 *body,u16 body_len,int head_only,
  u8 *out,u16 capacity,u16 *out_len)
 {
+ u16 n=0,total;
+ if(http_handler_build_header(request,status,type,NULL,
+                              (u32)body_len,head_only,
+                              out,capacity,&n))
+  return -1;
+ if(!head_only&&body_len>capacity-n) return -1;
+ total=(u16)(n+(head_only?0:body_len));
+ if(!head_only&&body_len) memmove(out+n,body,body_len);
+ *out_len=total;
+ return 0;
+}
+
+int http_handler_build_header(const struct http_request *request,
+ int status, const char *content_type, const char *content_encoding,
+ u32 body_len, int head_only, u8 *out, u16 output_capacity,
+ u16 *out_len)
+{
  char header[HTTP_HANDLER_HEADER_CAPACITY];
  const char *version="HTTP/1.1";
- u16 n=0,total;
+ u16 n=0;
+ if(!out_len||!content_type) return -1;
+ *out_len=0;
+ if(!out||!output_capacity) return -1;
  if(request&&string_equal(request->version,"HTTP/1.0",8))
   version="HTTP/1.0";
  if(header_cstr(header,&n,version)||header_cstr(header,&n," ")||
     header_u64(header,&n,(u64)status)||header_cstr(header,&n," ")||
     header_cstr(header,&n,reason(status))||
     header_cstr(header,&n,"\r\nContent-Type: ")||
-    header_cstr(header,&n,type)||
-    header_cstr(header,&n,"\r\nContent-Length: ")||
-    header_u64(header,&n,body_len)||
+    header_cstr(header,&n,content_type))
+  return -1;
+ if(content_encoding) {
+  if(header_cstr(header,&n,"\r\nContent-Encoding: ")||
+     header_cstr(header,&n,content_encoding))
+   return -1;
+ }
+ if(header_cstr(header,&n,"\r\nContent-Length: ")||
+    header_u64(header,&n,(u64)body_len)||
     header_cstr(header,&n,"\r\nConnection: close\r\n"))
   return -1;
  if(status==HTTP_STATUS_405&&header_cstr(header,&n,"Allow: GET, HEAD\r\n"))
   return -1;
  if(header_cstr(header,&n,"\r\n")) return -1;
- if(n>=HTTP_HANDLER_HEADER_CAPACITY||n>capacity||body_len>capacity-n)
+ if(n>=HTTP_HANDLER_HEADER_CAPACITY||n>output_capacity)
   return -1;
- total=(u16)(n+(head_only?0:body_len));
- if(!head_only&&body_len) memmove(out+n,body,body_len);
  memcpy(out,header,n);
- *out_len=total;
+ *out_len=n;
  return 0;
 }
 

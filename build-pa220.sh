@@ -84,6 +84,10 @@ fi
 # Patch application is idempotent: already-applied patches are left in place.
 PA220_SOURCE_ROOT=$(git -C "$UBOOT_DIR" rev-parse --show-toplevel)
 PATCH_DIR="$ROOT_DIR/patches/pa220"
+# K2: regenerate/verify the embedded fsdata assets before staging; the
+# generator is idempotent and byte-verifies the committed output.
+python3 "$ROOT_DIR/scripts/generate-pa220-fsdata.py" --root "$ROOT_DIR" \
+    --output "$ROOT_DIR/u-boot/net/pa220_fsdata.c"
 # Generate the PAN-OS 3.10.87 bootinfo ABI compatibility patch from the pinned source.
 python3 "$ROOT_DIR/scripts/generate-pa220-pan-kernel-bootinfo-compat-patch.py" --source-root "$PA220_SOURCE_ROOT" --output "$PATCH_DIR/0006-pa220-pan-kernel-bootinfo-compat.patch"
 if [ -d "$PATCH_DIR" ]; then
@@ -116,6 +120,10 @@ python3 "$ROOT_DIR/scripts/generate-pa220-ubootenter-hook-patch.py" \
     --source-root "$PA220_SOURCE_ROOT" \
     --output "$PATCH_DIR/0011-pa220-ubootenter-hook.patch" \
     --product-output "$PATCH_DIR/0012-pa220-product-autoboot-window.patch"
+# Verify the K2 fsdata object line in the net Makefile (0013).
+python3 "$ROOT_DIR/scripts/generate-pa220-fsdata-makefile-patch.py" \
+    --source-root "$PA220_SOURCE_ROOT" \
+    --output "$PATCH_DIR/0013-pa220-fsdata-makefile.patch"
 
 # Generate the P4-6 command-dispatch extension after the P5-2C pa220 web command patch.
 mkdir -p "$ROOT_DIR/reports/pa220/P4-6"
@@ -167,7 +175,8 @@ cp "$ROOT_DIR/u-boot/net/tcp.c" "$ROOT_DIR/u-boot/net/tcp_ipv4_tx.c" \
    "$ROOT_DIR/u-boot/net/http_request.c" "$ROOT_DIR/u-boot/net/http_handler.c" \
    "$ROOT_DIR/u-boot/net/http_handler_uboot.c" \
    "$ROOT_DIR/u-boot/net/pa220_dhcpd_core.c" "$ROOT_DIR/u-boot/net/pa220_dhcpd_adapter.c" \
-   "$ROOT_DIR/u-boot/net/pa220_ubootenter.c" "$UBOOT_DIR/net/"
+   "$ROOT_DIR/u-boot/net/pa220_ubootenter.c" \
+   "$ROOT_DIR/u-boot/net/pa220_fsdata.c" "$UBOOT_DIR/net/"
 cp "$ROOT_DIR/u-boot/include/net/tcp.h" \
    "$ROOT_DIR/u-boot/include/net/tcp_ipv4_tx.h" \
    "$ROOT_DIR/u-boot/include/net/http_request.h" \

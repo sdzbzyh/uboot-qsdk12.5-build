@@ -18,6 +18,7 @@
 #include <net/tcp_ipv4_tx.h>
 #include <net/http_request.h>
 #include <net/http_handler.h>
+#include <net/pa220_fsdata.h>
 #include <watchdog.h>
 #include <asm/global_data.h>
 
@@ -145,6 +146,11 @@ static u8 pa220_web_rx[PA220_WEB_RX_CHUNK];
 static u8 pa220_web_response[HTTP_HANDLER_TX_CAPACITY];
 static u16 pa220_web_response_len;
 static u16 pa220_web_response_off;
+/* K2: large fsdata bodies stream directly from the generated asset
+ * table; body_* are cleared whenever the response source changes. */
+static const u8 *pa220_web_body_data;
+static u32 pa220_web_body_len;
+static u32 pa220_web_body_off;
 static u8 pa220_web_request_started;
 static u8 pa220_web_response_ready;
 static u8 pa220_web_response_closing;
@@ -160,6 +166,9 @@ static void pa220_web_http_reset(void)
 	memset(pa220_web_response, 0, sizeof(pa220_web_response));
 	pa220_web_response_len = 0;
 	pa220_web_response_off = 0;
+	pa220_web_body_data = NULL;
+	pa220_web_body_len = 0;
+	pa220_web_body_off = 0;
 	pa220_web_request_started = 0;
 	pa220_web_response_ready = 0;
 	pa220_web_response_closing = 0;
@@ -193,17 +202,106 @@ static int pa220_web_build_error_response(void)
 	return 0;
 }
 
+/* K2: bounded request-target length for exact fsdata lookups. */
+static u16 pa220_web_request_uri_len(const struct http_request *q)
+{
+	u16 n;
+	if (!q)
+		return 0;
+	for (n = 0; n < HTTP_REQ_URI_MAX && q->uri[n]; n++)
+		;
+	return n;
+}
+
+/* Bounded method probe; never normalizes case or token order. */
+static u8 pa220_web_method_get_or_head(const struct http_request *q)
+{
+	u16 n;
+	if (!q)
+		return 0;
+	for (n = 0; n < sizeof(q->method) && q->method[n]; n++)
+		;
+	if (n == 3 && !memcmp(q->method, "GET", 3))
+		return 1;
+	if (n == 4 && !memcmp(q->method, "HEAD", 4))
+		return 1;
+	return 0;
+}
+
+/*
+ * K2: serve a generated fsdata asset.  The header advertises the full
+ * asset length (u32) and Content-Encoding for pre-gzipped assets; the
+ * body itself streams from the read-only asset table in MSS-sized
+ * segments.  HEAD advertises the same length with no body.
+ */
+static int pa220_web_build_asset_response(
+	const struct http_request *request,
+	const struct pa220_fsdata_asset *asset, int status)
+{
+	int head_only = request && !memcmp(request->method, "HEAD", 4) &&
+			request->method[4] == '\0';
+	const char *encoding =
+		(asset->flags & PA220_FSDATA_FLAG_GZIP) ? "gzip" : NULL;
+
+	pa220_web_response_len = 0;
+	pa220_web_response_off = 0;
+	pa220_web_body_data = NULL;
+	pa220_web_body_len = 0;
+	pa220_web_body_off = 0;
+	if (http_handler_build_header(request, status,
+					      asset->content_type, encoding,
+					      asset->length, head_only,
+					      pa220_web_response,
+					      sizeof(pa220_web_response),
+					      &pa220_web_response_len))
+		return -1;
+	if (!head_only) {
+		pa220_web_body_data = asset->data;
+		pa220_web_body_len = asset->length;
+	}
+	pa220_web_response_ready = 1;
+	return 0;
+}
+
 static int pa220_web_build_request_response(void)
 {
+	const struct pa220_fsdata_asset *asset;
+	struct http_request *q = &pa220_web_parser.request;
+	u16 uri_len = pa220_web_request_uri_len(q);
+
 	if (http_handler_get_device_info(&pa220_web_info))
 		memset(&pa220_web_info, 0, sizeof(pa220_web_info));
 
-	if (http_handler_build(&pa220_web_parser.request, &pa220_web_info,
+	/* K2: fsdata assets take precedence for GET/HEAD.  Other methods
+	 * fall through to the dynamic handler, which owns 400/405 semantics
+	 * (asset serving must never widen the method surface). */
+	if (pa220_web_method_get_or_head(q)) {
+		asset = pa220_fsdata_find(q->uri, uri_len);
+		if (asset)
+			return pa220_web_build_asset_response(q, asset, 200);
+	}
+
+	if (http_handler_build(q, &pa220_web_info,
 			       pa220_web_response, sizeof(pa220_web_response),
 			       &pa220_web_response_len))
 		return pa220_web_build_error_response();
 
+	/* Unknown URI: replace the handler text fallback with the generated
+	 * 404 page when available.  The status line is fixed-format
+	 * ("HTTP/1.x NNN"), so the code is read back positionally. */
+	if (pa220_web_response_len >= 13 &&
+	    !memcmp(pa220_web_response, "HTTP/1.", 7) &&
+	    !memcmp(pa220_web_response + 9, "404", 3) &&
+	    pa220_web_method_get_or_head(q)) {
+		asset = pa220_fsdata_find("/404.html", 9);
+		if (asset)
+			return pa220_web_build_asset_response(q, asset, 404);
+	}
+
 	pa220_web_response_off = 0;
+	pa220_web_body_data = NULL;
+	pa220_web_body_len = 0;
+	pa220_web_body_off = 0;
 	pa220_web_response_ready = 1;
 	return 0;
 }
@@ -352,6 +450,44 @@ static void pa220_web_service_tx(u32 now)
 				return;
 			}
 			pa220_web_response_off += (u16)accepted;
+			pa220_web_write_retry_deadline = 0;
+		} else if (accepted < 0) {
+			pa220_web_write_retry_deadline =
+				now + PA220_WEB_WRITE_RETRY_MS;
+		}
+		return;
+	}
+
+	/* K2 body phase: stream the fsdata asset with the same one-segment-
+	 * per-ACK rhythm as the header.  Offsets stay u32; the chunk is
+	 * capped by MSS and the peer window exactly like the header. */
+	if (pa220_web_body_data && pa220_web_body_off < pa220_web_body_len) {
+		u32 body_remaining = pa220_web_body_len - pa220_web_body_off;
+		u16 body_chunk;
+
+		limit = pa220_web_connection.peer_mss;
+		if (!limit || limit > TCP_CORE_MAX_MSS)
+			limit = TCP_CORE_MAX_MSS;
+		if (limit > TCP_CORE_TX_CAPACITY)
+			limit = TCP_CORE_TX_CAPACITY;
+		if (limit > pa220_web_connection.peer_window)
+			limit = pa220_web_connection.peer_window;
+		if (!limit)
+			return; /* Zero window: preserve the exact body offset. */
+		body_chunk = body_remaining > (u32)limit ?
+				     limit : (u16)body_remaining;
+
+		accepted = tcp_core_write(&pa220_web_connection,
+						  pa220_web_body_data +
+						  pa220_web_body_off,
+						  body_chunk, now, tcp_ipv4_tx_emit,
+						  &pa220_web_peer);
+		if (accepted > 0) {
+			if ((u32)accepted > body_remaining) {
+				pa220_web_response_ready = 0;
+				return;
+			}
+			pa220_web_body_off += (u32)accepted;
 			pa220_web_write_retry_deadline = 0;
 		} else if (accepted < 0) {
 			pa220_web_write_retry_deadline =

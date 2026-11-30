@@ -1,0 +1,13 @@
+diff --git a/u-boot/net/Makefile b/u-boot/net/Makefile
+index fb6c187..ce7553a 100644
+--- a/u-boot/net/Makefile
++++ b/u-boot/net/Makefile
+@@ -21,6 +21,7 @@ COBJS-$(CONFIG_CMD_NET)  += net.o
+ COBJS-$(CONFIG_CMD_NET)  += tcp.o
+ COBJS-$(CONFIG_CMD_NET)  += tcp_ipv4_tx.o
+ COBJS-$(CONFIG_CMD_NET)  += pa220_ubootenter.o
++COBJS-$(CONFIG_CMD_NET)  += pa220_fsdata.o
+ COBJS-$(CONFIG_CMD_NFS)  += nfs.o
+ COBJS-$(CONFIG_CMD_PING) += ping.o
+ COBJS-$(CONFIG_CMD_RARP) += rarp.o
+

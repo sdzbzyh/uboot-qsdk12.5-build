@@ -1,0 +1,8 @@
+:root{--b:#101827;--c:#19263a;--t:#e8eef8;--m:#91a2bb}
+body{margin:0 auto;max-width:720px;padding:0 16px;background:var(--b);color:var(--t);font:15px system-ui}
+header{display:flex;justify-content:space-between;align-items:center}
+button{background:var(--c);color:var(--t);border:0;padding:8px 14px;cursor:pointer}
+.card{background:var(--c);padding:12px;margin:8px 0}
+small{color:var(--m)}
+.note{color:var(--m);font-size:13px}
+.light{--b:#f2f5fa;--c:#fff;--t:#1b2a40;--m:#63748b}

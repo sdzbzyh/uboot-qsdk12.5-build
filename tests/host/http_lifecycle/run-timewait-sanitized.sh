@@ -11,6 +11,6 @@ flags=(-std=gnu99 -g -O1 -Wall -Wextra -fsanitize=address,undefined -fno-omit-fr
 "$CC" "${flags[@]}" "$TEST_DIR/test_timewait_slot.c" "${common[@]}" -o "$BUILD_DIR/core"
 "$CC" "${flags[@]}" "$TEST_DIR/test_timewait_web.c" "${common[@]}" \
   "$ROOT/u-boot/net/http_handler_uboot.c" "$ROOT/u-boot/net/pa220_dhcpd_core.c" \
-  "$ROOT/u-boot/net/pa220_dhcpd_adapter.c" -o "$BUILD_DIR/web"
+  "$ROOT/u-boot/net/pa220_dhcpd_adapter.c" "$ROOT/u-boot/net/pa220_fsdata.c" -o "$BUILD_DIR/web"
 "$BUILD_DIR/core"
 "$BUILD_DIR/web"

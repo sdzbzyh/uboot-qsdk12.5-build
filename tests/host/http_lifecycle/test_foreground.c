@@ -5,6 +5,7 @@
 #include <net/tcp.h>
 #include <net/tcp_ipv4_tx.h>
 #include <net/http_handler.h>
+#include <net/pa220_fsdata.h>
 #include <asm/global_data.h>
 
 extern int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc, char * const argv[]);
@@ -17,6 +18,9 @@ static const u8 alt_peer_mac[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x66 };
 static int allow_alt_peer;
 static const char request_text[] =
  "GET /api/board HTTP/1.1\r\nHost: host\r\n\r\n";
+static const char *request_text_ptr = request_text;
+static unsigned psh_segments;
+static char *service_argv[3];
 
 IPaddr_t NetOurIP;
 IPaddr_t NetOurSubnetMask;
@@ -137,6 +141,7 @@ int tcp_ipv4_tx_emit(void *arg,const u8 src[4],const u8 dst[4],
   synack_seen=1;
  if((flags&TCP_FLAG_PSH)&&len>=hlen) {
   u16 payload=(u16)(len-hlen);
+  psh_segments++;
   if(response_capture_len+payload<=sizeof(response_capture)) {
    memcpy(response_capture+response_capture_len,segment+hlen,payload);
    response_capture_len+=payload;
@@ -207,7 +212,8 @@ void eth_rx(void)
  } else if(rx_events==2) {
   ack=last_server_end();
   inject(5001,ack,TCP_FLAG_ACK|TCP_FLAG_PSH|TCP_FLAG_FIN,
-         (const u8 *)request_text,(u16)strlen(request_text));
+         (const u8 *)request_text_ptr,
+         (u16)strlen(request_text_ptr));
  } else {
   u8 flags=last_output_len>=20?last_output[13]:0;
   u16 hlen=last_output_len>=20?(u16)((last_output[12]>>4)*4):20;
@@ -215,15 +221,88 @@ void eth_rx(void)
   ack=last_server_end();
   if(flags&TCP_FLAG_PSH) response_bytes_acked+=payload;
   if(flags&TCP_FLAG_FIN) fin_acked=1;
-  inject(5001+(u32)strlen(request_text)+1,ack,TCP_FLAG_ACK,NULL,0);
+  inject(5001+(u32)strlen(request_text_ptr)+1,ack,
+         TCP_FLAG_ACK,NULL,0);
   if(flags&TCP_FLAG_FIN) service_complete=1;
  }
  rx_events++;
 }
 
+static void reset_exchange(const char *req)
+{
+ request_text_ptr=req;
+ response_capture_len=0;
+ response_bytes_sent=0;
+ response_bytes_acked=0;
+ response_bytes_acked_at_fin=0;
+ output_count=0;
+ psh_segments=0;
+ rx_events=0;
+ watchdog_resets=0;
+ synack_seen=0; fin_seen=0; fin_acked=0;
+ service_complete=0;
+}
+
+static const struct pa220_fsdata_asset *asset_by_uri(const char *uri)
+{
+ u16 n=0;
+ while(uri[n]) n++;
+ return pa220_fsdata_find(uri,n);
+}
+
+static u16 build_expected_header(char *buf,size_t cap,const char *status,
+ const struct pa220_fsdata_asset *a,int with_gzip)
+{
+ snprintf(buf,cap,
+  "HTTP/1.1 %s\r\nContent-Type: %s\r\n%sContent-Length: %u\r\n"
+  "Connection: close\r\n\r\n",
+  status,a->content_type,with_gzip?"Content-Encoding: gzip\r\n":"",
+  a->length);
+ return (u16)strlen(buf);
+}
+
+/* Drive one full request/response lifecycle and verify generic invariants. */
+static int run_exchange(const char *req,const char *label)
+{
+ unsigned init0=eth_init_count,halt0=eth_halt_count,reg0=handler_register_count;
+ unsigned rx0=rx_events,wd0=watchdog_resets;
+ int rc;
+
+ reset_exchange(req);
+ rc=do_pa220_web(NULL,0,2,service_argv);
+ if(rc!=0) {
+  fprintf(stderr,"%s: foreground command returned %d\n",label,rc);
+  return -1;
+ }
+ if(!synack_seen||!response_bytes_sent||!fin_seen||!fin_acked) {
+  fprintf(stderr,"%s: missing lifecycle event: synack=%d response=%u "
+          "fin=%d fin_ack=%d\n",label,synack_seen,response_bytes_sent,
+          fin_seen,fin_acked);
+  return -1;
+ }
+ if(response_bytes_acked!=response_bytes_sent ||
+    response_bytes_acked_at_fin!=response_bytes_sent) {
+  fprintf(stderr,"%s: FIN before full ACK: sent=%u acked=%u at_fin=%u\n",
+          label,response_bytes_sent,response_bytes_acked,
+          response_bytes_acked_at_fin);
+  return -1;
+ }
+ if(rx_handler||eth_init_count!=init0+1||eth_halt_count!=halt0+2||
+    handler_register_count!=reg0+2) {
+  fprintf(stderr,"%s: per-service cleanup invariant failed\n",label);
+  return -1;
+ }
+ (void)rx0; (void)wd0;
+ if(!rx_events||watchdog_resets!=rx_events) {
+  fprintf(stderr,"%s: expected one watchdog reset per RX poll: "
+          "wd=%u rx=%u\n",label,watchdog_resets,rx_events);
+  return -1;
+ }
+ return 0;
+}
+
 int main(void)
 {
- char *argv[]={"pa220","web"};
  char *mgt_check_argv[]={"pa220","web","mgt-check"};
  int rc;
  memcpy(&NetOurIP,local_ip,4);
@@ -261,44 +340,129 @@ int main(void)
  global_data_storage.bd=&board_data;
  global_data_storage.cpu_clk=800000000ULL;
 
- rc=do_pa220_web(NULL,0,2,argv);
- if(rc!=0) { fprintf(stderr,"foreground command returned %d\n",rc); return 1; }
- if(!synack_seen||!response_bytes_sent||!fin_seen||!fin_acked) {
-  fprintf(stderr,"missing lifecycle event: synack=%d response=%u fin=%d fin_ack=%d\n",
-          synack_seen,response_bytes_sent,fin_seen,fin_acked); return 1;
+ service_argv[0]="pa220"; service_argv[1]="web"; service_argv[2]=NULL;
+
+ /* K2 asset rounds. */
+ {
+  const struct pa220_fsdata_asset *a=asset_by_uri("/style.css");
+  char exp[HTTP_HANDLER_HEADER_CAPACITY];
+  u16 exp_len;
+  if(!a) { fprintf(stderr,"style.css asset missing\n"); return 1; }
+  exp_len=build_expected_header(exp,sizeof(exp),"200 OK",a,1);
+  if(run_exchange(
+      "GET /style.css HTTP/1.1\r\nHost: h\r\n\r\n","style.css")) return 1;
+  if(response_capture_len!=(u16)(exp_len+a->length)||
+     memcmp(response_capture,exp,exp_len)||
+     memcmp(response_capture+exp_len,a->data,a->length)) {
+   fprintf(stderr,"style.css response bytes mismatch (len=%u exp=%u)\n",
+           response_capture_len,exp_len+a->length);
+   return 1;
+  }
  }
- if(response_bytes_acked!=response_bytes_sent ||
-    response_bytes_acked_at_fin!=response_bytes_sent) {
-  fprintf(stderr,"FIN sent before response fully ACKed: sent=%u acked=%u at_fin=%u\n",
-          response_bytes_sent,response_bytes_acked,response_bytes_acked_at_fin);
+ {
+  const struct pa220_fsdata_asset *a=asset_by_uri("/");
+  char exp[HTTP_HANDLER_HEADER_CAPACITY];
+  u16 exp_len;
+  if(!a) { fprintf(stderr,"index asset missing\n"); return 1; }
+  exp_len=build_expected_header(exp,sizeof(exp),"200 OK",a,1);
+  if(run_exchange("GET / HTTP/1.1\r\nHost: h\r\n\r\n","index")) return 1;
+  /* 536-byte default MSS: header+body must span several segments
+   * (reset_exchange zeroed the counter for this round). */
+  if(psh_segments<2) {
+   fprintf(stderr,"index response not multi-segment: "
+           "psh=%u bytes=%u len=%u\n",
+           psh_segments,response_bytes_sent,
+           response_capture_len);
+   return 1;
+  }
+  if(response_capture_len!=(u16)(exp_len+a->length)||
+     memcmp(response_capture,exp,exp_len)||
+     memcmp(response_capture+exp_len,a->data,a->length)) {
+   fprintf(stderr,"index response bytes mismatch (len=%u exp=%u)\n",
+           response_capture_len,exp_len+a->length);
+   return 1;
+  }
+ }
+ {
+  const struct pa220_fsdata_asset *a=asset_by_uri("/404.html");
+  char exp[HTTP_HANDLER_HEADER_CAPACITY];
+  u16 exp_len;
+  if(!a) { fprintf(stderr,"404 asset missing\n"); return 1; }
+  exp_len=build_expected_header(exp,sizeof(exp),"404 Not Found",a,1);
+  if(run_exchange(
+      "GET /definitely-missing HTTP/1.1\r\nHost: h\r\n\r\n","404")) return 1;
+  if(response_capture_len!=(u16)(exp_len+a->length)||
+     memcmp(response_capture,exp,exp_len)||
+     memcmp(response_capture+exp_len,a->data,a->length)) {
+   fprintf(stderr,"404 response bytes mismatch (len=%u exp=%u)\n",
+           response_capture_len,exp_len+a->length);
+   return 1;
+  }
+ }
+ {
+  const struct pa220_fsdata_asset *a=asset_by_uri("/style.css");
+  char exp[HTTP_HANDLER_HEADER_CAPACITY];
+  u16 exp_len;
+  if(!a) { fprintf(stderr,"style.css asset missing\n"); return 1; }
+  exp_len=build_expected_header(exp,sizeof(exp),"200 OK",a,1);
+  if(run_exchange("HEAD /style.css HTTP/1.1\r\nHost: h\r\n\r\n","head"))
+   return 1;
+  if(response_capture_len!=exp_len||memcmp(response_capture,exp,exp_len)) {
+   fprintf(stderr,"HEAD response must be header-only (len=%u exp=%u)\n",
+           response_capture_len,exp_len);
+   return 1;
+  }
+ }
+ /* POST to an asset URI: the dynamic handler owns the method surface
+  * and returns 404 for unknown URIs before any method check; assets
+  * must never be served for non-GET/HEAD. */
+ if(run_exchange("POST /style.css HTTP/1.1\r\nHost: h\r\n\r\n",
+                 "post-asset-404"))
+  return 1;
+ if(!contains_bytes(response_capture,response_capture_len,
+                    "HTTP/1.1 404 Not Found")||
+    contains_bytes(response_capture,response_capture_len,
+                   "Content-Encoding: gzip")) {
+  fprintf(stderr,"POST to asset URI must yield text 404 without asset\n");
   return 1;
  }
+ /* POST to a known dynamic route keeps 405 semantics. */
+ if(run_exchange("POST /api/status HTTP/1.1\r\nHost: h\r\n\r\n",
+                 "post-api-405"))
+  return 1;
+ if(!contains_bytes(response_capture,response_capture_len,
+                    "HTTP/1.1 405 Method Not Allowed")||
+    !contains_bytes(response_capture,response_capture_len,
+                    "Allow: GET, HEAD")) {
+  fprintf(stderr,"dynamic route must keep 405 semantics\n");
+  return 1;
+ }
+
+ /* Original dynamic round (counter deltas after the asset rounds). */
+ if(run_exchange(request_text,"api-board")) return 1;
  if(!contains_bytes(response_capture,response_capture_len,"HTTP/1.1 200 OK")) {
   fprintf(stderr,"HTTP 200 response missing\n"); return 1;
  }
  if(!contains_bytes(response_capture,response_capture_len,"PA-220")) {
   fprintf(stderr,"device response body missing\n"); return 1;
  }
- if(rx_handler||handler_register_count!=2||eth_init_count!=1||eth_halt_count!=2) {
-  fprintf(stderr,"foreground cleanup invariant failed\n"); return 1;
- }
- if(!rx_events || watchdog_resets!=rx_events) {
-  fprintf(stderr,"expected one watchdog reset per RX poll: resets=%u rx=%u\n",
-          watchdog_resets,rx_events); return 1;
- }
+ if(rx_events<=0) { fprintf(stderr,"no polls\n"); return 1; }
  /* A second start with Ctrl-C already pending must not poll at all. */
  {
   unsigned old_rx=rx_events, old_watchdog=watchdog_resets;
-  rc=do_pa220_web(NULL,0,2,argv);
+  unsigned old_reg=handler_register_count;
+  unsigned old_init=eth_init_count, old_halt=eth_halt_count;
+  int rc;
+  rc=do_pa220_web(NULL,0,2,service_argv);
   if(rc!=0 || rx_events!=old_rx || watchdog_resets!=old_watchdog ||
-     rx_handler || handler_register_count!=4 ||
-     eth_init_count!=2 || eth_halt_count!=4) {
+     rx_handler || handler_register_count!=old_reg+2 ||
+     eth_init_count!=old_init+1 || eth_halt_count!=old_halt+2) {
    fprintf(stderr,"immediate stop or repeated foreground cleanup failed\n");
    return 1;
   }
  }
  printf("FOREGROUND HOST: PASS; rx_events=%u outputs=%u response_bytes=%u; "
-        "FIN after all response ACKs; poll watchdog and repeated cleanup verified\n",
+        "asset streaming (gzip, multi-segment, 404/HEAD/405) verified\n",
         rx_events,output_count,response_bytes_sent);
  return 0;
 }

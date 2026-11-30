@@ -28,6 +28,7 @@ CC=${CC:-cc}
   "$ROOT/u-boot/net/http_handler_uboot.c" \
   "$ROOT/u-boot/net/pa220_dhcpd_core.c" \
   "$ROOT/u-boot/net/pa220_dhcpd_adapter.c" \
+  "$ROOT/u-boot/net/pa220_fsdata.c" \
   -o "$BUILD_DIR/test_foreground"
 "$CC" -std=gnu99 -O2 -g -Wall -Wextra \
   -I"$TEST_DIR/include" -I"$ROOT/u-boot/include" \
@@ -38,6 +39,7 @@ CC=${CC:-cc}
   "$ROOT/u-boot/net/http_handler_uboot.c" \
   "$ROOT/u-boot/net/pa220_dhcpd_core.c" \
   "$ROOT/u-boot/net/pa220_dhcpd_adapter.c" \
+  "$ROOT/u-boot/net/pa220_fsdata.c" \
   -o "$BUILD_DIR/test_service_lifecycle"
 "$CC" -std=c99 -O2 -g -Wall -Wextra \
   -I"$TEST_DIR/include" -I"$ROOT/u-boot/include" \
@@ -55,10 +57,18 @@ CC=${CC:-cc}
   "$ROOT/u-boot/net/http_handler_uboot.c" \
   "$ROOT/u-boot/net/pa220_dhcpd_core.c" \
   "$ROOT/u-boot/net/pa220_dhcpd_adapter.c" \
+  "$ROOT/u-boot/net/pa220_fsdata.c" \
   -o "$BUILD_DIR/test_timewait_web"
+"$CC" -std=c99 -O2 -g -Wall -Wextra \
+  -I"$TEST_DIR/include" -I"$ROOT/u-boot/include" \
+  "$TEST_DIR/test_fsdata.c" \
+  "$ROOT/u-boot/net/http_handler.c" \
+  "$ROOT/u-boot/net/pa220_fsdata.c" \
+  -o "$BUILD_DIR/test_fsdata"
 "$BUILD_DIR/test_foreground"
 "$BUILD_DIR/test_service_lifecycle"
 "$BUILD_DIR/test_http_lifecycle"
 "$BUILD_DIR/test_timewait_slot"
 "$BUILD_DIR/test_timewait_web"
+"$BUILD_DIR/test_fsdata"
 python3 "$ROOT/tests/host/pa220-network-idle/run.py"

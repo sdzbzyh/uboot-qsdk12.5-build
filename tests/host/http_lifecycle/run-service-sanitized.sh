@@ -15,5 +15,6 @@ CC=${CC:-cc}
   "$ROOT/u-boot/net/http_handler_uboot.c" \
   "$ROOT/u-boot/net/pa220_dhcpd_core.c" \
   "$ROOT/u-boot/net/pa220_dhcpd_adapter.c" \
+  "$ROOT/u-boot/net/pa220_fsdata.c" \
   -o "$BUILD_DIR/test_service_lifecycle"
 "$BUILD_DIR/test_service_lifecycle"
