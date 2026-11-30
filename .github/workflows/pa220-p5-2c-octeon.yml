@@ -146,7 +146,10 @@ jobs:
             test "$(wc -l < "$R/41-product-required-symbols.txt")" -eq 4
             sha256sum "$U/u-boot-octeon_pa220" "$U/u-boot-octeon_pa220.bin" | tee "$R/42-product-artifact-sha256.txt"
             cmp "$U/u-boot-octeon_pa220.bin" "$PA220_OUTPUT_DIR/u-boot-octeon_pa220.bin"
-            echo "::notice title=PA-220 PRODUCT BIN::sha256=$(sha256sum "$U/u-boot-octeon_pa220.bin" | cut -d' ' -f1) bytes=$(stat -c %s "$U/u-boot-octeon_pa220.bin") commit=$(git rev-parse HEAD)"
+            echo "::notice title=PA-220 PRODUCT debug1::U=$U pwd=$(pwd)"
+            ls -la "$U/u-boot-octeon_pa220.bin" "$PA220_OUTPUT_DIR/u-boot-octeon_pa220.bin"
+            echo "::notice title=PA-220 PRODUCT debug2::raw=$(sha256sum "$U/u-boot-octeon_pa220.bin" 2>&1 | head -c 96)"
+            echo "::notice title=PA-220 PRODUCT BIN::sha256=$(sed -n 's/^\\([0-9a-f]\\{64\\}\\).*u-boot-octeon_pa220.bin$/\\1/p' "$R/42-product-artifact-sha256.txt") commit=$(git rev-parse HEAD)"
             echo "P9_1_PRODUCT_BUILD=PASS"
           } 2>&1 | tee "$R/30-product-build.log"; then
             echo "PA-220 product build failed; emitting log tail as annotations"
