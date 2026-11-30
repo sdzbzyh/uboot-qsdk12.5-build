@@ -616,11 +616,16 @@ int http_handler_build_header(const struct http_request *request,
     header_cstr(header,&n,"\r\nConnection: close\r\n"))
   return -1;
  if(status==HTTP_STATUS_405) {
-  /* /upload is POST-only; every other route takes GET/HEAD. */
+  /* Per-URI method surface: upload/result are POST-only, /api/storage is
+   * GET-only; every other route takes GET/HEAD. */
   const char *allow="Allow: GET, HEAD\r\n";
-  if(request&&bounded_length(request->uri,HTTP_REQ_URI_MAX)==7&&
-     !memcmp(request->uri,"/upload",7))
+  u16 alen=bounded_length(request?request->uri:NULL,HTTP_REQ_URI_MAX);
+  if(request&&alen==7&&!memcmp(request->uri,"/upload",7))
    allow="Allow: POST\r\n";
+  else if(request&&alen==7&&!memcmp(request->uri,"/result",7))
+   allow="Allow: POST\r\n";
+  else if(request&&alen==12&&!memcmp(request->uri,"/api/storage",12))
+   allow="Allow: GET\r\n";
   if(header_cstr(header,&n,allow))
    return -1;
  }

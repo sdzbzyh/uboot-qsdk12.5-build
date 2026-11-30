@@ -19,15 +19,44 @@ static unsigned up_checks, up_failures;
 #define UPC(x) do { up_checks++; if (!(x)) { up_failures++; \
  fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); \
  fprintf(stderr, "  captured (%u): %.*s\n", response_capture_len, \
-  response_capture_len < 260 ? (int)response_capture_len : 260, \
+  response_capture_len < 460 ? (int)response_capture_len : 460, \
   (const char *)response_capture); } } while (0)
 
 /* Host RAM sink standing in for the device load area. */
-static u8 upload_sink[64 * 1024];
+static u8 upload_sink[128 * 1024];
 int pa220_host_upload_reserve(u32 bytes, u8 **base)
 {
  if (bytes > sizeof(upload_sink)) return -1;
  *base = upload_sink;
+ return 0;
+}
+
+/* K5: factory-like PA-220 eMMC inventory (P7-3A live numbers). */
+int pa220_host_storage_scan(struct pa220_partition_table *out)
+{
+ static const struct { u32 index; u64 start, sectors; u8 type, kind; } parts[] = {
+  {1, 16, 3952, 0x83, PA220_PART_PRIMARY},
+  {2, 3968, 8000064, 0x83, PA220_PART_PRIMARY},
+  {3, 8004032, 8000064, 0x83, PA220_PART_PRIMARY},
+  {5, 16004112, 24000048, 0x83, PA220_PART_LOGICAL},
+  {6, 40004176, 8000048, 0x83, PA220_PART_LOGICAL},
+  {7, 48004240, 3952, 0x82, PA220_PART_LOGICAL},
+  {8, 48008208, 9794544, 0x83, PA220_PART_LOGICAL},
+ };
+ u32 i;
+
+ memset(out, 0, sizeof(*out));
+ out->status = PA220_PT_OK;
+ out->format = PA220_PT_DOS_MBR;
+ out->capacity = 57802752ULL;
+ out->count = (u32)(sizeof(parts) / sizeof(parts[0]));
+ for (i = 0; i < out->count; i++) {
+  out->parts[i].index = parts[i].index;
+  out->parts[i].start_lba = parts[i].start;
+  out->parts[i].sectors = parts[i].sectors;
+  out->parts[i].type = parts[i].type;
+  out->parts[i].kind = parts[i].kind;
+ }
  return 0;
 }
 
@@ -38,7 +67,7 @@ static u32 up_len;
 static u32 up_pos;
 static u32 up_chunk_size = 500;
 static u32 up_truncate_at; /* 0 = send everything; else FIN once pos reaches it */
-static u8 up_body[64 * 1024];
+static u8 up_body[128 * 1024];
 
 void eth_rx(void)
 {
@@ -130,7 +159,7 @@ static u32 up_build_multipart(const char *boundary, const char *filename,
 /* Send head+body as one paced wire stream. */
 static void up_set_wire(const char *head, const u8 *tail, u32 tail_len)
 {
- static u8 wire[80 * 1024];
+ static u8 wire[160 * 1024];
  u32 hn = (u32)strlen(head);
 
  memcpy(wire, head, hn);
@@ -146,9 +175,65 @@ static int up_contains(const char *needle)
  return contains_bytes(response_capture, response_capture_len, needle);
 }
 
+/* Valid minimal MIPS big-endian ELF64: header + one PT_LOAD + filler. */
+static void up_build_elf64(u8 *out, u32 total)
+{
+ static const u8 ident[16] = {0x7f, 'E', 'L', 'F', 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+ u32 i;
+
+ memset(out, 0x5a, total);
+ memcpy(out, ident, 16);
+ memset(out + 24, 0, 40);                  /* e_entry..e_shstrndx */
+ out[16] = 0; out[17] = 2;                 /* e_type = EXEC */
+ out[18] = 0; out[19] = 8;                 /* e_machine = EM_MIPS */
+ out[20] = 0; out[21] = 0; out[22] = 0; out[23] = 1; /* e_version */
+ out[32+7] = 64;                           /* e_phoff = 64 (BE64) */
+ out[52] = 0; out[53] = 64;                /* e_ehsize = 64 */
+ out[54] = 0; out[55] = 56;                /* e_phentsize = 56 */
+ out[56] = 0; out[57] = 1;                 /* e_phnum = 1 */
+ out[58] = 0; out[59] = 64;                /* e_shentsize = 64 */
+ /* program header at 64 */
+ out[64] = 0; out[65] = 0; out[66] = 0; out[67] = 1;      /* PT_LOAD */
+ out[68] = 0; out[69] = 0; out[70] = 0; out[71] = 5;      /* R+X */
+ out[72+7] = (u8)((64 + 56) & 0xff);       /* p_offset = 120 (LE byte 7 in BE64) */
+ memset(out + 72, 0, 40);                  /* p_offset..p_memsz */
+ out[96+7] = (u8)((total - 120) & 0xff);   /* p_filesz low byte (BE64) */
+ out[104+7] = (u8)((total - 120) & 0xff);  /* p_memsz low byte (BE64) */
+ for (i = 120; i < total; i++)
+  out[i] = 0x30 + (u8)(i % 10);
+}
+
+static u32 up_build_result_form(const char *mode, const char *target,
+                                const char *sizes)
+{
+ u32 n = 0;
+
+ n += (u32)sprintf((char *)up_body + n,
+                   "--7f3b9e2a\r\n"
+                   "Content-Disposition: form-data; name=\"auto_reboot\"\r\n"
+                   "\r\nfalse\r\n");
+ if (mode)
+  n += (u32)sprintf((char *)up_body + n,
+                    "--7f3b9e2a\r\n"
+                    "Content-Disposition: form-data; name=\"mode\"\r\n"
+                    "\r\n%s\r\n", mode);
+ if (target)
+  n += (u32)sprintf((char *)up_body + n,
+                    "--7f3b9e2a\r\n"
+                    "Content-Disposition: form-data; name=\"target\"\r\n"
+                    "\r\n%s\r\n", target);
+ if (sizes)
+  n += (u32)sprintf((char *)up_body + n,
+                    "--7f3b9e2a\r\n"
+                    "Content-Disposition: form-data; name=\"sizes\"\r\n"
+                    "\r\n%s\r\n", sizes);
+ n += (u32)sprintf((char *)up_body + n, "--7f3b9e2a--\r\n");
+ return n;
+}
+
 int main(void)
 {
- static u8 elf_file[12288];
+ static u8 elf_file[96 * 1024];
  char head[512];
  u32 mlen;
 
@@ -167,8 +252,35 @@ int main(void)
  service_argv[1] = "web";
  service_argv[2] = NULL;
 
- memset(elf_file, 0x5a, sizeof(elf_file));
- elf_file[0] = 0x7f; elf_file[1] = 'E'; elf_file[2] = 'L'; elf_file[3] = 'F';
+ up_build_elf64(elf_file, sizeof(elf_file));
+
+ /* K5-1: GET /api/storage returns the read-only inventory. */
+ up_set_wire("GET /api/storage HTTP/1.1\r\nHost: h\r\n\r\n", NULL, 0);
+ if (up_exchange("k5-storage")) return 1;
+ UPC(up_contains("HTTP/1.1 200 OK"));
+ UPC(up_contains("\"capacity_sectors\":57802752"));
+ UPC(up_contains("\"index\":2,\"kind\":\"PRIMARY\""));
+ UPC(up_contains("\"start_lba\":3968"));
+
+ /* K5-2: POST /result without a validated upload fails honestly. */
+ mlen = up_build_result_form("existing", "2", NULL);
+ sprintf(head,
+         "POST /result HTTP/1.1\r\nHost: h\r\n"
+         "Content-Type: multipart/form-data; boundary=7f3b9e2a\r\n"
+         "Content-Length: %u\r\n\r\n", mlen);
+ up_set_wire(head, up_body, mlen);
+ if (up_exchange("k5-result-no-upload")) return 1;
+ UPC(up_contains("\"status\":\"fail\""));
+
+ /* K5-3: method gates on the web-owned resources. */
+ up_set_wire("GET /result HTTP/1.1\r\nHost: h\r\n\r\n", NULL, 0);
+ if (up_exchange("k5-get-result-405")) return 1;
+ UPC(up_contains("HTTP/1.1 405 Method Not Allowed"));
+ UPC(up_contains("Allow: POST"));
+ up_set_wire("POST /api/storage HTTP/1.1\r\nHost: h\r\n\r\n", NULL, 0);
+ if (up_exchange("k5-post-storage-405")) return 1;
+ UPC(up_contains("HTTP/1.1 405 Method Not Allowed"));
+ UPC(up_contains("Allow: GET"));
 
  /* 1. Successful multipart upload of an ELF image (multi-segment drain). */
  mlen = up_build_multipart("XBOUND123", "vmlinux.oct3-mp",
@@ -182,9 +294,73 @@ int main(void)
  if (up_exchange("upload-success")) return 1;
  UPC(up_contains("\"status\":\"success\""));
  UPC(up_contains("\"name\":\"vmlinux.oct3-mp\""));
- UPC(up_contains("\"size\":12288"));
+ UPC(up_contains("\"size\":98304"));
  UPC(up_contains("\"type\":\"elf\""));
  UPC(memcmp(upload_sink, elf_file, sizeof(elf_file)) == 0);
+
+ /* K5-4: POST /result plans the install into the selected partition. */
+ mlen = up_build_result_form("existing", "2", NULL);
+ sprintf(head,
+         "POST /result HTTP/1.1\r\nHost: h\r\n"
+         "Content-Type: multipart/form-data; boundary=7f3b9e2a\r\n"
+         "Content-Length: %u\r\n\r\n", mlen);
+ up_set_wire(head, up_body, mlen);
+ if (up_exchange("k5-result-plan")) return 1;
+ UPC(up_contains("\"status\":\"success\""));
+ UPC(up_contains("\"type\":\"ELF64\""));
+ UPC(up_contains("\"manifest\":\"pa220-web-install-v1\""));
+ UPC(up_contains("\"mode\":\"existing\""));
+ UPC(up_contains("\"target_partition\":2"));
+ UPC(up_contains("\"target_start_lba\":3968"));
+ UPC(up_contains("\"target_sectors\":8000064"));
+ UPC(up_contains("\"required_sectors\":192"));
+ UPC(up_contains("\"repartition\":null"));
+ UPC(up_contains("\"reboot\":false"));
+
+ /* K5-5: an out-of-range target is rejected by the planner. */
+ mlen = up_build_result_form("existing", "99", NULL);
+ sprintf(head,
+         "POST /result HTTP/1.1\r\nHost: h\r\n"
+         "Content-Type: multipart/form-data; boundary=7f3b9e2a\r\n"
+         "Content-Length: %u\r\n\r\n", mlen);
+ up_set_wire(head, up_body, mlen);
+ if (up_exchange("k5-result-bad-target")) return 1;
+ UPC(up_contains("\"status\":\"fail\""));
+ UPC(up_contains("TARGET_MISMATCH"));
+
+ /* K5-7: the frozen uBootKit main.js posts only auto_reboot; the
+	 * default target partition (2) must complete the continue contract. */
+ {
+  static const char mainjs_body[] =
+   "--7f3b9e2a\r\n"
+   "Content-Disposition: form-data; name=\"auto_reboot\"\r\n\r\n"
+   "false\r\n--7f3b9e2a--\r\n";
+  sprintf(head,
+          "POST /result HTTP/1.1\r\nHost: h\r\n"
+          "Content-Type: multipart/form-data; boundary=7f3b9e2a\r\n"
+          "Content-Length: %u\r\n\r\n",
+          (u32)(sizeof(mainjs_body) - 1));
+  up_set_wire(head, (const u8 *)mainjs_body, (u32)(sizeof(mainjs_body) - 1));
+ }
+ if (up_exchange("k5-result-mainjs-default")) return 1;
+ UPC(up_contains("\"status\":\"success\""));
+ UPC(up_contains("\"target_partition\":2"));
+ UPC(up_contains("\"reboot\":false"));
+
+ /* K5-6: repartition mode plans against the proposed layout (plan-only). */
+ mlen = up_build_result_form("repartition", "2", "2048,2048,1024");
+ sprintf(head,
+         "POST /result HTTP/1.1\r\nHost: h\r\n"
+         "Content-Type: multipart/form-data; boundary=7f3b9e2a\r\n"
+         "Content-Length: %u\r\n\r\n", mlen);
+ up_set_wire(head, up_body, mlen);
+ if (up_exchange("k5-result-repartition")) return 1;
+ UPC(up_contains("\"status\":\"success\""));
+ UPC(up_contains("\"mode\":\"repartition\""));
+ UPC(up_contains("\"proposed\":true"));
+ UPC(up_contains("\"start_lba\":16"));
+ UPC(up_contains("\"mb\":2048"));
+ UPC(up_contains("\"mb\":1024"));
 
  /* 2. Truncated body (FIN before Content-Length bytes arrived). */
  mlen = up_build_multipart("XBOUND123", "vmlinux.oct3-mp",

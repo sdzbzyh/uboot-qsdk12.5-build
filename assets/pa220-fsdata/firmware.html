@@ -1,6 +1,8 @@
 <!DOCTYPE HTML>
 <!--
- * PA-220 firmware upload page (K4: RAM receive/validate loop).
+ * PA-220 firmware install page (K4: RAM receive/validate loop; K5:
+ * dry-run plan via POST /result, uBootKit continue DOM contract:
+ * resultSuccess/result-success-info + continueBtn/updateRebootBtn).
  * Markup follows the uBootKit upload-page DOM contract consumed by
  * main.js UnifiedUploadManager (appInit('firmware')).  SPDX-License-Identifier: GPL-2.0+
 -->
@@ -51,9 +53,18 @@
 								</div>
 							</div>
 
-							<div id="uploadSuccess" style="display: none;">
-								<div id="upload-success-info" class="result-info"></div>
+						<div id="uploadSuccess" style="display: none;">
+							<div id="upload-success-info" class="result-info"></div>
+							<div class="continue-hint" data-i18n="common.upgrade_hint"></div>
+							<div class="upload-success-actions">
+								<button type="button" id="continueBtn" class="button" data-i18n="common.update"></button>
+								<button type="button" id="updateRebootBtn" class="button" data-i18n="common.update_reboot" style="display: none;"></button>
 							</div>
+						</div>
+
+						<div id="resultSuccess" class="result-success" style="display: none;">
+							<div id="result-success-info" class="result-info"></div>
+						</div>
 
 							<div id="loadingSpinner" style="display: none;">
 								<div class="spinner"></div>

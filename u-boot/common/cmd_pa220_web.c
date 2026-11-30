@@ -163,6 +163,8 @@ static u32 pa220_web_request_deadline;
 #define PA220_WEB_UPLOAD_MIN_ADDR   0x00100000ULL
 static u8 pa220_web_drain_active;
 static u32 pa220_web_drain_remaining;
+/* Body sink mode: 0 = count-only drain, 1 = upload file sink, 2 = small
+ * form-field capture for POST /result. */
 static u8 pa220_web_upload_active;
 static u32 pa220_web_upload_expected;
 static u8 pa220_web_upload_boundary[70];
@@ -174,6 +176,575 @@ static u8 pa220_web_upload_image;
 static u8 pa220_web_upload_fail_type;
 static u32 pa220_web_upload_bytes;
 static char pa220_web_upload_name[HTTP_HANDLER_TEXT_MAX];
+
+/* K5: validated upload outcome persists across the per-connection reset so
+ * the separate POST /result connection can plan against it.  The payload
+ * bytes stay in the RAM receive area until the next upload or a reboot. */
+static u8 pa220_web_install_valid;
+static u8 *pa220_web_install_base;
+static u32 pa220_web_install_bytes;
+static u8 pa220_web_install_image;
+static char pa220_web_install_name[HTTP_HANDLER_TEXT_MAX];
+
+/* K5 install planning (P8 dry-run): parse + read-only inventory +
+ * manifest-gated plan.  The planner library (board/octeon/pa220) is
+ * stdint-clean and compiles in host harnesses; only the MMC reader is
+ * device-only.  No storage-write path exists anywhere in this layer. */
+#include <stdarg.h>
+#include <pa220_image.h>
+#include <pa220_partition.h>
+#include <pa220_install_plan.h>
+
+#define PA220_WEB_RESULT_CAPTURE_MAX 4096
+static u8 pa220_web_result_capture[PA220_WEB_RESULT_CAPTURE_MAX];
+
+static char pa220_web_json_buf[4096];
+
+static const char *pa220_web_ci_find(const char *hay, u16 hay_len,
+				     const char *needle);
+
+struct pa220_web_form_fields {
+	char auto_reboot[16];
+	char mode[16];
+	char target[16];
+	char sizes[128];
+};
+
+#ifndef PA220_WEB_HOST_TEST
+#include <mmc.h>
+struct pa220_web_mmc_reader {
+	block_dev_desc_t *desc;
+};
+
+static int pa220_web_mmc_read_sector(void *ctx, uint64_t lba,
+				     uint8_t sector[512])
+{
+	struct pa220_web_mmc_reader *reader = ctx;
+	block_dev_desc_t *desc = reader->desc;
+
+	if (!desc || desc->blksz != 512 || !desc->block_read ||
+	    lba >= (uint64_t)desc->lba)
+		return -1;
+	return desc->block_read(desc->dev, (lbaint_t)lba, 1, sector) == 1 ?
+	       0 : -1;
+}
+
+static int pa220_web_storage_scan(struct pa220_partition_table *out)
+{
+	struct pa220_web_mmc_reader reader;
+	struct mmc *mmc;
+	block_dev_desc_t *desc;
+
+	mmc = find_mmc_device(0);
+	if (!mmc || mmc_init(mmc))
+		return -1;
+	desc = mmc_get_dev(0);
+	if (!desc || desc->type == DEV_TYPE_UNKNOWN || desc->blksz != 512)
+		return -1;
+	reader.desc = desc;
+	return pa220_partition_scan(pa220_web_mmc_read_sector, &reader,
+				    (uint64_t)desc->lba, out);
+}
+#else
+extern int pa220_host_storage_scan(struct pa220_partition_table *out);
+
+static int pa220_web_storage_scan(struct pa220_partition_table *out)
+{
+	return pa220_host_storage_scan(out);
+}
+#endif
+
+/* Reviewed install manifest v1 (see reports/pa220/K5).  APPROVED is only
+ * asserted after the canonical policy string matches the digest pinned
+ * below; editing any policy field without updating the pin fails closed. */
+static const struct pa220_install_manifest pa220_web_manifest = {
+	.state = PA220_MANIFEST_PRESENT_UNREVIEWED,
+	.board_type = 20021,
+	.component_count = 1,
+	.manifest_id = "pa220-web-install-v1",
+	.components = {
+		{
+			.name = "firmware",
+			.format_mask = PA220_PLAN_FORMAT_OCTEON |
+				       PA220_PLAN_FORMAT_UIMAGE |
+				       PA220_PLAN_FORMAT_FIT |
+				       PA220_PLAN_FORMAT_ELF32 |
+				       PA220_PLAN_FORMAT_ELF64,
+			.allowed_kind_mask = PA220_PLAN_KIND_PRIMARY |
+					     PA220_PLAN_KIND_LOGICAL |
+					     PA220_PLAN_KIND_GPT,
+			.allowed_mbr_type = 0x83,
+			.gpt_type_guid = {0},
+			.min_bytes = 65536,
+			.max_bytes = 4294967296ULL,
+		},
+	},
+};
+
+static u64 pa220_web_fnv1a(const char *s)
+{
+	u64 h = 0xcbf29ce484222325ULL;
+
+	while (*s) {
+		h ^= (u8)*s++;
+		h *= 0x100000001b3ULL;
+	}
+	return h;
+}
+
+static u8 pa220_web_manifest_approved(struct pa220_install_manifest *m)
+{
+	char canon[160];
+	u64 h;
+
+	if (!m || m->component_count != 1 || !m->components[0].name[0])
+		return 0;
+	snprintf(canon, sizeof(canon), "%s|%u|%u|%s|0x%x|0x%x|0x%02x|%llu|%llu",
+		 m->manifest_id, m->board_type, m->component_count,
+		 m->components[0].name, m->components[0].format_mask,
+		 m->components[0].allowed_kind_mask,
+		 m->components[0].allowed_mbr_type,
+		 (unsigned long long)m->components[0].min_bytes,
+		 (unsigned long long)m->components[0].max_bytes);
+	h = pa220_web_fnv1a(canon);
+	if (h != 0xe12e3c06dd35161aULL)
+		return 0;
+	m->state = PA220_MANIFEST_APPROVED;
+	return 1;
+}
+
+/* Bounded JSON text append; n never exceeds cap. */
+static u32 pa220_web_json_append(char *buf, u32 cap, u32 n, const char *fmt,
+				 ...)
+{
+	va_list ap;
+	int written;
+
+	if (n >= cap)
+		return n;
+	va_start(ap, fmt);
+	written = vsnprintf(buf + n, cap - n, fmt, ap);
+	va_end(ap);
+	if (written < 0)
+		return n;
+	if ((u32)written >= cap - n)
+		return cap - 1;
+	return n + (u32)written;
+}
+
+static u32 pa220_web_json_string(char *buf, u32 cap, u32 n, const char *s)
+{
+	if (n + 2 >= cap)
+		return cap - 1;
+	buf[n++] = '"';
+	while (*s && n + 6 < cap) {
+		u8 c = (u8)*s++;
+
+		if (c == '"' || c == '\\') {
+			buf[n++] = '\\';
+			buf[n++] = (char)c;
+		} else if (c < 0x20) {
+			n += pa220_web_json_append(buf, cap, n, "\\u%04x", c);
+		} else {
+			buf[n++] = (char)c;
+		}
+	}
+	buf[n++] = '"';
+	return n;
+}
+
+static u32 pa220_web_format_mask(enum pa220_image_format f)
+{
+	switch (f) {
+	case PA220_IMAGE_OCTEON_BOOTLOADER: return PA220_PLAN_FORMAT_OCTEON;
+	case PA220_IMAGE_LEGACY_UIMAGE: return PA220_PLAN_FORMAT_UIMAGE;
+	case PA220_IMAGE_FIT_FDT: return PA220_PLAN_FORMAT_FIT;
+	case PA220_IMAGE_ELF32: return PA220_PLAN_FORMAT_ELF32;
+	case PA220_IMAGE_ELF64: return PA220_PLAN_FORMAT_ELF64;
+	default: return 0;
+	}
+}
+
+/* Proposed layout for the repartition option (plan-only; nothing is ever
+ * written by this build).  sizes = comma separated MB values, 1..4 primary
+ * Linux (0x83) partitions on the DOS/MBR layout, first start LBA 16 like
+ * the factory table. */
+static int pa220_web_build_repartition_table(const char *sizes, u64 capacity,
+	struct pa220_partition_table *out)
+{
+	u64 start = 16;
+	u32 count = 0;
+	const char *p = sizes;
+
+	memset(out, 0, sizeof(*out));
+	out->status = PA220_PT_OK;
+	out->format = PA220_PT_DOS_MBR;
+	out->capacity = capacity;
+	if (!sizes || !capacity)
+		return -1;
+	while (*p && count < 4) {
+		u64 mb = 0;
+		u64 sectors;
+
+		while (*p >= '0' && *p <= '9') {
+			mb = mb * 10ULL + (u64)(*p - '0');
+			if (mb > 4294967295ULL)
+				return -1;
+			p++;
+		}
+		if (!mb)
+			return -1;
+		sectors = mb * 2048ULL; /* 1 MB = 2048 sectors of 512B */
+		if (start + sectors > capacity || count >= PA220_PART_MAX)
+			return -1;
+		out->parts[count].index = count + 1;
+		out->parts[count].kind = PA220_PART_PRIMARY;
+		out->parts[count].type = 0x83;
+		out->parts[count].start_lba = start;
+		out->parts[count].sectors = sectors;
+		start += sectors + 8;
+		count++;
+		if (*p == ',')
+			p++;
+		else
+			break;
+	}
+	if (!count || *p)
+		return -1;
+	out->count = count;
+	return 0;
+}
+
+/* Iterate name/value pairs of a captured small multipart form body
+ * (POST /result).  Values are bounded text; binary parts are not expected
+ * and simply yield truncated values. */
+static void pa220_web_parse_form_fields(const u8 *body, u32 len,
+					struct pa220_web_form_fields *f)
+{
+	char boundary[70];
+	u16 blen = pa220_web_upload_boundary_len;
+	u32 pos = 0;
+
+	memset(f, 0, sizeof(*f));
+	if (!body || !blen || blen >= sizeof(boundary))
+		return;
+	memcpy(boundary, pa220_web_upload_boundary, blen);
+	boundary[blen] = '\0';
+	while (pos + (u32)blen + 2U <= len) {
+		u32 limit, hdr_end, part_start, part_end, scan, vstart;
+		const char *fn;
+		char *dest = NULL;
+		u32 dest_cap = 0;
+
+		/* opening delimiter: "--" boundary */
+		while (pos + (u32)blen + 2U <= len &&
+		       !(body[pos] == '-' && body[pos + 1] == '-' &&
+			 !memcmp(body + pos + 2, boundary, blen)))
+			pos++;
+		if (pos + (u32)blen + 2U > len)
+			break;
+		pos += (u32)blen + 2U;
+		if (pos + 2U <= len && body[pos] == '-' && body[pos + 1] == '-')
+			break; /* closing delimiter */
+		if (pos + 2U <= len && body[pos] == '\r' &&
+		    body[pos + 1] == '\n')
+			pos += 2;
+		part_start = pos;
+		/* part header ends at the first CRLFCRLF (bounded 2KB) */
+		limit = part_start + 2048U;
+		if (limit > len)
+			limit = len;
+		for (scan = part_start; scan + 4U <= limit; scan++)
+			if (body[scan] == '\r' && body[scan + 1] == '\n' &&
+			    body[scan + 2] == '\r' && body[scan + 3] == '\n')
+				break;
+		if (scan + 4U > limit)
+			break;
+		hdr_end = scan + 4U;
+		fn = pa220_web_ci_find((const char *)body + part_start,
+				       (u16)(hdr_end - part_start), "name=\"");
+		if (!fn) {
+			pos = hdr_end;
+			continue;
+		}
+		fn += 6;
+		if (!memcmp(fn, "auto_reboot", 11) && fn[11] == '"') {
+			dest = f->auto_reboot;
+			dest_cap = sizeof(f->auto_reboot);
+		} else if (!memcmp(fn, "mode", 4) && fn[4] == '"') {
+			dest = f->mode;
+			dest_cap = sizeof(f->mode);
+		} else if (!memcmp(fn, "target", 6) && fn[6] == '"') {
+			dest = f->target;
+			dest_cap = sizeof(f->target);
+		} else if (!memcmp(fn, "sizes", 5) && fn[5] == '"') {
+			dest = f->sizes;
+			dest_cap = sizeof(f->sizes);
+		}
+		/* value runs to the next CRLF--boundary */
+		vstart = hdr_end;
+		part_end = len;
+		for (scan = vstart; scan + (u32)blen + 4U <= len; scan++)
+			if (body[scan] == '\r' && body[scan + 1] == '\n' &&
+			    body[scan + 2] == '-' && body[scan + 3] == '-' &&
+			    !memcmp(body + scan + 4, boundary, blen)) {
+				part_end = scan;
+				break;
+			}
+		if (part_end > vstart && dest) {
+			u32 n = 0;
+
+			while (vstart < part_end && n + 1 < dest_cap)
+				dest[n++] = (char)body[vstart++];
+			dest[n] = '\0';
+		}
+		pos = part_end;
+	}
+}
+
+/* Serve a web-layer buffer as a streamed response body (K2 body source). */
+static int pa220_web_build_buffered_response(const struct http_request *request,
+					     int status, const char *type,
+					     const char *body, u32 body_len)
+{
+	u16 len = 0;
+
+	pa220_web_response_len = 0;
+	pa220_web_response_off = 0;
+	pa220_web_body_data = NULL;
+	pa220_web_body_len = 0;
+	pa220_web_body_off = 0;
+	if (http_handler_build_header(request, status, type, NULL, body_len, 0,
+				      pa220_web_response,
+				      sizeof(pa220_web_response), &len))
+		return -1;
+	pa220_web_response_len = len;
+	pa220_web_body_data = (const u8 *)body;
+	pa220_web_body_len = body_len;
+	pa220_web_response_ready = 1;
+	return 0;
+}
+
+static int pa220_web_build_fail_json(const char *type, const char *message)
+{
+	u32 n = 0;
+
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  "{\"status\":\"fail\",\"info\":{\"type\":");
+	n = pa220_web_json_string(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, type);
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  ",\"message\":");
+	n = pa220_web_json_string(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, message);
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, "}}");
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 pa220_web_json_buf, n);
+}
+
+/* GET /api/storage: live read-only partition inventory for the install
+ * options UI. */
+static int pa220_web_build_storage_response(void)
+{
+	struct pa220_partition_table table;
+	u32 n = 0;
+	u32 i;
+
+	if (pa220_web_storage_scan(&table) || table.status != PA220_PT_OK) {
+		return pa220_web_build_fail_json("storage_unavailable",
+						 "partition inventory unreadable");
+	}
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  "{\"status\":\"success\",\"info\":{"
+				  "\"capacity_sectors\":%llu,\"format\":\"%s\","
+				  "\"partitions\":[",
+				  (unsigned long long)table.capacity,
+				  table.format == PA220_PT_DOS_MBR ?
+				  "DOS/MBR" : "GPT");
+	for (i = 0; i < table.count && i < PA220_PART_MAX; i++) {
+		const struct pa220_partition *p = &table.parts[i];
+
+		if (i)
+			n = pa220_web_json_append(pa220_web_json_buf,
+						  sizeof(pa220_web_json_buf),
+						  n, ",");
+		n = pa220_web_json_append(pa220_web_json_buf,
+					  sizeof(pa220_web_json_buf), n,
+					  "{\"index\":%u,\"kind\":\"%s\","
+					  "\"type\":\"0x%02x\",\"start_lba\":%llu,"
+					  "\"sectors\":%llu,\"mb\":%llu}",
+					  p->index,
+					  p->kind == PA220_PART_PRIMARY ?
+					  "PRIMARY" :
+					  p->kind == PA220_PART_LOGICAL ?
+					  "LOGICAL" : "GPT",
+					  p->type,
+					  (unsigned long long)p->start_lba,
+					  (unsigned long long)p->sectors,
+					  (unsigned long long)
+					  (p->sectors / 2048ULL));
+	}
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, "]}]");
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 pa220_web_json_buf, n);
+}
+
+/* POST /result: uBootKit continue-step contract carrying the PA-220 dry-run
+ * install plan.  Parses the captured form fields, re-validates the uploaded
+ * image, scans the live inventory (or builds the proposed repartition
+ * layout), and runs the manifest-gated planner.  Nothing is written. */
+static int pa220_web_build_result_response(void)
+{
+	struct pa220_web_form_fields fields;
+	struct pa220_install_manifest manifest = pa220_web_manifest;
+	struct pa220_partition_table live, plan_table;
+	struct pa220_image_info image;
+	struct pa220_plan_component comp;
+	struct pa220_target_selection selection;
+	struct pa220_install_plan plan;
+	enum pa220_plan_status status;
+	u32 target = 0, i, n = 0;
+	int repartition = 0;
+	u64 capacity;
+
+	if (!pa220_web_install_valid || !pa220_web_install_base ||
+	    !pa220_web_install_bytes)
+		return pa220_web_build_fail_json("unknown",
+						 "no validated upload in RAM");
+	pa220_web_parse_form_fields(pa220_web_result_capture,
+				    pa220_web_upload_received, &fields);
+	if (strcmp(fields.mode, "repartition") == 0)
+		repartition = 1;
+	for (i = 0; fields.target[i]; i++) {
+		if (fields.target[i] < '0' || fields.target[i] > '9')
+			return pa220_web_build_fail_json("unknown",
+							 "invalid target partition");
+		target = target * 10U + (u32)(fields.target[i] - '0');
+	}
+	/* The frozen uBootKit main.js posts only auto_reboot; an absent
+	 * target selects the default firmware partition (2).  The dry-run
+	 * plan names it explicitly before any write is ever authorised. */
+	if (!target)
+		target = 2;
+	if (pa220_image_parse((const uint8_t *)pa220_web_install_base,
+			      (uint64_t)pa220_web_install_bytes, &image))
+		return pa220_web_build_fail_json("unknown",
+						 "uploaded image failed validation");
+	if (!pa220_web_manifest_approved(&manifest))
+		return pa220_web_build_fail_json("unknown",
+						 "no approved install manifest");
+	if (pa220_web_storage_scan(&live) || live.status != PA220_PT_OK)
+		return pa220_web_build_fail_json("storage_unavailable",
+						 "partition inventory unreadable");
+	capacity = live.capacity;
+	if (repartition) {
+		if (pa220_web_build_repartition_table(fields.sizes, capacity,
+						      &plan_table))
+			return pa220_web_build_fail_json("unknown",
+							 "invalid repartition layout");
+	} else {
+		plan_table = live;
+	}
+
+	memset(&comp, 0, sizeof(comp));
+	memcpy(comp.name, "firmware", sizeof("firmware"));
+	comp.format_mask = pa220_web_format_mask(image.format);
+	comp.source_offset = (image.format == PA220_IMAGE_LEGACY_UIMAGE ||
+			      image.format == PA220_IMAGE_OCTEON_BOOTLOADER) ?
+			     image.header_size : 0;
+	comp.size_bytes = (image.format == PA220_IMAGE_LEGACY_UIMAGE ||
+			   image.format == PA220_IMAGE_OCTEON_BOOTLOADER) ?
+			  image.payload_size : image.total_size;
+	comp.integrity_verified = 1;
+	memset(&selection, 0, sizeof(selection));
+	memcpy(selection.component_name, "firmware", sizeof("firmware"));
+	selection.partition_index = target;
+
+	status = pa220_install_plan_build(&manifest, &plan_table,
+					  comp.size_bytes, &comp, 1,
+					  &selection, 1, &plan);
+	if (status != PA220_PLAN_OK)
+		return pa220_web_build_fail_json("unknown",
+						 pa220_plan_status_name(status));
+
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  "{\"status\":\"success\",\"info\":{\"name\":");
+	n = pa220_web_json_string(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  pa220_web_install_name[0] ?
+				  pa220_web_install_name : "firmware.bin");
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  ",\"size\":%u,\"type\":\"%s\",\"reboot\":false,"
+				  "\"install\":{\"manifest\":\"%s\",\"mode\":\"%s\","
+				  "\"board_compatible\":%u,\"crc_valid\":%u,"
+				  "\"capacity_sectors\":%llu,"
+				  "\"target_partition\":%u,"
+				  "\"target_start_lba\":%llu,"
+				  "\"target_sectors\":%llu,"
+				  "\"required_sectors\":%llu,"
+				  "\"source_offset\":%llu,\"source_size\":%llu",
+				  pa220_web_install_bytes,
+				  pa220_image_format_name(image.format),
+				  manifest.manifest_id,
+				  repartition ? "repartition" : "existing",
+				  image.board_compatible,
+				  image.crc_valid,
+				  (unsigned long long)capacity,
+				  plan.items[0].partition_index,
+				  (unsigned long long)
+				  plan.items[0].target_start_lba,
+				  (unsigned long long)
+				  plan.items[0].target_sectors,
+				  (unsigned long long)
+				  plan.items[0].required_sectors,
+				  (unsigned long long)
+				  plan.items[0].source_offset,
+				  (unsigned long long)
+				  plan.items[0].source_size);
+	if (repartition) {
+		n = pa220_web_json_append(pa220_web_json_buf,
+					  sizeof(pa220_web_json_buf), n,
+					  ",\"repartition\":{\"proposed\":true,"
+					  "\"parts\":[");
+		for (i = 0; i < plan_table.count; i++) {
+			const struct pa220_partition *p =
+				&plan_table.parts[i];
+
+			if (i)
+				n = pa220_web_json_append(pa220_web_json_buf,
+					sizeof(pa220_web_json_buf), n, ",");
+			n = pa220_web_json_append(pa220_web_json_buf,
+				sizeof(pa220_web_json_buf), n,
+				"{\"index\":%u,\"start_lba\":%llu,"
+				"\"sectors\":%llu,\"mb\":%llu}",
+				p->index,
+				(unsigned long long)p->start_lba,
+				(unsigned long long)p->sectors,
+				(unsigned long long)(p->sectors / 2048ULL));
+		}
+		n = pa220_web_json_append(pa220_web_json_buf,
+					  sizeof(pa220_web_json_buf), n,
+					  "]}");
+	} else {
+		n = pa220_web_json_append(pa220_web_json_buf,
+					  sizeof(pa220_web_json_buf), n,
+					  ",\"repartition\":null");
+	}
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, "}}}");
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 pa220_web_json_buf, n);
+}
 
 #ifdef PA220_WEB_HOST_TEST
 /* Host fixtures reserve a plain buffer; see tests/host/http_lifecycle. */
@@ -365,6 +936,38 @@ static int pa220_web_build_413_response(void)
 	return 0;
 }
 
+/* K5: 405 for web-owned resources; the Allow list comes from the shared
+ * header builder, which knows the per-URI method surface. */
+static int pa220_web_build_method_error(const struct http_request *request,
+					int status)
+{
+	static const char body[] = "method not allowed\n";
+	int head_only = request && !memcmp(request->method, "HEAD", 4) &&
+			request->method[4] == '\0';
+	u16 len = 0;
+
+	pa220_web_response_len = 0;
+	pa220_web_response_off = 0;
+	pa220_web_body_data = NULL;
+	pa220_web_body_len = 0;
+	pa220_web_body_off = 0;
+	if (http_handler_build_header(request, status,
+				      "text/plain; charset=utf-8",
+				      NULL, sizeof(body) - 1, head_only,
+				      pa220_web_response,
+				      sizeof(pa220_web_response), &len))
+		return -1;
+	pa220_web_response_len = len;
+	if (!head_only) {
+		memcpy(pa220_web_response + len, body, sizeof(body) - 1);
+		pa220_web_response_len =
+			(u16)(len + (u16)(sizeof(body) - 1));
+	}
+	pa220_web_response_ready = 1;
+	pa220_web_response_off = 0;
+	return 0;
+}
+
 static u8 pa220_web_lower(u8 c)
 {
 	return (c >= 'A' && c <= 'Z') ? (u8)(c + 32) : c;
@@ -513,6 +1116,14 @@ static void pa220_web_upload_finish(void)
 	pa220_web_upload_image = elf;
 	pa220_web_upload_result = 1;
 	pa220_web_upload_fail_type = 0;
+	/* K5: persist the validated payload across connections so the
+	 * separate POST /result exchange can plan against it. */
+	pa220_web_install_valid = 1;
+	pa220_web_install_base = pa220_web_upload_base;
+	pa220_web_install_bytes = file_size;
+	pa220_web_install_image = elf;
+	memcpy(pa220_web_install_name, pa220_web_upload_name,
+	       sizeof(pa220_web_install_name));
 }
 
 /*
@@ -526,8 +1137,25 @@ static int pa220_web_upload_begin(const struct http_request *q)
 
 	pa220_web_upload_state_clear();
 	pa220_web_upload_expected = cl;
-	if (!q || memcmp(q->method, "POST", 4) || q->method[4] ||
-	    pa220_web_request_uri_len(q) != 7 || memcmp(q->uri, "/upload", 7))
+	if (!q || memcmp(q->method, "POST", 4) || q->method[4])
+		return 0; /* null drain: count bytes, no sink */
+	if (pa220_web_request_uri_len(q) == 12 &&
+	    !memcmp(q->uri, "/api/storage", 12))
+		return 0; /* GET-only resource; the dispatcher answers 405 */
+
+	/* K5: POST /result captures its small multipart form fields; the
+	 * install plan is built after the drain completes. */
+	if (pa220_web_request_uri_len(q) == 7 &&
+	    !memcmp(q->uri, "/result", 7)) {
+		pa220_web_upload_active = 2;
+		pa220_web_upload_extract_boundary(q);
+		if (cl > PA220_WEB_RESULT_CAPTURE_MAX)
+			return -1; /* 413: form capture overflow */
+		pa220_web_upload_base = pa220_web_result_capture;
+		return 0;
+	}
+	if (pa220_web_request_uri_len(q) != 7 ||
+	    memcmp(q->uri, "/upload", 7))
 		return 0; /* null drain: count bytes, no RAM sink */
 
 	pa220_web_upload_active = 1;
@@ -569,7 +1197,7 @@ static void pa220_web_drain_chunk(const u8 *data, u16 len, u32 now)
 	if (pa220_web_drain_remaining)
 		return;
 	pa220_web_drain_active = 0;
-	if (pa220_web_upload_active)
+	if (pa220_web_upload_active == 1)
 		pa220_web_upload_finish();
 	(void)pa220_web_build_request_response();
 }
@@ -641,6 +1269,27 @@ static int pa220_web_build_request_response(void)
 	const struct pa220_fsdata_asset *asset;
 	struct http_request *q = &pa220_web_parser.request;
 	u16 uri_len = pa220_web_request_uri_len(q);
+
+	/* K5: web-owned install resources.  Method surface is enforced
+	 * here; anything else falls through to the dynamic handler. */
+	if (uri_len == 7 && !memcmp(q->uri, "/result", 7)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_result_response())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	if (uri_len == 12 && !memcmp(q->uri, "/api/storage", 12)) {
+		if (memcmp(q->method, "GET", 3) || q->method[3]) {
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_storage_response())
+			return pa220_web_build_error_response();
+		return 0;
+	}
 
 	if (http_handler_get_device_info(&pa220_web_info))
 		memset(&pa220_web_info, 0, sizeof(pa220_web_info));
@@ -783,8 +1432,12 @@ static void pa220_web_service_http_rx(u32 now)
 	    pa220_web_request_started) {
 		if (pa220_web_drain_active) {
 			pa220_web_drain_active = 0;
-			if (pa220_web_upload_active) {
+			if (pa220_web_upload_active == 1) {
 				pa220_web_upload_finish();
+				(void)pa220_web_build_request_response();
+				return;
+			}
+			if (pa220_web_upload_active == 2) {
 				(void)pa220_web_build_request_response();
 				return;
 			}

@@ -275,3 +275,10 @@
 - Web UI 以 uBootKit 固定基线 `chenxin527/uboot-qsdk12.5-build@9ce315735ac88fd0a7c7697bc527a8616ed0a972` 的 fsdata 资产为同款移植来源（GPL-2.0），服务端须支持 gzip 静态资源与多分段响应；研究与方案见 [UI-PARITY-SOURCE-STUDY.md](ui-reference/UI-PARITY-SOURCE-STUDY.md)。视觉同款不等于开放未审查写端点：webterm/exec、env set/reset、mac set、reboot、backup 写入等仍按独立阶段审查启用，对应 UI 项显示为禁用/未开放。
 - eMMC 安装 UX 为 P8 竣工范围：解析/dry-run/manifest 确认流 + 用户选项（重分区与否、分区大小、安装位置）+ 不重分区时的正确分区引导；执行需逐项授权。
 - 状态：计划已更新；K1（P9-1）进行中。
+
+## D-034：uBootKit continue 契约移植与默认安装位置（2026-11-30）
+
+- 以 uBootKit 固定基线 `u-boot-2016/failsafe/modules/upgrade.c@9ce31573`（GPL-2.0，MediaTek 原件 + chenxin527 修改）为 /result 契约来源：`POST /result` 返回 `application/json`，成功体 `{"status":"success","info":{"reboot":<bool>}}`，失败体 `{"status":"fail","info":{"type":...}}`；`auto_reboot` 字段仅在接受字面值 `"true"` 时置位。PA-220 K5 dry-run 在 info 内追加计划字段（target_partition/required_sectors/repartition 等）且恒 `reboot:false`——信息超集、决策字段语义不变。
+- 冻结的 uBootKit `main.js`（SHA-256 固定）`continue(false)` 流程仅提交 `auto_reboot` 一个字段，不含 target/mode/sizes；据此 PA-220 后端将**缺省 target 视为默认固件分区 2**（P7-3A 实况 0x83、8000064 sectors），dry-run 计划中显式回显 `target_partition:2`，不隐式执行任何写入。mode 缺省为 existing；sizes 仅在 mode=repartition 时解析。
+- firmware.html 按 `main.js` `cacheElements()` 的 DOM id 契约补齐 K5 区块：`resultSuccess`/`result-success-info`（continue 成功展示 + `flashing.msg.continue` 提示）、`continueBtn`（common.update）/`updateRebootBtn`（common.update_reboot，默认隐藏）。main.js 自身按 `appInit('firmware')` 整体重渲染上传页 DOM，静态区块为同款形状后备。
+- 测试基建：`tests/host/http_lifecycle/include/mmc.h` 为宿主 shim（no-op stub），使 cmd_pa220_web.c 的设备侧存储扫描分支在裸编译（无 PA220_WEB_HOST_TEST）下可编译可链接——延续 K4 "shim 头 + 自包含设备分支" 的 harness 模式；行为级验证仍走 test_upload.c 的 `PA220_WEB_HOST_TEST` fixture。cli-hooks 沿用 K4 裸编译 cmd（不加 `-DPA220_WEB_HOST_TEST`）。

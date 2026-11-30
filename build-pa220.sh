@@ -124,6 +124,10 @@ python3 "$ROOT_DIR/scripts/generate-pa220-ubootenter-hook-patch.py" \
 python3 "$ROOT_DIR/scripts/generate-pa220-fsdata-makefile-patch.py" \
     --source-root "$PA220_SOURCE_ROOT" \
     --output "$PATCH_DIR/0013-pa220-fsdata-makefile.patch"
+# Verify the K5 install-planner object line in the board Makefile (0014).
+python3 "$ROOT_DIR/scripts/generate-pa220-install-makefile-patch.py" \
+    --source-root "$PA220_SOURCE_ROOT" \
+    --output "$PATCH_DIR/0014-pa220-install-plan-makefile.patch"
 
 # Generate the P4-6 command-dispatch extension after the P5-2C pa220 web command patch.
 mkdir -p "$ROOT_DIR/reports/pa220/P4-6"

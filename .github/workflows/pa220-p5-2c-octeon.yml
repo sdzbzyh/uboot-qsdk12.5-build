@@ -11,6 +11,11 @@ on:
       - 'scripts/generate-pa220-p5-2c-makefile-patch.py'
       - 'scripts/generate-pa220-fsdata.py'
       - 'scripts/generate-pa220-fsdata-makefile-patch.py'
+      - 'scripts/generate-pa220-install-makefile-patch.py'
+      - 'u-boot/board/octeon/pa220/**'
+      - 'u-boot/include/pa220_image.h'
+      - 'u-boot/include/pa220_partition.h'
+      - 'u-boot/include/pa220_install_plan.h'
       - 'assets/pa220-fsdata/**'
       - 'scripts/generate-pa220-p4-6-dhcpd-command-patch.py'
       - 'scripts/generate-pa220-ubootenter-hook-patch.py'
@@ -108,7 +113,7 @@ jobs:
             test -s "$U/System-octeon_pa220.map"
             test -s "$U/u-boot-octeon_pa220.bin"
             echo "CHECK object-loop"
-            for O in common/cmd_pa220_web net/tcp net/tcp_ipv4_tx net/http_request net/http_handler net/http_handler_uboot net/pa220_dhcpd_core net/pa220_dhcpd_adapter net/pa220_ubootenter net/pa220_fsdata; do
+            for O in common/cmd_pa220_web net/tcp net/tcp_ipv4_tx net/http_request net/http_handler net/http_handler_uboot net/pa220_dhcpd_core net/pa220_dhcpd_adapter net/pa220_ubootenter net/pa220_fsdata board/octeon/pa220/pa220_image board/octeon/pa220/pa220_partition board/octeon/pa220/pa220_install_plan; do
               test -s "$U/$O.o"
               "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-readelf" -h "$U/$O.o" > "$R/$(basename "$O")-elf-header.txt"
               "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-nm" -u "$U/$O.o" > "$R/$(basename "$O")-undefined-symbols.txt"
@@ -119,6 +124,9 @@ jobs:
               "$U/net/http_request.o" "$U/net/http_handler.o" "$U/net/http_handler_uboot.o" \
               "$U/net/pa220_dhcpd_core.o" "$U/net/pa220_dhcpd_adapter.o" \
               "$U/net/pa220_ubootenter.o" "$U/net/pa220_fsdata.o" \
+              "$U/board/octeon/pa220/pa220_image.o" \
+              "$U/board/octeon/pa220/pa220_partition.o" \
+              "$U/board/octeon/pa220/pa220_install_plan.o" \
               -o "$R/20-http-dhcpd-n32.o"
             "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-readelf" -h "$R/20-http-dhcpd-n32.o" | tee "$R/21-n32-elf-header.txt"
             "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-nm" -u "$R/20-http-dhcpd-n32.o" | tee "$R/22-n32-undefined-symbols.txt"
@@ -128,8 +136,8 @@ jobs:
             test "$(wc -l < "$R/24-adapter-symbol.txt")" -eq 1
             "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-readelf" -h "$U/u-boot-octeon_pa220" | tee "$R/30-final-elf-header.txt"
             "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-nm" -n "$U/u-boot-octeon_pa220" > "$R/31-final-symbols.txt"
-            grep -E ' [Tt] (do_pa220_web|tcp_core_input|tcp_core_poll|tcp_ipv4_tx_emit|http_request_parser_feed|http_handler_build|pa220_dhcpd_init|pa220_dhcpd_process|pa220_dhcpd_expire|pa220_dhcpd_validate_config|pa220_dhcpd_tx_payload_copy|pa220_fsdata_find)$' "$R/31-final-symbols.txt" | tee "$R/32-required-symbols.txt"
-            test "$(wc -l < "$R/32-required-symbols.txt")" -eq 12
+            grep -E ' [Tt] (do_pa220_web|tcp_core_input|tcp_core_poll|tcp_ipv4_tx_emit|http_request_parser_feed|http_handler_build|pa220_dhcpd_init|pa220_dhcpd_process|pa220_dhcpd_expire|pa220_dhcpd_validate_config|pa220_dhcpd_tx_payload_copy|pa220_fsdata_find|pa220_image_parse|pa220_partition_scan|pa220_install_plan_build)$' "$R/31-final-symbols.txt" | tee "$R/32-required-symbols.txt"
+            test "$(wc -l < "$R/32-required-symbols.txt")" -eq 15
             grep -E ' [Tt] (pa220_maintenance_enter_cli|pa220_maintenance_poll|pa220_maintenance_command_begin|pa220_maintenance_command_end|pa220_octeon_mgt_rx)$' "$R/31-final-symbols.txt" | tee "$R/34-cooperative-symbols.txt"
             test "$(wc -l < "$R/34-cooperative-symbols.txt")" -eq 5
             # NOTE: pa220_ubootenter_poll/window_end are intentionally NOT

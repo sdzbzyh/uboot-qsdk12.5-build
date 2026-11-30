@@ -5,10 +5,14 @@ TEST_DIR="$ROOT/tests/host/http_lifecycle"
 BUILD_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pa220-p5-2c-host.XXXXXX")
 trap 'rm -rf "$BUILD_DIR"' EXIT
 CC=${CC:-cc}
-"$CC" -std=gnu99 -Wall -Wextra -fsyntax-only \
+"$CC" -std=gnu99 -Wall -Wextra -fsyntax-only -DPA220_WEB_HOST_TEST \
+  -DPA220_IMAGE_HOST_TEST -DPA220_PARTITION_HOST_TEST -DPA220_INSTALL_PLAN_HOST_TEST \
   -I"$TEST_DIR/include" -I"$ROOT/u-boot/include" \
   "$ROOT/u-boot/common/cmd_pa220_web.c" \
-  "$ROOT/u-boot/net/http_handler_uboot.c"
+  "$ROOT/u-boot/net/http_handler_uboot.c" \
+  "$ROOT/u-boot/board/octeon/pa220/pa220_image.c" \
+  "$ROOT/u-boot/board/octeon/pa220/pa220_partition.c" \
+  "$ROOT/u-boot/board/octeon/pa220/pa220_install_plan.c"
 "$CC" --version | head -n 1
 "$CC" -std=c99 -O2 -g -Wall -Wextra \
   -I"$TEST_DIR/include" -I"$ROOT/u-boot/include" \
@@ -18,7 +22,7 @@ CC=${CC:-cc}
   "$ROOT/u-boot/net/http_handler.c" \
   -o "$BUILD_DIR/test_http_lifecycle"
 
-"$CC" -std=gnu99 -O2 -g -Wall -Wextra \
+"$CC" -std=gnu99 -O2 -g -Wall -Wextra -DPA220_IMAGE_HOST_TEST -DPA220_PARTITION_HOST_TEST -DPA220_INSTALL_PLAN_HOST_TEST  \
   -I"$TEST_DIR/include" -I"$ROOT/u-boot/include" \
   "$TEST_DIR/test_foreground.c" \
   "$ROOT/u-boot/common/cmd_pa220_web.c" \
@@ -29,8 +33,11 @@ CC=${CC:-cc}
   "$ROOT/u-boot/net/pa220_dhcpd_core.c" \
   "$ROOT/u-boot/net/pa220_dhcpd_adapter.c" \
   "$ROOT/u-boot/net/pa220_fsdata.c" \
+  "$ROOT/u-boot/board/octeon/pa220/pa220_image.c" \
+  "$ROOT/u-boot/board/octeon/pa220/pa220_partition.c" \
+  "$ROOT/u-boot/board/octeon/pa220/pa220_install_plan.c" \
   -o "$BUILD_DIR/test_foreground"
-"$CC" -std=gnu99 -O2 -g -Wall -Wextra \
+"$CC" -std=gnu99 -O2 -g -Wall -Wextra -DPA220_IMAGE_HOST_TEST -DPA220_PARTITION_HOST_TEST -DPA220_INSTALL_PLAN_HOST_TEST  \
   -I"$TEST_DIR/include" -I"$ROOT/u-boot/include" \
   "$TEST_DIR/test_service_lifecycle.c" \
   "$ROOT/u-boot/net/tcp.c" \
@@ -40,6 +47,9 @@ CC=${CC:-cc}
   "$ROOT/u-boot/net/pa220_dhcpd_core.c" \
   "$ROOT/u-boot/net/pa220_dhcpd_adapter.c" \
   "$ROOT/u-boot/net/pa220_fsdata.c" \
+  "$ROOT/u-boot/board/octeon/pa220/pa220_image.c" \
+  "$ROOT/u-boot/board/octeon/pa220/pa220_partition.c" \
+  "$ROOT/u-boot/board/octeon/pa220/pa220_install_plan.c" \
   -o "$BUILD_DIR/test_service_lifecycle"
 "$CC" -std=c99 -O2 -g -Wall -Wextra \
   -I"$TEST_DIR/include" -I"$ROOT/u-boot/include" \
@@ -48,7 +58,7 @@ CC=${CC:-cc}
   "$ROOT/u-boot/net/http_request.c" \
   "$ROOT/u-boot/net/http_handler.c" \
   -o "$BUILD_DIR/test_timewait_slot"
-"$CC" -std=gnu99 -O2 -g -Wall -Wextra \
+"$CC" -std=gnu99 -O2 -g -Wall -Wextra -DPA220_IMAGE_HOST_TEST -DPA220_PARTITION_HOST_TEST -DPA220_INSTALL_PLAN_HOST_TEST  \
   -I"$TEST_DIR/include" -I"$ROOT/u-boot/include" \
   "$TEST_DIR/test_timewait_web.c" \
   "$ROOT/u-boot/net/tcp.c" \
@@ -58,6 +68,9 @@ CC=${CC:-cc}
   "$ROOT/u-boot/net/pa220_dhcpd_core.c" \
   "$ROOT/u-boot/net/pa220_dhcpd_adapter.c" \
   "$ROOT/u-boot/net/pa220_fsdata.c" \
+  "$ROOT/u-boot/board/octeon/pa220/pa220_image.c" \
+  "$ROOT/u-boot/board/octeon/pa220/pa220_partition.c" \
+  "$ROOT/u-boot/board/octeon/pa220/pa220_install_plan.c" \
   -o "$BUILD_DIR/test_timewait_web"
 "$CC" -std=c99 -O2 -g -Wall -Wextra \
   -I"$TEST_DIR/include" -I"$ROOT/u-boot/include" \
@@ -71,7 +84,7 @@ CC=${CC:-cc}
 "$BUILD_DIR/test_timewait_slot"
 "$BUILD_DIR/test_timewait_web"
 "$BUILD_DIR/test_fsdata"
-"$CC" -std=gnu99 -O2 -g -Wall -Wextra -DPA220_WEB_HOST_TEST \
+"$CC" -std=gnu99 -O2 -g -Wall -Wextra -DPA220_IMAGE_HOST_TEST -DPA220_PARTITION_HOST_TEST -DPA220_INSTALL_PLAN_HOST_TEST  -DPA220_WEB_HOST_TEST \
   -I"$TEST_DIR/include" -I"$ROOT/u-boot/include" \
   "$TEST_DIR/test_upload.c" \
   "$ROOT/u-boot/net/tcp.c" \
@@ -81,6 +94,9 @@ CC=${CC:-cc}
   "$ROOT/u-boot/net/pa220_dhcpd_core.c" \
   "$ROOT/u-boot/net/pa220_dhcpd_adapter.c" \
   "$ROOT/u-boot/net/pa220_fsdata.c" \
+  "$ROOT/u-boot/board/octeon/pa220/pa220_image.c" \
+  "$ROOT/u-boot/board/octeon/pa220/pa220_partition.c" \
+  "$ROOT/u-boot/board/octeon/pa220/pa220_install_plan.c" \
   -o "$BUILD_DIR/test_upload"
 "$BUILD_DIR/test_upload"
 python3 "$ROOT/tests/host/pa220-network-idle/run.py"
