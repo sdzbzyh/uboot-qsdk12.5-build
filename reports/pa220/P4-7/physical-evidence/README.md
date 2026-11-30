@@ -36,4 +36,4 @@ on the experimental fix; see [active-close analysis](HTTP-ACTIVE-CLOSE-ANALYSIS.
 `p4-7-netloop-ping-fixed.pcapng` records one successful MGT ARP exchange and
 ICMP echo request/reply. The user reports the maintenance service banner after
 `ping` and a working webpage. See [ping analysis](NETLOOP-PING-FIXED-ANALYSIS.md)
-for the temporary RAM setup, scope, and outstanding environment restoration.
+for the temporary RAM setup, reported restoration, and scope.
