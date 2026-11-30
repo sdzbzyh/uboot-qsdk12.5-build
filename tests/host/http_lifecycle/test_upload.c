@@ -9,6 +9,10 @@
 #include "test_foreground.c"
 #undef eth_rx
 #undef main
+/* The eth_rx macro rename also rewrote the shim prototype; restore the
+ * declaration the dispatcher include below relies on (GCC 14 turns the
+ * implicit call into an error). */
+void eth_rx(void);
 #include "../../../u-boot/common/cmd_pa220_web.c"
 
 static unsigned up_checks, up_failures;
