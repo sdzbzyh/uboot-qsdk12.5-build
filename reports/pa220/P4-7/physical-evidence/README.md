@@ -11,8 +11,8 @@ serial-console tests. The P4-7 work status is recorded in
   PCIe GbE; interface GUID matched the selected Npcap adapter.
 - User reported `dumpcap` captured 5 packets with 0 reported drops using
   filter `udp port 67 or udp port 68`.
-- **Pending upload and analysis.** Packet count alone does not prove DORA or
-  identify which exchange was captured. Preserve the original capture bytes;
-  calculate the file SHA-256 and report actual decoded packets after receipt.
+- Original capture uploaded and decoded: [DHCP capture analysis](DHCP-CAPTURE-ANALYSIS.md).
+  The five packets are RELEASE followed by a complete DORA exchange; this was
+  captured after explicit stop/start, not during initial automatic startup.
 - Captures can contain MAC addresses, hostnames and other network metadata;
   upload only with the user's knowledge and consent.
