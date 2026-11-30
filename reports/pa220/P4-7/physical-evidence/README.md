@@ -1,0 +1,18 @@
+# P4-7 physical device evidence
+
+This directory holds user-supplied evidence from the isolated PA-220 MGT and
+serial-console tests. The P4-7 work status is recorded in
+[`../WORK-STATUS.md`](../WORK-STATUS.md).
+
+## Requested DHCP capture
+
+- Intended path: `reports/pa220/P4-7/physical-evidence/p4-7-dhcp.pcapng`
+- User reported capturing on Windows Ethernet, interface index 16, Realtek
+  PCIe GbE; interface GUID matched the selected Npcap adapter.
+- User reported `dumpcap` captured 5 packets with 0 reported drops using
+  filter `udp port 67 or udp port 68`.
+- **Pending upload and analysis.** Packet count alone does not prove DORA or
+  identify which exchange was captured. Preserve the original capture bytes;
+  calculate the file SHA-256 and report actual decoded packets after receipt.
+- Captures can contain MAC addresses, hostnames and other network metadata;
+  upload only with the user's knowledge and consent.

@@ -172,3 +172,5 @@ pa-220#
 用户完成一次重复启停和拔插：第二次 `pa220 web stop` 后 `printenv ethact ipaddr netmask ethrotate` 与前一次停止后的输出一致，即 `ethact=octrgmii0`、其余三项未定义；随后 `pa220 web start` 输出 DHCP 服务启用提示。拔插 MGT 网线后，串口记录 `Down (port 24) (AGL)`、`Up 100 Mbps Full duplex (port 24) (AGL)`，电脑仍为 `192.168.1.100` 且网页可打开。第一次启动用户报告 1000 Mbps，第二次拔插后报告 100 Mbps；速率变化的原因尚未核实。该结果支持一次启停后环境快照一致和一次链路/HTTP 恢复；并不能证明启动前的所有环境恢复或重新发生完整 DHCP DORA，用户电脑可能保留旧租约。
 
 用户通过 Windows 查询报告 `192.168.1.100/24` 所属接口为 `以太网`、ifIndex 16，Realtek PCIe GbE，状态 Up；另有 WLAN 及其他虚拟接口。Wireshark `dumpcap.exe` 位于 `D:\Program Files\Wireshark\dumpcap.exe`，`dumpcap -D` 可列出接口，但中文显示发生乱码；抓包接口必须与 Windows InterfaceGuid 核对，不能仅凭乱码猜测。后续任何释放/续租必须限定用户确认的隔离 MGT 网卡，避免影响 WLAN 或其他接口；抓包和新一轮 DHCP 尚未执行。
+
+Windows 检查确认测试接口 GUID 与 dumpcap 列表第 6 项一致；该接口 DHCPEnabled=True，DHCP server 为 `192.168.1.1`，IPv4 为 `192.168.1.100`。用户运行 Wireshark dumpcap，报告 UDP 67/68 过滤下捕获 5 包、驱动和 dumpcap 报告 0 丢包；尚未收到或解析文件，也未收到此次 release/renew 命令输出，不能据此判定抓到了完整 DORA。用户提出通过仓库上传；已准备 `reports/pa220/P4-7/physical-evidence/` 目录，等待原始 `p4-7-dhcp.pcapng`。
