@@ -36,15 +36,31 @@ jobs:
       - name: Host lifecycle, console mux, DHCP and dispatcher regressions
         shell: bash
         run: |
-          set -euo pipefail
-          bash tests/host/http_lifecycle/run.sh
-          bash tests/host/http_lifecycle/run-service-sanitized.sh
-          bash tests/host/http_lifecycle/run-timewait-sanitized.sh
-          bash tests/host/pa220_dhcpd_core/run.sh
-          bash tests/host/pa220_dhcpd_adapter/run.sh
-          sh tests/host/pa220-command-dispatch/run.sh
-          python3 tests/host/pa220-cli-hooks/run.py
-          bash tests/host/pa220-ubootenter/run.sh
+          set -uo pipefail
+          run_host_step() {
+            local label="$1"; shift
+            local log="$RUNNER_TEMP/host-$label.log"
+            if "$@" >"$log" 2>&1; then
+              echo "HOST-STEP $label: PASS"
+              tail -n 3 "$log"
+            else
+              echo "HOST-STEP $label: FAIL (rc=$?)"
+              tail -n 6 "$log" | tr -d '\r' | while IFS= read -r line; do
+                printf '::error::HOSTSTEP %s| %s\n' "$label" "${line:0:300}"
+              done || true
+              return 1
+            fi
+          }
+          FAIL=0
+          run_host_step http-lifecycle bash tests/host/http_lifecycle/run.sh || FAIL=1
+          run_host_step service-sanitized bash tests/host/http_lifecycle/run-service-sanitized.sh || FAIL=1
+          run_host_step timewait-sanitized bash tests/host/http_lifecycle/run-timewait-sanitized.sh || FAIL=1
+          run_host_step dhcpd-core bash tests/host/pa220_dhcpd_core/run.sh || FAIL=1
+          run_host_step dhcpd-adapter bash tests/host/pa220_dhcpd_adapter/run.sh || FAIL=1
+          run_host_step command-dispatch sh tests/host/pa220-command-dispatch/run.sh || FAIL=1
+          run_host_step cli-hooks python3 tests/host/pa220-cli-hooks/run.py || FAIL=1
+          run_host_step ubootenter bash tests/host/pa220-ubootenter/run.sh || FAIL=1
+          exit $FAIL
       - name: Download and verify pinned OCTEON SDK
         env:
           GH_TOKEN: ${{ secrets.OCTEON_SDK_READ_TOKEN }}
