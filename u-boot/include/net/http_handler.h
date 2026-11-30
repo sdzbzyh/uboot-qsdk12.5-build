@@ -9,10 +9,14 @@
 #define HTTP_HANDLER_TX_CAPACITY 1460
 #define HTTP_HANDLER_HEADER_CAPACITY 192
 #define HTTP_HANDLER_TEXT_MAX 64
+#define HTTP_HANDLER_VERSION_MAX 128
 #define HTTP_INFO_MEMORY_VALID 0x01
 #define HTTP_INFO_ETH_PRESENT 0x02
 #define HTTP_INFO_MAC_VALID 0x04
 #define HTTP_INFO_IP_VALID 0x08
+#define HTTP_INFO_NETMASK_VALID 0x10
+#define HTTP_INFO_SERVERIP_VALID 0x20
+#define HTTP_INFO_VERSION_VALID 0x40
 #define HTTP_INFO_ETH_INIT 0
 #define HTTP_INFO_ETH_PASSIVE 1
 #define HTTP_INFO_ETH_ACTIVE 2
@@ -27,6 +31,11 @@ struct http_handler_info {
  u32 uptime_ms;
  u8 mac[6];
  u8 ip[4];
+ /* K3: runtime values the uBootKit-shaped endpoints serve.  version is
+  * NUL-terminated within the array; netmask/server_ip are 4-byte IPs. */
+ char version[HTTP_HANDLER_VERSION_MAX];
+ u8 netmask[4];
+ u8 server_ip[4];
  u8 flags;
  u8 eth_state;
 };
@@ -34,6 +43,19 @@ int http_handler_get_device_info(struct http_handler_info *info);
 int http_handler_build(const struct http_request *request,
  const struct http_handler_info *info, u8 *output,
  u16 output_capacity, u16 *output_length);
+/*
+ * K3 maintenance event ring backing GET /syslog/poll.  Producers append
+ * whole lines (no NUL, no trailing-NUL requirement; the ring clamps each
+ * event to HTTP_HANDLER_SYSLOG_LINE_MAX bytes).  The poll take returns the
+ * bytes appended since the previous take across ALL callers -- a single
+ * device-wide cursor, not per-session state, matching the single-browser
+ * maintenance use case.  When a poller falls behind the ring window the
+ * take resyncs from the oldest intact byte and prefixes a truncation marker.
+ */
+#define HTTP_HANDLER_SYSLOG_CAPACITY 4096
+#define HTTP_HANDLER_SYSLOG_LINE_MAX 128
+void http_handler_syslog_event(const char *line, u16 len);
+u16 http_handler_syslog_take(u8 *out, u16 capacity);
 /*
  * Build only the response header block (CRLF-CRLF terminated).  body_len may
  * exceed 65535: large fsdata bodies stream separately through the service

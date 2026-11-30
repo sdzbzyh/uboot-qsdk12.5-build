@@ -8,6 +8,8 @@
 gd_t *gd;
 struct eth_device *http_test_eth_current;
 u32 NetOurIP;
+u32 NetOurSubnetMask = 0xffffff00U;
+const char version_string[] = "U-Boot 2016.11-pa220 (host fixture)";
 
 ulong get_timer(ulong base)
 {

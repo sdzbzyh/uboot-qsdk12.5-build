@@ -9,10 +9,16 @@
 
 DECLARE_GLOBAL_DATA_PTR;
 
+/* Banner string from common/version.c on the device; host fixtures and
+ * stubs define their own.  Kept as a plain extern so host harnesses that
+ * compile this file need no version.h shim. */
+extern const char version_string[];
+
 int http_handler_get_device_info(struct http_handler_info *info)
 {
  struct eth_device *dev;
  u8 any=0,all_ff=0xff;
+ u16 n;
  int i;
  if(!info||!gd||!gd->bd) return -1;
  memset(info,0,sizeof(*info));
@@ -26,6 +32,10 @@ int http_handler_get_device_info(struct http_handler_info *info)
  info->memory_start=(u64)gd->bd->bi_memstart;
  info->memory_total_bytes=(u64)gd->bd->bi_memsize;
  if(info->memory_total_bytes) info->flags|=HTTP_INFO_MEMORY_VALID;
+ for(n=0;n<HTTP_HANDLER_VERSION_MAX-1&&version_string[n];n++)
+  info->version[n]=version_string[n];
+ info->version[n]='\0';
+ if(n) info->flags|=HTTP_INFO_VERSION_VALID;
  dev=eth_get_dev();
  if(dev) {
   info->flags|=HTTP_INFO_ETH_PRESENT;
@@ -47,6 +57,15 @@ int http_handler_get_device_info(struct http_handler_info *info)
  if(NetOurIP) {
   memcpy(info->ip,&NetOurIP,sizeof(info->ip));
   info->flags|=HTTP_INFO_IP_VALID;
+ }
+ if(NetOurSubnetMask) {
+  memcpy(info->netmask,&NetOurSubnetMask,sizeof(info->netmask));
+  info->flags|=HTTP_INFO_NETMASK_VALID;
+ }
+ if(NetOurIP) {
+  /* The device is its own maintenance server in RAM web mode. */
+  memcpy(info->server_ip,&NetOurIP,sizeof(info->server_ip));
+  info->flags|=HTTP_INFO_SERVERIP_VALID;
  }
  return 0;
 }

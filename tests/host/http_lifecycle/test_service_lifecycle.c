@@ -30,6 +30,8 @@ struct stdio_dev **console_devices[MAX_FILES];
 int cd_count[MAX_FILES];
 #endif
 IPaddr_t NetOurIP, NetOurSubnetMask;
+/* /version source banner (http_handler_uboot.c reads this). */
+const char version_string[] = "U-Boot 2016.11-pa220 (host fixture)";
 static uchar packet[PKTSIZE];
 uchar *NetTxPacket = packet;
 uchar NetBcastAddr[6] = {255,255,255,255,255,255};

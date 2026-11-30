@@ -68,7 +68,14 @@ static const struct http_route routes[] = {
  { "/api/status", 11, "application/json" },
  { "/api/board", 10, "application/json" },
  { "/api/memory", 11, "application/json" },
- { "/api/network", 12, "application/json" }
+ { "/api/network", 12, "application/json" },
+ /* K3: uBootKit-shaped resources.  Write URIs (env/mac/backup/webterm/
+  * reboot, network/set|reset) intentionally stay unrouted: unknown URIs
+  * fail closed as 404, which the UI surfaces as an error state. */
+ { "/version", 8, "text/plain; charset=utf-8" },
+ { "/sysinfo", 8, "application/json" },
+ { "/network/info", 13, "application/json" },
+ { "/syslog/poll", 12, "text/plain; charset=utf-8" }
 };
 
 static u16 bounded_length(const char *s, u16 max)
@@ -77,6 +84,51 @@ static u16 bounded_length(const char *s, u16 max)
  if (!s) return 0;
  for (n=0; n<max && s[n]; n++) ;
  return n;
+}
+
+/*
+ * K3 maintenance event ring (see http_handler.h).  Single producer-safe
+ * append because the whole web/DHCP service runs on one loop.
+ */
+static char syslog_buf[HTTP_HANDLER_SYSLOG_CAPACITY];
+static u32 syslog_total;
+static u32 syslog_poll;
+
+void http_handler_syslog_event(const char *line, u16 len)
+{
+ u16 i;
+ if(!line) return;
+ if(len>HTTP_HANDLER_SYSLOG_LINE_MAX) len=HTTP_HANDLER_SYSLOG_LINE_MAX;
+ for(i=0;i<len;i++) {
+  syslog_buf[syslog_total%HTTP_HANDLER_SYSLOG_CAPACITY]=line[i];
+  syslog_total++;
+ }
+}
+
+u16 http_handler_syslog_take(u8 *out, u16 capacity)
+{
+ u32 start,n,i;
+ u16 out_n=0;
+ if(!out||!capacity) return 0;
+ if(syslog_total-syslog_poll>HTTP_HANDLER_SYSLOG_CAPACITY) {
+  /* The poller fell behind the window: resync from the oldest intact
+   * byte and mark the discontinuity so the client does not stitch a
+   * half-lost line onto its history. */
+  start=syslog_total-HTTP_HANDLER_SYSLOG_CAPACITY;
+  syslog_poll=start;
+  if(capacity>=16) {
+   memcpy(out,"[log truncated]\n",16);
+   out_n=16;
+  }
+ } else {
+  start=syslog_poll;
+ }
+ n=syslog_total-start;
+ if(n>(u32)(capacity-out_n)) n=capacity-out_n;
+ for(i=0;i<n;i++)
+  out[out_n+i]=(u8)syslog_buf[(start+i)%HTTP_HANDLER_SYSLOG_CAPACITY];
+ syslog_poll=start+n;
+ return (u16)(out_n+n);
 }
 
 static void writer_init(struct http_writer *w, u8 *data, u16 capacity)
@@ -347,6 +399,98 @@ static void build_network(struct http_writer *w,const struct http_handler_info *
  writer_cstr(w,"}");
 }
 
+/* K3: uBootKit-shaped resource builders.  Every field is real device state
+ * from struct http_handler_info; nothing is synthesized. */
+
+static void build_version(struct http_writer *w,
+ const struct http_handler_info *info)
+{
+ /* Plain-text banner; must keep the "U-Boot" prefix consumed by the
+  * maintenance client's stage-3 probe. */
+ writer_bytes(w,info->version,
+              bounded_length(info->version,HTTP_HANDLER_VERSION_MAX));
+}
+
+static void build_sysinfo(struct http_writer *w,
+ const struct http_handler_info *info)
+{
+ writer_cstr(w,"{\"board\":{\"model\":");
+ writer_json_string(w,info->board_name,HTTP_HANDLER_TEXT_MAX);
+ if (info->flags&HTTP_INFO_MEMORY_VALID) {
+  writer_cstr(w,",\"ram_size\":");
+  writer_u64(w,info->memory_total_bytes);
+ }
+ writer_cstr(w,"}");
+ if (info->flags&HTTP_INFO_VERSION_VALID) {
+  writer_cstr(w,",\"uboot_version\":");
+  writer_json_string(w,info->version,HTTP_HANDLER_VERSION_MAX);
+ }
+ if (bounded_length(info->cpu_name,HTTP_HANDLER_TEXT_MAX)) {
+  writer_cstr(w,",\"cpu\":{\"name\":");
+  writer_json_string(w,info->cpu_name,HTTP_HANDLER_TEXT_MAX);
+  writer_cstr(w,",\"clock_hz\":");
+  writer_u64(w,info->cpu_clock_hz);
+  writer_cstr(w,"}");
+ }
+ if (info->flags&HTTP_INFO_MAC_VALID) {
+  writer_cstr(w,",\"mac\":\"");
+  writer_mac(w,info->mac);
+  writer_cstr(w,"\"");
+ }
+ if (info->flags&HTTP_INFO_IP_VALID) {
+  writer_cstr(w,",\"ip\":\"");
+  writer_ip(w,info->ip);
+  writer_cstr(w,"\"");
+ }
+ if (info->flags&HTTP_INFO_NETMASK_VALID) {
+  writer_cstr(w,",\"netmask\":\"");
+  writer_ip(w,info->netmask);
+  writer_cstr(w,"\"");
+ }
+ writer_cstr(w,"}");
+}
+
+static void build_network_info(struct http_writer *w,
+ const struct http_handler_info *info)
+{
+ /* uBootKit's network page consumes exactly these three keys and maps
+  * falsy values to empty inputs. */
+ writer_cstr(w,"{\"ipaddr\":");
+ if (info->flags&HTTP_INFO_IP_VALID) {
+  writer_cstr(w,"\"");
+  writer_ip(w,info->ip);
+  writer_cstr(w,"\"");
+ } else writer_cstr(w,"null");
+ writer_cstr(w,",\"netmask\":");
+ if (info->flags&HTTP_INFO_NETMASK_VALID) {
+  writer_cstr(w,"\"");
+  writer_ip(w,info->netmask);
+  writer_cstr(w,"\"");
+ } else writer_cstr(w,"null");
+ writer_cstr(w,",\"serverip\":");
+ if (info->flags&HTTP_INFO_SERVERIP_VALID) {
+  writer_cstr(w,"\"");
+  writer_ip(w,info->server_ip);
+  writer_cstr(w,"\"");
+ } else writer_cstr(w,"null");
+ writer_cstr(w,"}");
+}
+
+static void build_syslog_poll(struct http_writer *w,
+ const struct http_handler_info *info,int head_only)
+{
+ u8 *dst;
+ u16 room,n;
+ (void)info;
+ /* HEAD advertises an empty body: the poll cursor must only move when
+  * bytes are actually delivered to a poller. */
+ if (head_only||w->failed) return;
+ room=(u16)(w->capacity-w->length);
+ dst=w->data+w->length;
+ n=http_handler_syslog_take(dst,room);
+ w->length=(u16)(w->length+n);
+}
+
 static const char *reason(int status)
 {
  switch(status) {
@@ -408,6 +552,9 @@ int http_handler_build_header(const struct http_request *request,
  char header[HTTP_HANDLER_HEADER_CAPACITY];
  const char *version="HTTP/1.1";
  u16 n=0;
+ /* head_only is part of the caller contract but intentionally unused:
+  * HEAD advertises the full body_len and sends no body afterwards. */
+ (void)head_only;
  if(!out_len||!content_type) return -1;
  *out_len=0;
  if(!out||!output_capacity) return -1;
@@ -504,6 +651,14 @@ int http_handler_build(const struct http_request *request,
   status=HTTP_STATUS_500; error_body=error_500;
   error_len=sizeof(error_500)-1; goto error_response;
  }
+ if(route==5&&!(info->flags&HTTP_INFO_VERSION_VALID)) {
+  status=HTTP_STATUS_500; error_body=error_500;
+  error_len=sizeof(error_500)-1; goto error_response;
+ }
+ if(route==6&&bounded_length(info->board_name,HTTP_HANDLER_TEXT_MAX)==0) {
+  status=HTTP_STATUS_500; error_body=error_500;
+  error_len=sizeof(error_500)-1; goto error_response;
+ }
 
  type=routes[route].content_type;
  writer_init(&body,body_storage,sizeof(body_storage));
@@ -513,6 +668,10 @@ int http_handler_build(const struct http_request *request,
  case 2: build_board(&body,info); break;
  case 3: build_memory(&body,info); break;
  case 4: build_network(&body,info); break;
+ case 5: build_version(&body,info); break;
+ case 6: build_sysinfo(&body,info); break;
+ case 7: build_network_info(&body,info); break;
+ case 8: build_syslog_poll(&body,info,head_only); break;
  default: body.failed=1; break;
  }
  /* A render/capacity failure is not a response: publish no partial bytes. */

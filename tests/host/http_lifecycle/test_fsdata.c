@@ -39,11 +39,20 @@ static void expect_header(const u8 *out, u16 len, const char *needle)
 static void test_fsdata_table(void)
 {
  const struct pa220_fsdata_asset *a;
- CHECK(pa220_fsdata_count() >= 4);
+ CHECK(pa220_fsdata_count() >= 7);
  CHECK(find_str("/") != NULL);
  CHECK(find_str("/style.css") != NULL);
  CHECK(find_str("/main.js") != NULL);
  CHECK(find_str("/404.html") != NULL);
+ /* K3: the uBootKit page set PA-220 can back.  Write-feature pages
+  * (env/mac/backup/reboot/webterm) intentionally stay out of the table. */
+ CHECK(find_str("/network.html") != NULL);
+ CHECK(find_str("/settings.html") != NULL);
+ CHECK(find_str("/syslog.html") != NULL);
+ CHECK(find_str("/env.html") == NULL);
+ CHECK(find_str("/backup.html") == NULL);
+ CHECK(find_str("/reboot.html") == NULL);
+ CHECK(find_str("/webterm.html") == NULL);
  /* exact-match semantics: no prefix, suffix, or case tolerance */
  CHECK(find_str("/style") == NULL);
  CHECK(find_str("/style.cs") == NULL);
@@ -61,6 +70,15 @@ static void test_fsdata_table(void)
  a = find_str("/main.js");
  CHECK(a && (a->flags & PA220_FSDATA_FLAG_GZIP));
  CHECK(a && a->data[0] == 0x1f && a->data[1] == 0x8b);
+ /* K3: real uBootKit main.js must exceed the u16 range once embedded. */
+ CHECK(a && a->length > 50000u);
+ a = find_str("/network.html");
+ CHECK(a && (a->flags & PA220_FSDATA_FLAG_GZIP));
+ CHECK(a && a->data[0] == 0x1f && a->data[1] == 0x8b);
+ a = find_str("/settings.html");
+ CHECK(a && (a->flags & PA220_FSDATA_FLAG_GZIP));
+ a = find_str("/syslog.html");
+ CHECK(a && (a->flags & PA220_FSDATA_FLAG_GZIP));
  a = find_str("/");
  CHECK(a && a->content_type && strstr(a->content_type, "text/html") != NULL);
 }
@@ -126,12 +144,21 @@ static void test_header_builder(void)
                                  NULL, sizeof(out), &len) == -1);
  CHECK(http_handler_build_header(&req, 200, "text/css", NULL, 1, 0,
                                  out, 8, &len) == -1);
- /* The real asset table round-trips through the header builder. */
- a = find_str("/style.css");
+ /* The real asset table round-trips through the header builder.  Small
+  * assets still fit a single packet; the K3 set intentionally includes
+  * assets far beyond one MSS, which stream through the service loop
+  * (test_foreground byte-compares a full main.js response). */
+ a = find_str("/");
  CHECK(a && http_handler_build_header(&req, 200, a->content_type, "gzip",
                                       a->length, 0,
                                       out, sizeof(out), &len) == 0);
  CHECK(len + a->length <= HTTP_HANDLER_TX_CAPACITY);
+ a = find_str("/main.js");
+ CHECK(a && http_handler_build_header(&req, 200, a->content_type, "gzip",
+                                      a->length, 0,
+                                      out, sizeof(out), &len) == 0);
+ CHECK(len <= HTTP_HANDLER_HEADER_CAPACITY);
+ CHECK(len + a->length > HTTP_HANDLER_TX_CAPACITY);
 }
 
 int main(void)

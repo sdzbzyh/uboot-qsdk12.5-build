@@ -10,8 +10,9 @@ output already matches, mirroring the patch-generator conventions
 Usage:
   python3 scripts/generate-pa220-fsdata.py [--source-root DIR] [--output FILE]
 
-The mapping below is the K2 placeholder set; K3 replaces the asset files with
-the original uBootKit sources (12 files) and regenerates.
+The mapping below is the K3 asset set: uBootKit originals (GPL-2.0,
+byte-identical per SHA256SUMS) plus main.js carrying the documented
+PA-220 navigation adaptation.  See reports/pa220/K3/.
 """
 import argparse
 import gzip
@@ -23,8 +24,14 @@ DEFAULT_ASSET_DIR = "assets/pa220-fsdata"
 DEFAULT_OUTPUT = "u-boot/net/pa220_fsdata.c"
 
 # filename -> (uri, content_type, gzip_enabled)
+# K3: the uBootKit page set PA-220 can actually back (sysinfo/network/
+# settings live; syslog served from the request/event ring; write-feature
+# pages stay out of the table until their backends exist).
 ASSET_MAP = {
     "index.html": ("/", "text/html; charset=utf-8", True),
+    "network.html": ("/network.html", "text/html; charset=utf-8", True),
+    "settings.html": ("/settings.html", "text/html; charset=utf-8", True),
+    "syslog.html": ("/syslog.html", "text/html; charset=utf-8", True),
     "404.html": ("/404.html", "text/html; charset=utf-8", True),
     "style.css": ("/style.css", "text/css; charset=utf-8", True),
     "main.js": ("/main.js", "application/javascript", True),

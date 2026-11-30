@@ -24,6 +24,8 @@ static char *service_argv[3];
 
 IPaddr_t NetOurIP;
 IPaddr_t NetOurSubnetMask;
+/* /version source banner (http_handler_uboot.c reads this). */
+const char version_string[] = "U-Boot 2016.11-pa220 (host fixture)";
 static uchar tx_buffer[PKTSIZE];
 uchar *NetTxPacket = tx_buffer;
 uchar NetBcastAddr[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
@@ -42,8 +44,9 @@ static void (*rx_handler)(const uchar *, unsigned, IPaddr_t, IPaddr_t,
                           const uchar [6]);
 static u8 last_output[TCP_CORE_WIRE_MAX];
 static u16 last_output_len;
-static u8 response_capture[HTTP_HANDLER_TX_CAPACITY * 2];
-static u16 response_capture_len;
+/* K3 main.js gz is ~57KB: the capture window must hold a full response. */
+static u8 response_capture[HTTP_HANDLER_TX_CAPACITY * 128];
+static u32 response_capture_len;
 static unsigned response_bytes_sent;
 static unsigned response_bytes_acked;
 static unsigned response_bytes_acked_at_fin;
@@ -351,7 +354,7 @@ int main(void)
   exp_len=build_expected_header(exp,sizeof(exp),"200 OK",a,1);
   if(run_exchange(
       "GET /style.css HTTP/1.1\r\nHost: h\r\n\r\n","style.css")) return 1;
-  if(response_capture_len!=(u16)(exp_len+a->length)||
+  if(response_capture_len!=(u32)(exp_len+a->length)||
      memcmp(response_capture,exp,exp_len)||
      memcmp(response_capture+exp_len,a->data,a->length)) {
    fprintf(stderr,"style.css response bytes mismatch (len=%u exp=%u)\n",
@@ -375,7 +378,7 @@ int main(void)
            response_capture_len);
    return 1;
   }
-  if(response_capture_len!=(u16)(exp_len+a->length)||
+  if(response_capture_len!=(u32)(exp_len+a->length)||
      memcmp(response_capture,exp,exp_len)||
      memcmp(response_capture+exp_len,a->data,a->length)) {
    fprintf(stderr,"index response bytes mismatch (len=%u exp=%u)\n",
@@ -391,7 +394,7 @@ int main(void)
   exp_len=build_expected_header(exp,sizeof(exp),"404 Not Found",a,1);
   if(run_exchange(
       "GET /definitely-missing HTTP/1.1\r\nHost: h\r\n\r\n","404")) return 1;
-  if(response_capture_len!=(u16)(exp_len+a->length)||
+  if(response_capture_len!=(u32)(exp_len+a->length)||
      memcmp(response_capture,exp,exp_len)||
      memcmp(response_capture+exp_len,a->data,a->length)) {
    fprintf(stderr,"404 response bytes mismatch (len=%u exp=%u)\n",
@@ -413,7 +416,30 @@ int main(void)
    return 1;
   }
  }
- /* POST to an asset URI: the dynamic handler owns the method surface
+ /* K3: the real main.js gz (~57KB) streams in dozens of MSS segments;
+  * byte-compare the entire header+body capture. */
+ {
+  const struct pa220_fsdata_asset *a=asset_by_uri("/main.js");
+  char exp[HTTP_HANDLER_HEADER_CAPACITY];
+  u16 exp_len;
+  if(!a) { fprintf(stderr,"main.js asset missing\n"); return 1; }
+  exp_len=build_expected_header(exp,sizeof(exp),"200 OK",a,1);
+  if(run_exchange("GET /main.js HTTP/1.1\r\nHost: h\r\n\r\n","main.js"))
+   return 1;
+  if(psh_segments<64) {
+   fprintf(stderr,"main.js not multi-segment: psh=%u bytes=%u\n",
+           psh_segments,response_bytes_sent);
+   return 1;
+  }
+  if(response_capture_len!=(u32)(exp_len+a->length)||
+     memcmp(response_capture,exp,exp_len)||
+     memcmp(response_capture+exp_len,a->data,a->length)) {
+   fprintf(stderr,"main.js response bytes mismatch (len=%u exp=%u)\n",
+           response_capture_len,(u32)(exp_len+a->length));
+   return 1;
+  }
+ }
+  /* POST to an asset URI: the dynamic handler owns the method surface
   * and returns 404 for unknown URIs before any method check; assets
   * must never be served for non-GET/HEAD. */
  if(run_exchange("POST /style.css HTTP/1.1\r\nHost: h\r\n\r\n",
@@ -435,6 +461,82 @@ int main(void)
     !contains_bytes(response_capture,response_capture_len,
                     "Allow: GET, HEAD")) {
   fprintf(stderr,"dynamic route must keep 405 semantics\n");
+  return 1;
+ }
+
+ /* K3 dynamic resources: uBootKit-shaped read endpoints. */
+ if(run_exchange("GET /version HTTP/1.1\r\nHost: h\r\n\r\n","k3-version"))
+  return 1;
+ if(!contains_bytes(response_capture,response_capture_len,
+                    "HTTP/1.1 200 OK")||
+    !contains_bytes(response_capture,response_capture_len,
+                    "Content-Type: text/plain")||
+    !contains_bytes(response_capture,response_capture_len,
+                    "U-Boot 2016.11-pa220")) {
+  fprintf(stderr,"/version must be 200 text with the U-Boot banner\n");
+  return 1;
+ }
+ if(run_exchange("GET /sysinfo HTTP/1.1\r\nHost: h\r\n\r\n","k3-sysinfo"))
+  return 1;
+ if(!contains_bytes(response_capture,response_capture_len,
+                    "HTTP/1.1 200 OK")||
+    !contains_bytes(response_capture,response_capture_len,
+                    "\"board\":{\"model\":\"Palo Alto Networks PA-220\"")||
+    !contains_bytes(response_capture,response_capture_len,
+                    "\"uboot_version\":\"U-Boot 2016.11-pa220 (host fixture)\"")) {
+  fprintf(stderr,"/sysinfo must carry the board model and banner\n");
+  fprintf(stderr,"captured (%u bytes): %.*s\n",
+          response_capture_len,
+          response_capture_len<400?(int)response_capture_len:400,
+          (const char *)response_capture);
+  return 1;
+ }
+ if(run_exchange("GET /network/info HTTP/1.1\r\nHost: h\r\n\r\n",
+                 "k3-netinfo"))
+  return 1;
+ /* The uBootKit network page consumes exactly these keys; values track
+  * whatever net state the earlier rounds left behind (never invented). */
+ if(!contains_bytes(response_capture,response_capture_len,
+                    "\"ipaddr\":")||
+    !contains_bytes(response_capture,response_capture_len,
+                    "\"netmask\":")||
+    !contains_bytes(response_capture,response_capture_len,
+                    "\"serverip\":")) {
+  fprintf(stderr,"/network/info must carry the uBootKit key set\n");
+  return 1;
+ }
+ if(run_exchange("GET /syslog/poll HTTP/1.1\r\nHost: h\r\n\r\n",
+                 "k3-syslog-1"))
+  return 1;
+ if(!contains_bytes(response_capture,response_capture_len,
+                    "HTTP/1.1 200 OK")||
+    !contains_bytes(response_capture,response_capture_len,
+                    "GET /main.js -> 200")) {
+  fprintf(stderr,"first syslog poll must deliver the request log\n");
+  return 1;
+ }
+ if(run_exchange("GET /syslog/poll HTTP/1.1\r\nHost: h\r\n\r\n",
+                 "k3-syslog-2"))
+  return 1;
+ /* Incremental semantics: this exchange's own listener-start event is
+  * the only new ring content -- the drained request log must NOT repeat. */
+ if(!contains_bytes(response_capture,response_capture_len,
+                    "HTTP/1.1 200 OK")||
+    !contains_bytes(response_capture,response_capture_len,
+                    "TCP listener ready")||
+    contains_bytes(response_capture,response_capture_len,
+                   "GET /main.js -> 200")) {
+  fprintf(stderr,"second syslog poll must deliver only new events\n");
+  return 1;
+ }
+ /* Write URIs stay unrouted: POST fails closed as a plain 404. */
+ if(run_exchange("POST /network/set HTTP/1.1\r\nHost: h\r\n\r\n",
+                 "k3-netset-404"))
+  return 1;
+ if(!contains_bytes(response_capture,response_capture_len,
+                    "HTTP/1.1 404 Not Found")||
+    contains_bytes(response_capture,response_capture_len,"Allow:")) {
+  fprintf(stderr,"POST /network/set must 404 without Allow\n");
   return 1;
  }
 

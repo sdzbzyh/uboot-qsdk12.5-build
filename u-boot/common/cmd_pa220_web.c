@@ -190,6 +190,42 @@ static void pa220_web_reset_listener(void)
 			      PA220_WEB_TCP_PORT, next_iss);
 }
 
+static u16 pa220_web_request_uri_len(const struct http_request *q);
+
+/* K3: bounded request log line for the /syslog/poll event ring.  Poll
+ * requests themselves are never logged -- each poll would otherwise log
+ * itself and the next poll would echo that line back, forever. */
+static void pa220_web_log_request(const struct http_request *q, int status)
+{
+	char line[HTTP_HANDLER_SYSLOG_LINE_MAX];
+	u16 method_len, uri_len, n = 0, i;
+	static const char poll_uri[] = "/syslog/poll";
+
+	if (!q) {
+		http_handler_syslog_event("pa220 web: request error -> 400\n",
+					  sizeof("pa220 web: request error -> 400\n") - 1);
+		return;
+	}
+	method_len = (u16)strlen(q->method);
+	uri_len = pa220_web_request_uri_len(q);
+	if (method_len > 8)
+		method_len = 8;
+	if (uri_len > 64)
+		uri_len = 64;
+	if (uri_len == sizeof(poll_uri) - 1 &&
+	    !memcmp(q->uri, poll_uri, sizeof(poll_uri) - 1))
+		return;
+	for (i = 0; i < method_len && n < sizeof(line) - 16; i++)
+		line[n++] = q->method[i];
+	if (n < sizeof(line) - 16)
+		line[n++] = ' ';
+	for (i = 0; i < uri_len && n < sizeof(line) - 16; i++)
+		line[n++] = q->uri[i];
+	if (n < sizeof(line) - 12)
+		n += (u16)sprintf(line + n, " -> %d\n", status);
+	http_handler_syslog_event(line, n);
+}
+
 static int pa220_web_build_error_response(void)
 {
 	/* NULL request is intentionally mapped by the existing handler to 400. */
@@ -197,6 +233,7 @@ static int pa220_web_build_error_response(void)
 			       sizeof(pa220_web_response),
 			       &pa220_web_response_len))
 		return -1;
+	pa220_web_log_request(NULL, 400);
 	pa220_web_response_off = 0;
 	pa220_web_response_ready = 1;
 	return 0;
@@ -259,6 +296,7 @@ static int pa220_web_build_asset_response(
 		pa220_web_body_data = asset->data;
 		pa220_web_body_len = asset->length;
 	}
+	pa220_web_log_request(request, status);
 	pa220_web_response_ready = 1;
 	return 0;
 }
@@ -302,6 +340,12 @@ static int pa220_web_build_request_response(void)
 	pa220_web_body_data = NULL;
 	pa220_web_body_len = 0;
 	pa220_web_body_off = 0;
+	if (pa220_web_response_len >= 13 &&
+	    !memcmp(pa220_web_response, "HTTP/1.", 7) &&
+	    pa220_web_response[9] >= '0' && pa220_web_response[9] <= '9')
+		pa220_web_log_request(q, (pa220_web_response[9] - '0') * 100 +
+				      (pa220_web_response[10] - '0') * 10 +
+				      (pa220_web_response[11] - '0'));
 	pa220_web_response_ready = 1;
 	return 0;
 }
@@ -924,6 +968,8 @@ static int pa220_web_start(int dhcpd_mode)
 	pa220_web_owner_dev = dev;
 	net_set_tcp_handler(pa220_web_tcp_rx);
 	r->tcp_registered = 1;
+	http_handler_syslog_event("pa220 web: TCP listener ready on port 80\n",
+				  sizeof("pa220 web: TCP listener ready on port 80\n") - 1);
 	if (dhcpd_mode) {
 		pa220_web_previous_udp_handler = net_get_udp_handler();
 		net_set_udp_handler(pa220_web_dhcpd_udp_rx);
@@ -931,6 +977,9 @@ static int pa220_web_start(int dhcpd_mode)
 		puts("pa220 web: RAM-only DHCP server enabled on MGT octrgmii0\n");
 		puts("Pool: subnet .100-.107, lease 3600s; use a direct cable or "
 		     "isolated VLAN\n");
+		http_handler_syslog_event(
+			"pa220 web: RAM-only DHCP server enabled (pool .100-.107, lease 3600s)\n",
+			sizeof("pa220 web: RAM-only DHCP server enabled (pool .100-.107, lease 3600s)\n") - 1);
 	}
 	r->active = 1;
 	return CMD_RET_SUCCESS;

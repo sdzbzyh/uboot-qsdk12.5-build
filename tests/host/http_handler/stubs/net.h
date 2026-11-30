@@ -9,4 +9,5 @@ static inline struct eth_device *eth_get_dev(void)
  return http_test_eth_current;
 }
 extern u32 NetOurIP;
+extern u32 NetOurSubnetMask;
 #endif
