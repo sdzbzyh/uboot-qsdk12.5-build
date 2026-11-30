@@ -101,7 +101,8 @@ with tempfile.TemporaryDirectory(prefix='pa220-cli-hooks-') as d:
     c=Path(d)/'test.c'; c.write_text(source)
     exe=str(Path(d)/'test')
     paths=['net/tcp.c','net/http_request.c','net/http_handler.c','net/http_handler_uboot.c',
-           'net/pa220_dhcpd_core.c','net/pa220_dhcpd_adapter.c']
+           'net/pa220_dhcpd_core.c','net/pa220_dhcpd_adapter.c',
+           'net/pa220_ubootenter.c','net/pa220_fsdata.c']
     command=[os.environ.get('CC','cc'),'-std=gnu99','-O1','-g','-Wall','-Wextra',
              '-I'+str(root/'tests/host/http_lifecycle/include'),'-I'+str(root/'u-boot/include'),
              str(c)]+[str(root/'u-boot'/p) for p in paths]+['-o',exe]
