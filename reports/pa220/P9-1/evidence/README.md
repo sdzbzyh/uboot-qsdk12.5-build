@@ -1,18 +1,22 @@
 # P9-1 实机验收证据（会话 A：RAM-only）
 
-本目录存放 uBootEnter 网络中断（P9-1）的实机验收材料。product 镜像以 RAM 方式
-加载验证，不改动 SPI flash。验收门见 `reports/pa220/P9-1/IMPLEMENTATION.md`。
+**状态（2026-11-30）：P9-1 实机验收通过，K1 完成。** 证据以会话转录形式收录
+（用户在会话中粘贴的串口文本与测试描述，逐字转录并标注来源）；标注"待定"的原始
+文件可在后续会话补传。
 
-## 待上传文件命名
+## 待上传文件清单与状态
 
-| 文件名 | 内容 |
-| --- | --- |
-| `p9-1-tool-selftest.txt` | PC 侧自测：`uBootEnterWindows-selftest.py` + 作者工具三阶段通过的输出文本 |
-| `p9-1-trigger-serial.txt` | 触发路径全程串口文本（listening → UBOOT:ABORT 回复 → window closed → pa220 web start） |
-| `p9-1-tool-output.txt` | 作者工具三阶段输出（复制文本或截图） |
-| `p9-1-trigger.pcapng` | Wireshark 抓包，显示过滤 `udp.port in {40508 37541 37540}` |
-| `p9-1-notrigger-serial.txt` | 不触发路径：5 秒窗口关闭（no valid request received）后 bootcmd 现象 |
-| `p9-1-serialkey-serial.txt` | 串口按键打断路径（与网络触发互不干扰） |
+| 文件名 | 内容 | 状态 |
+| --- | --- | --- |
+| `p9-1-trigger-serial.txt` | 触发路径全程串口文本 | **已收录**（会话转录） |
+| `p9-1-notrigger-serial.txt` | 不触发路径 + P4-7 回归（mgt-check/status） | **已收录**（会话转录） |
+| `p9-1-serialkey-serial.txt` | 串口按键打断路径 | **已收录**（结论确认；逐行日志待定） |
+| `p9-1-tool-output.txt` | PC 工具两次测试结果 | **已收录**（描述转录；原始输出待定） |
+| `p9-1-tool-selftest.txt` | PC 侧自测（selftest 脚本 + 工具三阶段） | 待定（未执行） |
+| `p9-1-trigger.pcapng` | Wireshark 抓包（`udp.port in {40508 37541 37540}`） | **待定**（未上传） |
+
+设备侧验收结论见 `reports/pa220/P9-1/DEVICE-ACCEPTANCE-2026-11-30.md`；
+PC 工具阶段 3 交互问题按 D-032 记入竣工后延后清单（COMPLETION-PLAN.md）。
 
 ## 日志判读说明（实机串口中属预期的输出）
 

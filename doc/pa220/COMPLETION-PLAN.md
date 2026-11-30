@@ -30,12 +30,12 @@ eMMC 安装支持用户在页面中选择重新分区/分区大小/安装位置�
 
 | # | 工作项 | 负责方 | 状态 |
 |---|---|---|---|
-| K1 | P9-1 实现：MGT UDP 37541/37540 uBootEnter 兼容、autoboot 取消、与维护循环共享网络所有权；Host 测试 + Cavium N32 构建（Actions） | 云端 | **进行中** |
+| K1 | P9-1 实现：MGT UDP 37541/37540 uBootEnter 兼容、autoboot 取消、与维护循环共享网络所有权；Host 测试 + Cavium N32 构建（Actions） | 云端 | **完成（2026-11-30 实机验收，见 P9-1/DEVICE-ACCEPTANCE-2026-11-30.md）** |
 | K2 | Web 服务端多分段响应 + gzip 静态资源框架（前置工程，承载 UI 移植） | 云端 | K1 后 |
 | K3 | UI 同款移植：fsdata 资产、导航/i18n/主题、PA-220 能力映射（sysinfo/network/syslog/404 优先）；makefsdata 构建脚本 | 云端 | K2 后 |
 | K4 | P6 上传页 + RAM 接收/校验闭环（HTTP 上传后端 + validator gate） | 云端 | K3 后 |
 | K5 | P8 安装功能：解析/dry-run/manifest 确认流 + 安装选项（重分区/大小/位置/引导选择）引擎与页面 | 云端 | K4 后 |
-| K6 | 最终设备会话 A：P5-3 浏览器验收 + P9-1 触发验收 + P4-7 回归（RAM-only） | 用户 | K1–K5 完成、交付测试镜像后 |
+| K6 | 最终设备会话 A：P5-3 浏览器验收 + P9-1 触发验收 + P4-7 回归（RAM-only）。P9-1 触发验收已提前完成（2026-11-30，设备侧三验收门 PASS） | 用户 | K1–K5 完成、交付测试镜像后 |
 | K7 | 设备会话 B（授权写入）：最终镜像写入 SPI flash + flash 启动验证 + saveenv 能力验证 | 用户（逐项授权） | K6 后 |
 | K8 | 设备会话 C（授权写入）：eMMC 安装实测（用户所选方案）+ 从安装分区引导验证 | 用户（逐项授权） | K7 后 |
 | K9 | P11 集成回归报告、发布产物与已知限制清单 | 云端 | K8 后 |
@@ -62,6 +62,9 @@ P4/P6/P7 矩阵收尾随各阶段并行完成（K2–K5 的每一项都附带 Ho
 | 非 MGT 隔离、POW/网卡独占、串口时延上界证明 | 隔离直连下风险可控；共享网络场景未验证 | P4-7 WORK-STATUS |
 | 未复现的偶发 HTTP 超时根因 | TIME_WAIT 修复后未再出现；根因未定位 | HTTP-ACTIVE-CLOSE-ANALYSIS.md |
 | PAN-OS 3.10.87 用户空间启动停滞 | 已按 D-027 列为竣工后遗留项 | DECISIONS.md D-027 |
+| PC uBootEnter 工具阶段 3（/version 轮询）超时 | 静态 IP 下阶段 2/3 通过、设备侧 HTTP 服务已运行；PC↔服务交互问题（前缀判定/时序/单连接兼容性待查），不影响设备侧验收 | reports/pa220/P9-1/evidence/p9-1-tool-output.txt |
+| PC uBootEnter 工具 DHCP 模式停留阶段 1 | 设备端仍被中断且串口确认回复；PC 侧接口选择/裸 socket 监听问题 | 同上 |
+| P9-1 触发路径 Wireshark 抓包与工具原始输出存档 | 串口证据已充分验收；原始 pcap/截图待补传 | reports/pa220/P9-1/evidence/README.md |
 
 不再延后（D-033 纳入竣工范围）：P8 eMMC 安装执行、P10 SPI 维护与最终镜像 SPI 写入、
 `saveenv`/持久化能力开放、Web 安装/上传页面。它们按关键路径 K5–K8 与逐项授权推进。
