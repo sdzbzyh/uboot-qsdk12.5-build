@@ -168,3 +168,5 @@ pa-220#
 用户执行 `pa220 web stop` 后，`pa220 web status` 输出 `pa220 maintenance: OFF`；随后 `printenv ethact ipaddr netmask ethrotate` 报告 `ethact=octrgmii0`，其余三个变量未定义。该次尚无服务开始前精确环境快照，不能因此声称恢复前后一致。停止后网页访问结果及重新启动结果尚未报告。
 
 用户补充：服务停止后浏览器无法加载 `http://192.168.1.1/`；执行 `pa220 web start` 后串口显示 MGT RAM-only DHCP 服务启用及地址池提示，网页可再次打开。该现场反馈支持一次服务停止/重新启动的 HTTP 行为；不等同于新一轮 DHCP DORA、精确环境前后对照或断线重连验证。
+
+用户完成一次重复启停和拔插：第二次 `pa220 web stop` 后 `printenv ethact ipaddr netmask ethrotate` 与前一次停止后的输出一致，即 `ethact=octrgmii0`、其余三项未定义；随后 `pa220 web start` 输出 DHCP 服务启用提示。拔插 MGT 网线后，串口记录 `Down (port 24) (AGL)`、`Up 100 Mbps Full duplex (port 24) (AGL)`，电脑仍为 `192.168.1.100` 且网页可打开。第一次启动用户报告 1000 Mbps，第二次拔插后报告 100 Mbps；速率变化的原因尚未核实。该结果支持一次启停后环境快照一致和一次链路/HTTP 恢复；并不能证明启动前的所有环境恢复或重新发生完整 DHCP DORA，用户电脑可能保留旧租约。
