@@ -72,7 +72,13 @@ jobs:
           export OCTEON_MODEL=OCTEON_CN70XX
           export PA220_REPO_DIR="$RUNNER_TEMP/pa220-openwrt"
           export PA220_OUTPUT_DIR="$RUNNER_TEMP/pa220-output"
-          if ! {
+          # The group runs outside an if-condition on purpose: bash ignores
+          # errexit inside if-conditions (subshells included), which would
+          # turn every check below non-fatal.  errexit is re-declared inside
+          # the group; the wrapper only captures the status.
+          set +e
+          {
+            set -euo pipefail
             echo "INTEGRATION_COMMIT=$(git rev-parse HEAD)"
             echo "PA220_SOURCE_PIN=801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8"
             ./build-pa220.sh "$OCTEON_TOOLCHAIN"
@@ -113,8 +119,11 @@ jobs:
             echo "::notice title=PA-220 RAM test BIN::sha256=$(sha256sum "$U/u-boot-octeon_pa220.bin" | cut -d' ' -f1) bytes=$(stat -c %s "$U/u-boot-octeon_pa220.bin") commit=$(git rev-parse HEAD)"
             echo "P5_2C_HTTP_DHCPD_N32_RELOCATABLE_LINK=PASS"
             echo "P5_2C_FULL_UBOOT_LINK=PASS"
-          } 2>&1 | tee "$R/20-full-build.log"; then
-            echo "PA-220 integration build failed; emitting log tail as annotations"
+          } 2>&1 | tee "$R/20-full-build.log"
+          BUILD_RC=$?
+          set -e
+          if [ "$BUILD_RC" -ne 0 ]; then
+            echo "PA-220 integration build failed (rc=$BUILD_RC); emitting log tail as annotations"
             tail -n 45 "$R/20-full-build.log" | tr -d '\r' | while IFS= read -r line; do
               printf '::error::LOG| %s\n' "${line:0:340}"
             done
@@ -129,7 +138,9 @@ jobs:
           export PA220_PRODUCT_BUILD=1
           export PA220_REPO_DIR="$RUNNER_TEMP/pa220-openwrt-product"
           export PA220_OUTPUT_DIR="$RUNNER_TEMP/pa220-output-product"
-          if ! {
+          set +e
+          {
+            set -euo pipefail
             echo "INTEGRATION_COMMIT=$(git rev-parse HEAD)"
             echo "PA220_SOURCE_PIN=801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8"
             ./build-pa220.sh "$OCTEON_TOOLCHAIN"
@@ -151,8 +162,11 @@ jobs:
             echo "::notice title=PA-220 PRODUCT debug2::raw=$(sha256sum "$U/u-boot-octeon_pa220.bin" 2>&1 | head -c 96)"
             echo "::notice title=PA-220 PRODUCT BIN::sha256=$(sed -n 's/^\\([0-9a-f]\\{64\\}\\).*u-boot-octeon_pa220.bin$/\\1/p' "$R/42-product-artifact-sha256.txt") commit=$(git rev-parse HEAD)"
             echo "P9_1_PRODUCT_BUILD=PASS"
-          } 2>&1 | tee "$R/30-product-build.log"; then
-            echo "PA-220 product build failed; emitting log tail as annotations"
+          } 2>&1 | tee "$R/30-product-build.log"
+          BUILD_RC=$?
+          set -e
+          if [ "$BUILD_RC" -ne 0 ]; then
+            echo "PA-220 product build failed (rc=$BUILD_RC); emitting log tail as annotations"
             tail -n 45 "$R/30-product-build.log" | tr -d '\r' | while IFS= read -r line; do
               printf '::error::PRODLOG| %s\n' "${line:0:340}"
             done
