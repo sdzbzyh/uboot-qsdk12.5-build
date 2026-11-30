@@ -130,11 +130,10 @@ jobs:
             echo "PA-220 integration build failed (rc=$BUILD_RC); emitting error scan as annotations"
             grep -nEi 'error:|Error [0-9]|undefined reference|No such file|No space|Killed|terminated|cannot |Cannot |failed to|FAIL:' "$R/20-full-build.log" | tail -n 8 | tr -d '\r' | while IFS= read -r line; do
               printf '::error::LOG| %s\n' "${line:0:340}"
-            done
-            echo "---- last log lines ----"
-            tail -n 2 "$R/20-full-build.log" | tr -d '\r' | while IFS= read -r line; do
+            done || true
+            tail -n 3 "$R/20-full-build.log" | tr -d '\r' | while IFS= read -r line; do
               printf '::error::LOGEND| %s\n' "${line:0:340}"
-            done
+            done || true
             exit 1
           fi
       - name: Run pinned PA-220 product integration build (autoboot window)
@@ -153,22 +152,19 @@ jobs:
             echo "PA220_SOURCE_PIN=801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8"
             ./build-pa220.sh "$OCTEON_TOOLCHAIN"
             U="$PA220_REPO_DIR/u-boot"
-            grep -E '^CONFIG_BOOTDELAY=5$' "$U/include/autoconf.mk"
-            grep -E '^CONFIG_PA220_UBOOTENTER=1$' "$U/include/autoconf.mk"
+            grep -E '^CONFIG_BOOTDELAY=5$' "$U/include/autoconf.mk" || { echo "FAIL: autoconf.mk lacks CONFIG_BOOTDELAY=5"; exit 1; }
+            grep -E '^CONFIG_PA220_UBOOTENTER=1$' "$U/include/autoconf.mk" || { echo "FAIL: autoconf.mk lacks CONFIG_PA220_UBOOTENTER=1"; exit 1; }
             if grep -E '^CONFIG_PREBOOT=|^CONFIG_NETCONSOLE=' "$U/include/autoconf.mk"; then
               echo "product build must keep PREBOOT/NETCONSOLE off"
               exit 1
             fi
-            test -s "$U/u-boot-octeon_pa220.bin"
+            test -s "$U/u-boot-octeon_pa220.bin" || { echo "FAIL: product u-boot-octeon_pa220.bin missing"; exit 1; }
             "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-nm" -n "$U/u-boot-octeon_pa220" > "$R/40-product-final-symbols.txt"
             grep -E ' [Tt] (pa220_ubootenter_poll|pa220_ubootenter_window_end|pa220_maintenance_enter_cli|pa220_octeon_mgt_rx)$' "$R/40-product-final-symbols.txt" | tee "$R/41-product-required-symbols.txt"
-            test "$(wc -l < "$R/41-product-required-symbols.txt")" -eq 4
+            test "$(wc -l < "$R/41-product-required-symbols.txt")" -eq 4 || { echo "FAIL: expected 4 product symbols, got $(wc -l < "$R/41-product-required-symbols.txt")"; exit 1; }
             sha256sum "$U/u-boot-octeon_pa220" "$U/u-boot-octeon_pa220.bin" | tee "$R/42-product-artifact-sha256.txt"
-            cmp "$U/u-boot-octeon_pa220.bin" "$PA220_OUTPUT_DIR/u-boot-octeon_pa220.bin"
-            echo "::notice title=PA-220 PRODUCT debug1::U=$U pwd=$(pwd)"
-            ls -la "$U/u-boot-octeon_pa220.bin" "$PA220_OUTPUT_DIR/u-boot-octeon_pa220.bin"
-            echo "::notice title=PA-220 PRODUCT debug2::raw=$(sha256sum "$U/u-boot-octeon_pa220.bin" 2>&1 | head -c 96)"
-            echo "::notice title=PA-220 PRODUCT BIN::sha256=$(sed -n 's/^\\([0-9a-f]\\{64\\}\\).*u-boot-octeon_pa220.bin$/\\1/p' "$R/42-product-artifact-sha256.txt") commit=$(git rev-parse HEAD)"
+            cmp "$U/u-boot-octeon_pa220.bin" "$PA220_OUTPUT_DIR/u-boot-octeon_pa220.bin" || { echo "FAIL: output-dir copy differs"; exit 1; }
+            echo "::notice title=PA-220 PRODUCT BIN::sha256=$(sha256sum "$U/u-boot-octeon_pa220.bin" | cut -d' ' -f1) bytes=$(stat -c %s "$U/u-boot-octeon_pa220.bin") commit=$(git rev-parse HEAD)"
             echo "P9_1_PRODUCT_BUILD=PASS"
           } 2>&1 | tee "$R/30-product-build.log"
           BUILD_RC=$?
@@ -177,11 +173,10 @@ jobs:
             echo "PA-220 product build failed (rc=$BUILD_RC); emitting error scan as annotations"
             grep -nEi 'error:|Error [0-9]|undefined reference|No such file|No space|Killed|terminated|cannot |Cannot |failed to|FAIL:' "$R/30-product-build.log" | tail -n 8 | tr -d '\r' | while IFS= read -r line; do
               printf '::error::PRODLOG| %s\n' "${line:0:340}"
-            done
-            echo "---- last log lines ----"
-            tail -n 2 "$R/30-product-build.log" | tr -d '\r' | while IFS= read -r line; do
+            done || true
+            tail -n 3 "$R/30-product-build.log" | tr -d '\r' | while IFS= read -r line; do
               printf '::error::PRODLOGEND| %s\n' "${line:0:340}"
-            done
+            done || true
             exit 1
           fi
       - name: Upload full-build evidence and image
