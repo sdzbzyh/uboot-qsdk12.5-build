@@ -166,3 +166,5 @@ pa-220#
 用户返回继续测试，报告测试电脑获得的 IPv4 地址为 `192.168.1.100`。此处仍未确认电脑侧的 DHCP server identifier、抓包、设备当前是否仍在同一次 RAM 启动，以及停止/重启和重连结果；不能仅凭客户端地址确定服务器地址或声称上述验收已完成。
 
 用户执行 `pa220 web stop` 后，`pa220 web status` 输出 `pa220 maintenance: OFF`；随后 `printenv ethact ipaddr netmask ethrotate` 报告 `ethact=octrgmii0`，其余三个变量未定义。该次尚无服务开始前精确环境快照，不能因此声称恢复前后一致。停止后网页访问结果及重新启动结果尚未报告。
+
+用户补充：服务停止后浏览器无法加载 `http://192.168.1.1/`；执行 `pa220 web start` 后串口显示 MGT RAM-only DHCP 服务启用及地址池提示，网页可再次打开。该现场反馈支持一次服务停止/重新启动的 HTTP 行为；不等同于新一轮 DHCP DORA、精确环境前后对照或断线重连验证。
