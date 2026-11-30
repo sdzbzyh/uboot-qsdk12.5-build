@@ -153,7 +153,7 @@ jobs:
             ./build-pa220.sh "$OCTEON_TOOLCHAIN"
             U="$PA220_REPO_DIR/u-boot"
             grep -E '^CONFIG_BOOTDELAY=5$' "$U/include/autoconf.mk" || { echo "FAIL: autoconf.mk lacks CONFIG_BOOTDELAY=5"; exit 1; }
-            grep -E '^CONFIG_PA220_UBOOTENTER=1$' "$U/include/autoconf.mk" || { echo "FAIL: autoconf.mk lacks CONFIG_PA220_UBOOTENTER=1"; exit 1; }
+            grep -E '^CONFIG_PA220_UBOOTENTER=[1y]$' "$U/include/autoconf.mk" || { echo "FAIL: autoconf.mk lacks CONFIG_PA220_UBOOTENTER (define2mk normalizes 1 to y)"; exit 1; }
             if grep -E '^CONFIG_PREBOOT=|^CONFIG_NETCONSOLE=' "$U/include/autoconf.mk"; then
               echo "product build must keep PREBOOT/NETCONSOLE off"
               exit 1
