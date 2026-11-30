@@ -14,6 +14,9 @@ serial-console tests. The P4-7 work status is recorded in
 - Original capture uploaded and decoded: [DHCP capture analysis](DHCP-CAPTURE-ANALYSIS.md).
   The five packets are RELEASE followed by a complete DORA exchange; this was
   captured after explicit stop/start, not during initial automatic startup.
+- The rebuilt image's `p4-7-dhcp-cli-fixed.pcapng` records RELEASE plus DORA
+  while serial input was reportedly pending; see
+  [fixed-image DHCP / CLI analysis](DHCP-CLI-FIXED-ANALYSIS.md).
 - Captures can contain MAC addresses, hostnames and other network metadata;
   upload only with the user's knowledge and consent.
 
