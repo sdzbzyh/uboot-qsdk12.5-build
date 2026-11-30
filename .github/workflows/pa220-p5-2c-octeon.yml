@@ -131,16 +131,17 @@ jobs:
           export PA220_PRODUCT_BUILD=1
           export PA220_REPO_DIR="$RUNNER_TEMP/pa220-openwrt-product"
           export PA220_OUTPUT_DIR="$RUNNER_TEMP/pa220-output-product"
-          {
+          if ! {
             echo "INTEGRATION_COMMIT=$(git rev-parse HEAD)"
             echo "PA220_SOURCE_PIN=801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8"
             ./build-pa220.sh "$OCTEON_TOOLCHAIN"
             U="$PA220_REPO_DIR/u-boot"
-            grep -E '^CONFIG_BOOTDELAY=5$' "$U/include/config/auto.conf"
-            grep -E '^CONFIG_PA220_UBOOTENTER=1$' "$U/include/config/auto.conf" \
-              || grep -E '^CONFIG_PA220_UBOOTENTER=y$' "$U/include/config/auto.conf"
-            grep -E '^CONFIG_PREBOOT=|^CONFIG_NETCONSOLE=' "$U/include/config/auto.conf" \
-              && { echo "product build must keep PREBOOT/NETCONSOLE off"; exit 1; }
+            grep -E '^CONFIG_BOOTDELAY=5$' "$U/include/autoconf.mk"
+            grep -E '^CONFIG_PA220_UBOOTENTER=1$' "$U/include/autoconf.mk"
+            if grep -E '^CONFIG_PREBOOT=|^CONFIG_NETCONSOLE=' "$U/include/autoconf.mk"; then
+              echo "product build must keep PREBOOT/NETCONSOLE off"
+              exit 1
+            fi
             test -s "$U/u-boot-octeon_pa220.bin"
             "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-nm" -n "$U/u-boot-octeon_pa220" > "$R/40-product-final-symbols.txt"
             grep -E ' [Tt] (pa220_ubootenter_poll|pa220_ubootenter_window_end|pa220_maintenance_enter_cli|pa220_octeon_mgt_rx)$' "$R/40-product-final-symbols.txt" | tee "$R/41-product-required-symbols.txt"
