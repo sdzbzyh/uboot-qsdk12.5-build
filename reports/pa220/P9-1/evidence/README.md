@@ -14,6 +14,18 @@
 | `p9-1-notrigger-serial.txt` | 不触发路径：5 秒窗口关闭（no valid request received）后 bootcmd 现象 |
 | `p9-1-serialkey-serial.txt` | 串口按键打断路径（与网络触发互不干扰） |
 
+## 日志判读说明（实机串口中属预期的输出）
+
+- `octrgmii0: Down` / `octrgmii0: Up 1000 Mbps Full duplex` 及行内 ` 1 ` / ` 0 `
+  数字：监听窗口开始（eth_init 拉链路）与结束（eth_halt 释放）的驱动打印，属预期。
+- 到达提示符后自动出现的 `pa220 web: RAM-only DHCP server enabled ...`：P4-7 boot
+  policy 在进入 CLI 或 bootcmd 失败后自动启用维护服务；该消息在 TCP 80 监听器
+  建立成功之后打印，出现即代表 HTTP 服务已在运行，无需再敲 `pa220 web start`。
+- `pa220 web status` 显示 `PA220 maintenance: PAUSED (command active)`：状态命令
+  自身执行期间调度器即处于 PAUSED，属预期。
+- `**File not found /vmlinux.oct3-mp**` / `## No elf image at address 0x21000000`：
+  eMMC 尚未安装内核（内核安装属 P8），bootcmd 尝试失败回到 CLI 属预期。
+
 ## PASS 判读（全部满足才算通过）
 
 1. 串口出现 `pa220 ubootenter: listening on MGT octrgmii0 UDP 37541 for UBOOT:ABORT`。
