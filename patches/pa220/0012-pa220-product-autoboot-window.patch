@@ -1,0 +1,20 @@
+diff --git a/u-boot/include/configs/octeon_pa220.h b/u-boot/include/configs/octeon_pa220.h
+index 9c83b54..261fe72 100644
+--- a/u-boot/include/configs/octeon_pa220.h
++++ b/u-boot/include/configs/octeon_pa220.h
+@@ -227,5 +227,14 @@
+  * only with PA220_PRODUCT_BUILD=1) restores a bounded autoboot window.
+  */
+ #define CONFIG_PA220_UBOOTENTER 1
++/*
++ * P9-1 product build (patch 0012, applied only with PA220_PRODUCT_BUILD=1).
++ * Restore the bounded autoboot window that the uBootEnter listener can
++ * interrupt: the pinned board delay is 2 seconds; 5 seconds leaves the
++ * maintenance PC tool enough retry attempts after Ethernet link-up while
++ * keeping power-on boot acceptably fast.  0008's other removals (PREBOOT,
++ * UPDATE_TFTP, NETCONSOLE) stay removed in the product build.
++ */
++#define CONFIG_BOOTDELAY 5
+ 
+ #endif	/* __CONFIG_H__ */
+

@@ -89,6 +89,14 @@ python3 "$ROOT_DIR/scripts/generate-pa220-pan-kernel-bootinfo-compat-patch.py" -
 if [ -d "$PATCH_DIR" ]; then
     for PATCH_FILE in "$PATCH_DIR"/*.patch; do
         [ -f "$PATCH_FILE" ] || continue
+        case "$(basename "$PATCH_FILE")" in
+            0012-pa220-product-autoboot-window.patch)
+                if [ "${PA220_PRODUCT_BUILD:-0}" != "1" ]; then
+                    echo "Skipping product-only patch: $(basename "$PATCH_FILE")"
+                    continue
+                fi
+                ;;
+        esac
         if git -C "$PA220_SOURCE_ROOT" apply --reverse --check "$PATCH_FILE" >/dev/null 2>&1; then
             echo "PA-220 patch already applied: $(basename "$PATCH_FILE")"
         else
@@ -100,6 +108,14 @@ if [ -d "$PATCH_DIR" ]; then
         fi
     done
 fi
+
+# Verify the P9-1 ubootenter hook patch (0011) and, in the product build,
+# the restored autoboot window (0012).  The generator is idempotent: applied
+# state is verified, not regenerated.
+python3 "$ROOT_DIR/scripts/generate-pa220-ubootenter-hook-patch.py" \
+    --source-root "$PA220_SOURCE_ROOT" \
+    --output "$PATCH_DIR/0011-pa220-ubootenter-hook.patch" \
+    --product-output "$PATCH_DIR/0012-pa220-product-autoboot-window.patch"
 
 # Generate the P4-6 command-dispatch extension after the P5-2C pa220 web command patch.
 mkdir -p "$ROOT_DIR/reports/pa220/P4-6"
@@ -150,13 +166,15 @@ cp "$ROOT_DIR/u-boot/common/cmd_pa220_web.c" "$UBOOT_DIR/common/cmd_pa220_web.c"
 cp "$ROOT_DIR/u-boot/net/tcp.c" "$ROOT_DIR/u-boot/net/tcp_ipv4_tx.c" \
    "$ROOT_DIR/u-boot/net/http_request.c" "$ROOT_DIR/u-boot/net/http_handler.c" \
    "$ROOT_DIR/u-boot/net/http_handler_uboot.c" \
-   "$ROOT_DIR/u-boot/net/pa220_dhcpd_core.c" "$ROOT_DIR/u-boot/net/pa220_dhcpd_adapter.c" "$UBOOT_DIR/net/"
+   "$ROOT_DIR/u-boot/net/pa220_dhcpd_core.c" "$ROOT_DIR/u-boot/net/pa220_dhcpd_adapter.c" \
+   "$ROOT_DIR/u-boot/net/pa220_ubootenter.c" "$UBOOT_DIR/net/"
 cp "$ROOT_DIR/u-boot/include/net/tcp.h" \
    "$ROOT_DIR/u-boot/include/net/tcp_ipv4_tx.h" \
    "$ROOT_DIR/u-boot/include/net/http_request.h" \
    "$ROOT_DIR/u-boot/include/net/http_handler.h" \
    "$ROOT_DIR/u-boot/include/net/pa220_dhcpd_core.h" "$ROOT_DIR/u-boot/include/net/pa220_dhcpd_adapter.h" \
-   "$ROOT_DIR/u-boot/include/net/pa220_maintenance.h" "$UBOOT_DIR/include/net/"
+   "$ROOT_DIR/u-boot/include/net/pa220_maintenance.h" \
+   "$ROOT_DIR/u-boot/include/net/pa220_ubootenter.h" "$UBOOT_DIR/include/net/"
 mkdir -p "$UBOOT_DIR/arch/mips/cpu/octeon" \
          "$UBOOT_DIR/arch/mips/include/asm/arch-octeon"
 cp "$ROOT_DIR/u-boot/arch/mips/cpu/octeon/octeon_load_range.c" \

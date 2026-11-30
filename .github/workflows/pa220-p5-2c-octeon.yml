@@ -10,11 +10,13 @@ on:
       - 'patches/pa220/**'
       - 'scripts/generate-pa220-p5-2c-makefile-patch.py'
       - 'scripts/generate-pa220-p4-6-dhcpd-command-patch.py'
+      - 'scripts/generate-pa220-ubootenter-hook-patch.py'
       - 'tests/host/pa220-command-dispatch/**'
       - 'tests/host/pa220-cli-hooks/**'
       - 'tests/host/http_lifecycle/**'
       - 'tests/host/pa220-network-idle/**'
       - 'tests/host/pa220-boot-policy/**'
+      - 'tests/host/pa220-ubootenter/**'
       - 'scripts/generate-pa220-p5-1d-patch.sh'
       - 'build-pa220.sh'
   workflow_dispatch:
@@ -39,6 +41,7 @@ jobs:
           bash tests/host/pa220_dhcpd_adapter/run.sh
           sh tests/host/pa220-command-dispatch/run.sh
           python3 tests/host/pa220-cli-hooks/run.py
+          bash tests/host/pa220-ubootenter/run.sh
       - name: Download and verify pinned OCTEON SDK
         env:
           GH_TOKEN: ${{ secrets.OCTEON_SDK_READ_TOKEN }}
@@ -79,7 +82,7 @@ jobs:
             test -s "$U/u-boot-octeon_pa220.map"
             test -s "$U/System-octeon_pa220.map"
             test -s "$U/u-boot-octeon_pa220.bin"
-            for O in common/cmd_pa220_web net/tcp net/tcp_ipv4_tx net/http_request net/http_handler net/http_handler_uboot net/pa220_dhcpd_core net/pa220_dhcpd_adapter; do
+            for O in common/cmd_pa220_web net/tcp net/tcp_ipv4_tx net/http_request net/http_handler net/http_handler_uboot net/pa220_dhcpd_core net/pa220_dhcpd_adapter net/pa220_ubootenter; do
               test -s "$U/$O.o"
               "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-readelf" -h "$U/$O.o" > "$R/$(basename "$O")-elf-header.txt"
               "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-nm" -u "$U/$O.o" > "$R/$(basename "$O")-undefined-symbols.txt"
@@ -89,6 +92,7 @@ jobs:
               "$U/common/cmd_pa220_web.o" "$U/net/tcp.o" "$U/net/tcp_ipv4_tx.o" \
               "$U/net/http_request.o" "$U/net/http_handler.o" "$U/net/http_handler_uboot.o" \
               "$U/net/pa220_dhcpd_core.o" "$U/net/pa220_dhcpd_adapter.o" \
+              "$U/net/pa220_ubootenter.o" \
               -o "$R/20-http-dhcpd-n32.o"
             "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-readelf" -h "$R/20-http-dhcpd-n32.o" | tee "$R/21-n32-elf-header.txt"
             "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-nm" -u "$R/20-http-dhcpd-n32.o" | tee "$R/22-n32-undefined-symbols.txt"
@@ -102,6 +106,8 @@ jobs:
             test "$(wc -l < "$R/32-required-symbols.txt")" -eq 11
             grep -E ' [Tt] (pa220_maintenance_enter_cli|pa220_maintenance_poll|pa220_maintenance_command_begin|pa220_maintenance_command_end|pa220_octeon_mgt_rx)$' "$R/31-final-symbols.txt" | tee "$R/34-cooperative-symbols.txt"
             test "$(wc -l < "$R/34-cooperative-symbols.txt")" -eq 5
+            grep -E ' [Tt] (pa220_ubootenter_poll|pa220_ubootenter_window_end)$' "$R/31-final-symbols.txt" | tee "$R/35-ubootenter-symbols.txt"
+            test "$(wc -l < "$R/35-ubootenter-symbols.txt")" -eq 2
             sha256sum "$U/u-boot-octeon_pa220" "$U/u-boot-octeon_pa220.map" "$U/System-octeon_pa220.map" "$U/u-boot-octeon_pa220.bin" | tee "$R/33-final-artifact-sha256.txt"
             cmp "$U/u-boot-octeon_pa220.bin" "$PA220_OUTPUT_DIR/u-boot-octeon_pa220.bin"
             BIN_SHA=$(sha256sum "$U/u-boot-octeon_pa220.bin" | cut -d' ' -f1)
@@ -110,6 +116,36 @@ jobs:
             echo "P5_2C_HTTP_DHCPD_N32_RELOCATABLE_LINK=PASS"
             echo "P5_2C_FULL_UBOOT_LINK=PASS"
           } 2>&1 | tee "$R/20-full-build.log"
+      - name: Run pinned PA-220 product integration build (autoboot window)
+        shell: bash
+        run: |
+          set -euo pipefail
+          R=reports/pa220/P9-1
+          export OCTEON_MODEL=OCTEON_CN70XX
+          export PA220_PRODUCT_BUILD=1
+          export PA220_REPO_DIR="$RUNNER_TEMP/pa220-openwrt-product"
+          export PA220_OUTPUT_DIR="$RUNNER_TEMP/pa220-output-product"
+          {
+            echo "INTEGRATION_COMMIT=$(git rev-parse HEAD)"
+            echo "PA220_SOURCE_PIN=801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8"
+            ./build-pa220.sh "$OCTEON_TOOLCHAIN"
+            U="$PA220_REPO_DIR/u-boot"
+            grep -E '^CONFIG_BOOTDELAY=5$' "$U/include/config/auto.conf"
+            grep -E '^CONFIG_PA220_UBOOTENTER=1$' "$U/include/config/auto.conf" \
+              || grep -E '^CONFIG_PA220_UBOOTENTER=y$' "$U/include/config/auto.conf"
+            grep -E '^CONFIG_PREBOOT=|^CONFIG_NETCONSOLE=' "$U/include/config/auto.conf" \
+              && { echo "product build must keep PREBOOT/NETCONSOLE off"; exit 1; }
+            test -s "$U/u-boot-octeon_pa220.bin"
+            "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-nm" -n "$U/u-boot-octeon_pa220" > "$R/40-product-final-symbols.txt"
+            grep -E ' [Tt] (pa220_ubootenter_poll|pa220_ubootenter_window_end|pa220_maintenance_enter_cli|pa220_octeon_mgt_rx)$' "$R/40-product-final-symbols.txt" | tee "$R/41-product-required-symbols.txt"
+            test "$(wc -l < "$R/41-product-required-symbols.txt")" -eq 4
+            sha256sum "$U/u-boot-octeon_pa220" "$U/u-boot-octeon_pa220.bin" | tee "$R/42-product-artifact-sha256.txt"
+            cmp "$U/u-boot-octeon_pa220.bin" "$PA220_OUTPUT_DIR/u-boot-octeon_pa220.bin"
+            BIN_SHA=$(sha256sum "$U/u-boot-octeon_pa220.bin" | cut -d' ' -f1)
+            BIN_SIZE=$(stat -c %s "$U/u-boot-octeon_pa220.bin")
+            echo "::notice title=PA-220 PRODUCT BIN::sha256=$BIN_SHA bytes=$BIN_SIZE commit=$(git rev-parse HEAD)"
+            echo "P9_1_PRODUCT_BUILD=PASS"
+          } 2>&1 | tee "$R/30-product-build.log"
       - name: Upload full-build evidence and image
         if: always()
         uses: actions/upload-artifact@v4
@@ -129,5 +165,17 @@ jobs:
             ${{ runner.temp }}/pa220-openwrt/u-boot/net/http_handler_uboot.su
             ${{ runner.temp }}/pa220-openwrt/u-boot/net/pa220_dhcpd_core.su
             ${{ runner.temp }}/pa220-openwrt/u-boot/net/pa220_dhcpd_adapter.su
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Upload product build evidence and image
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pa220-p9-1-product-${{ github.sha }}
+          path: |
+            reports/pa220/P9-1/
+            ${{ runner.temp }}/pa220-output-product/u-boot-octeon_pa220.bin
+            ${{ runner.temp }}/pa220-openwrt-product/u-boot/u-boot-octeon_pa220
+            ${{ runner.temp }}/pa220-openwrt-product/u-boot/u-boot-octeon_pa220.map
           if-no-files-found: warn
           retention-days: 30
