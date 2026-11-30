@@ -176,3 +176,9 @@ pa-220#
 Windows 检查确认测试接口 GUID 与 dumpcap 列表第 6 项一致；该接口 DHCPEnabled=True，DHCP server 为 `192.168.1.1`，IPv4 为 `192.168.1.100`。用户运行 Wireshark dumpcap，报告 UDP 67/68 过滤下捕获 5 包、驱动和 dumpcap 报告 0 丢包；尚未收到或解析文件，也未收到此次 release/renew 命令输出，不能据此判定抓到了完整 DORA。用户提出通过仓库上传；已准备 `reports/pa220/P4-7/physical-evidence/` 目录，等待原始 `p4-7-dhcp.pcapng`。
 
 用户上传原始抓包，并报告抓包期间在测试网卡执行了 `ipconfig /release` 和 `/renew`、之后网页仍可打开。用户提交 `a01fd23fa806ccdab2ebc3f70cf827e427561e8b` 已快进合入当前分支；原始文件 2,348 bytes，SHA-256 `a1f20b3c95912cb1d22f39745750dd880c0ae14e7d78dc29db551e2f3a093bc1`，本地文件与 GitHub API 读回一致。用 dpkt 1.9.8 解析的 [抓包报告](physical-evidence/DHCP-CAPTURE-ANALYSIS.md) 显示 5 帧依次为 RELEASE、DISCOVER、OFFER、REQUEST、ACK；DORA 统一 xid `0x98aa3fdb`，server `192.168.1.1`，client `192.168.1.100/24`，lease 3600 秒。OFFER/ACK 的源 MAC 与此前记录的 MGT MAC 一致。该抓包发生在显式 stop/start 之后，不是首次自动启动时的 DORA；首次无串口预操作获取地址及网页的证据仍为用户现场报告。释放/重新获取与网页成功、重复启停以及一次链路重连已有现场证据，但不证明 POW 独占、非 MGT 隔离、所有故障路径或延迟上界。
+
+## 待定位：串口输入时连续 HTTP 请求出现超时
+
+用户报告在串口输入 `help` 但尚未提交时，按要求连续发出 3 次 PowerShell HTTP 请求，结果为 HTTP 200、超时、HTTP 200；按回车执行命令后出现维护服务重新启用提示，网页随后可以打开。故串口空闲输入时的连续 HTTP 稳定性**未通过**，不能将单次网页可用当作所有请求均成功。此轮没有 TCP 抓包，不能断言第二次超时原因，也不能从第三次成功推断问题消失。
+
+源码审计发现一个值得验证的候选：TCP 引擎只有单个连接槽（`u-boot/net/tcp.c`），主动关闭后可能进入 `TCP_CORE_TIME_WAIT`；`TCP_CORE_TIME_WAIT_MS` 为 60000，期间不同四元组的新连接不会被该连接接受。其他可能包括重传、FIN/ACK、客户端或链路问题。必须通过同时记录正常空提示符与部分输入阶段的 TCP/ARP 包和请求时长区分，不能先将该候选写成已确认根因，也不能直接绕过 TIME_WAIT 而忽略旧连接包的隔离。
