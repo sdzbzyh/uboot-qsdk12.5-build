@@ -30,3 +30,10 @@ The separate `p4-7-http-activeclose.pcapng` demonstrates a controlled
 server-active-close followed by repeated unanswered SYNs and later recovery.
 `p4-7-http-activeclose-fixed.pcapng` records a successful immediate connection
 on the experimental fix; see [active-close analysis](HTTP-ACTIVE-CLOSE-ANALYSIS.md).
+
+## NetLoop ping and maintenance resume
+
+`p4-7-netloop-ping-fixed.pcapng` records one successful MGT ARP exchange and
+ICMP echo request/reply. The user reports the maintenance service banner after
+`ping` and a working webpage. See [ping analysis](NETLOOP-PING-FIXED-ANALYSIS.md)
+for the temporary RAM setup, scope, and outstanding environment restoration.
