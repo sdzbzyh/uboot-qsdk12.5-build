@@ -24,5 +24,6 @@ The user uploaded `p4-7-http-cli.pcapng`. See
 had six successful sequential requests and did not reproduce the earlier timeout.
 
 The separate `p4-7-http-activeclose.pcapng` demonstrates a controlled
-server-active-close followed by repeated unanswered SYNs and later recovery;
-see [active-close analysis](HTTP-ACTIVE-CLOSE-ANALYSIS.md).
+server-active-close followed by repeated unanswered SYNs and later recovery.
+`p4-7-http-activeclose-fixed.pcapng` records a successful immediate connection
+on the experimental fix; see [active-close analysis](HTTP-ACTIVE-CLOSE-ANALYSIS.md).
