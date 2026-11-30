@@ -16,8 +16,15 @@
 #else
 #include <common.h>
 #include <net.h>
+#include <net/pa220_maintenance.h>
 #endif
 #include <net/pa220_ubootenter.h>
+
+#ifndef PA220_UBOOTENTER_HOST_TEST
+/* The listener branch reads gd->bd for eth_init(); the host test shim binds
+ * `gd` to its own global instead. */
+DECLARE_GLOBAL_DATA_PTR;
+#endif
 
 /* The listener needs a real autoboot window: RAM-test builds (0008) undefine
  * CONFIG_BOOTDELAY, so this file compiles to inert stubs there. */
@@ -71,9 +78,15 @@ static void pa220_ubootenter_udp_rx(uchar *pkt, unsigned dest,
 			     sizeof(PA220_UBOOTENTER_RPL_MAGIC) - 1) < 0)
 		return;
 	triggered = 1;
-	printf("\npa220 ubootenter: UBOOT:ABORT from %pI4; "
-	       "replied UBOOT:ABORTED, maintenance address %pI4\n",
-	       sip, NetOurIP);
+	/* u-boot 2013.07 printf has no %pI4; IPaddr_t on the big-endian
+	 * target carries the first octet in the high byte (string_to_ip
+	 * returns htonl() of the dotted-decimal value). */
+	printf("\npa220 ubootenter: UBOOT:ABORT from %d.%d.%d.%d; "
+	       "replied UBOOT:ABORTED, maintenance address %d.%d.%d.%d\n",
+	       (int)((sip >> 24) & 0xff), (int)((sip >> 16) & 0xff),
+	       (int)((sip >> 8) & 0xff), (int)(sip & 0xff),
+	       (int)((NetOurIP >> 24) & 0xff), (int)((NetOurIP >> 16) & 0xff),
+	       (int)((NetOurIP >> 8) & 0xff), (int)(NetOurIP & 0xff));
 }
 
 /* Give back everything a window start may have acquired. */
