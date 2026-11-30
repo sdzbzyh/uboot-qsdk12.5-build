@@ -22,7 +22,10 @@
 
 #ifndef PA220_UBOOTENTER_HOST_TEST
 /* The listener branch reads gd->bd for eth_init(); the host test shim binds
- * `gd` to its own global instead. */
+ * `gd` to its own global instead.  The explicit include mirrors
+ * http_handler_uboot.c: not every host shim pulls asm/global_data.h through
+ * common.h, and GCC 14 turns the resulting implicit-int into an error. */
+#include <asm/global_data.h>
 DECLARE_GLOBAL_DATA_PTR;
 #endif
 
