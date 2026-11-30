@@ -28,8 +28,23 @@ DECLARE_GLOBAL_DATA_PTR;
 #define PA220_WEB_WRITE_RETRY_MS       100U
 #define PA220_WEB_REQUEST_TIMEOUT_MS  10000U
 #define PA220_WEB_RX_CHUNK              TCP_CORE_MAX_MSS
+/* One active HTTP peer plus a bounded quarantine for completed four-tuples. */
+#define PA220_WEB_TIMEWAIT_SLOTS        64
 
 static struct tcp_core_connection pa220_web_connection;
+struct pa220_web_timewait {
+	struct tcp_ipv4_tx_peer peer;
+	u8 local_ip[4];
+	u16 local_port;
+	u16 remote_port;
+	u32 snd_nxt;
+	u32 rcv_nxt;
+	u32 deadline;
+	int valid;
+};
+static struct pa220_web_timewait pa220_web_timewait[PA220_WEB_TIMEWAIT_SLOTS];
+/* Large TCP buffers stay in static storage, never on the bootloader stack. */
+static struct tcp_core_connection pa220_web_timewait_scratch;
 
 #define PA220_WEB_MGT_IFACE "octrgmii0"
 #define PA220_WEB_DHCP_DEFAULT_IP "192.168.1.1"
@@ -244,6 +259,46 @@ static int pa220_web_time_reached(u32 now, u32 deadline)
 	return (s32)(now - deadline) >= 0;
 }
 
+/* Retired TIME_WAIT tuples retain the original IP, ports, sequence numbers
+ * and L2 peer.  Full capacity leaves the active slot in TIME_WAIT rather than
+ * evicting an unexpired tuple.  Calls are serialized in the foreground. */
+static void pa220_web_timewait_expire(u32 now)
+{
+	unsigned int i;
+
+	for (i = 0; i < PA220_WEB_TIMEWAIT_SLOTS; i++)
+		if (pa220_web_timewait[i].valid &&
+		    pa220_web_time_reached(now, pa220_web_timewait[i].deadline))
+			memset(&pa220_web_timewait[i], 0,
+			       sizeof(pa220_web_timewait[i]));
+}
+
+static void pa220_web_timewait_retire(u32 now)
+{
+	struct pa220_web_timewait *w;
+	unsigned int i;
+
+	pa220_web_timewait_expire(now);
+	if (pa220_web_connection.state != TCP_CORE_TIME_WAIT ||
+	    !pa220_web_peer.valid)
+		return;
+	for (i = 0; i < PA220_WEB_TIMEWAIT_SLOTS; i++) {
+		w = &pa220_web_timewait[i];
+		if (w->valid)
+			continue;
+		w->peer = pa220_web_peer;
+		memcpy(w->local_ip, pa220_web_connection.local_ip, 4);
+		w->local_port = pa220_web_connection.local_port;
+		w->remote_port = pa220_web_connection.remote_port;
+		w->snd_nxt = pa220_web_connection.snd_nxt;
+		w->rcv_nxt = pa220_web_connection.rcv_nxt;
+		w->deadline = pa220_web_connection.time_wait_deadline;
+		w->valid = 1;
+		pa220_web_reset_listener();
+		return;
+	}
+}
+
 static void pa220_web_service_request_timeout(u32 now)
 {
 	if (!pa220_web_response_ready && pa220_web_request_started &&
@@ -354,6 +409,8 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 			     const uchar src_mac[6])
 {
 	struct tcp_segment_view view;
+	struct pa220_web_timewait *w;
+	unsigned int i;
 	u8 src[4], dst[4];
 	u32 now = (u32)get_timer(0);
 
@@ -363,12 +420,39 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 
 	memcpy(src, &src_ip, sizeof(src));
 	memcpy(dst, &dst_ip, sizeof(dst));
+	if (tcp_segment_parse(segment, (u16)len, &view) ||
+	    !tcp_checksum_ipv4_valid(src, dst, segment, (u16)len))
+		return;
+
+	/* Old four-tuples are checked first, even with another live peer. */
+	pa220_web_timewait_expire(now);
+	for (i = 0; i < PA220_WEB_TIMEWAIT_SLOTS; i++) {
+		w = &pa220_web_timewait[i];
+		if (!w->valid || view.source_port != w->remote_port ||
+		    view.dest_port != w->local_port ||
+		    memcmp(src, w->peer.ip, 4) || memcmp(dst, w->local_ip, 4))
+			continue;
+		if (!tcp_ipv4_tx_peer_matches(&w->peer, src, src_mac))
+			return;
+		tcp_core_init(&pa220_web_timewait_scratch);
+		pa220_web_timewait_scratch.state = TCP_CORE_TIME_WAIT;
+		memcpy(pa220_web_timewait_scratch.local_ip, w->local_ip, 4);
+		memcpy(pa220_web_timewait_scratch.remote_ip, w->peer.ip, 4);
+		pa220_web_timewait_scratch.local_port = w->local_port;
+		pa220_web_timewait_scratch.remote_port = w->remote_port;
+		pa220_web_timewait_scratch.snd_nxt = w->snd_nxt;
+		pa220_web_timewait_scratch.rcv_nxt = w->rcv_nxt;
+		pa220_web_timewait_scratch.time_wait_deadline = w->deadline;
+		(void)tcp_core_input(&pa220_web_timewait_scratch, src, dst,
+				     segment, (u16)len, now, tcp_ipv4_tx_emit,
+				     &w->peer);
+		w->deadline = pa220_web_timewait_scratch.time_wait_deadline;
+		return;
+	}
 
 	if (pa220_web_connection.state == TCP_CORE_LISTEN) {
 		/* Learn L2 only from a valid, payload-free SYN addressed to us. */
-		if (tcp_segment_parse(segment, (u16)len, &view) ||
-		    !tcp_checksum_ipv4_valid(src, dst, segment, (u16)len) ||
-		    view.dest_port != PA220_WEB_TCP_PORT ||
+		if (view.dest_port != PA220_WEB_TCP_PORT ||
 		    !view.source_port || view.flags != TCP_FLAG_SYN ||
 		    view.payload_len ||
 		    memcmp(dst, pa220_web_connection.local_ip, sizeof(dst)) ||
@@ -387,6 +471,7 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 	(void)tcp_core_input(&pa220_web_connection, src, dst, segment,
 			     (u16)len, now, tcp_ipv4_tx_emit,
 			     &pa220_web_peer);
+	pa220_web_timewait_retire(now);
 
 	/* Process buffered payload after TCP has recorded any FIN in this segment. */
 	pa220_web_service(now);
@@ -412,6 +497,7 @@ static int pa220_web_poll_once(int cooperative)
 		pa220_dhcpd_expire(&pa220_web_dhcpd_state, now);
 	(void)tcp_core_poll(&pa220_web_connection, now,
 			    tcp_ipv4_tx_emit, &pa220_web_peer);
+	pa220_web_timewait_retire(now);
 	pa220_web_service(now);
 	return 0;
 }
@@ -536,6 +622,8 @@ static int pa220_web_stop(void)
 	pa220_web_http_reset();
 	tcp_ipv4_tx_clear(&pa220_web_peer);
 	tcp_core_init(&pa220_web_connection);
+	memset(pa220_web_timewait, 0, sizeof(pa220_web_timewait));
+	tcp_core_init(&pa220_web_timewait_scratch);
 	pa220_web_owner_dev = NULL;
 	memset(r, 0, sizeof(*r));
 	pa220_web_last_cleanup_failed = failed;

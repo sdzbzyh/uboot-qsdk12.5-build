@@ -12,6 +12,9 @@ extern int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc, char * const argv[
 static const u8 local_ip[4] = { 192, 0, 2, 1 };
 static const u8 peer_ip[4] = { 192, 0, 2, 2 };
 static const u8 peer_mac[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+static const u8 alt_peer_ip[4] = { 192, 0, 2, 3 };
+static const u8 alt_peer_mac[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x66 };
+static int allow_alt_peer;
 static const char request_text[] =
  "GET /api/board HTTP/1.1\r\nHost: host\r\n\r\n";
 
@@ -109,7 +112,9 @@ void tcp_ipv4_tx_clear(struct tcp_ipv4_tx_peer *peer)
 int tcp_ipv4_tx_learn_peer(struct tcp_ipv4_tx_peer *peer,
                            const u8 src[4],const u8 mac[6])
 {
- if(!peer||memcmp(src,peer_ip,4)||memcmp(mac,peer_mac,6)) return -1;
+ if(!peer || ((memcmp(src,peer_ip,4) || memcmp(mac,peer_mac,6)) &&
+              (!allow_alt_peer || memcmp(src,alt_peer_ip,4) ||
+               memcmp(mac,alt_peer_mac,6)))) return -1;
  memcpy(peer->ip,src,4); memcpy(peer->mac,mac,6); peer->valid=1;
  return 0;
 }
@@ -124,7 +129,7 @@ int tcp_ipv4_tx_emit(void *arg,const u8 src[4],const u8 dst[4],
  struct tcp_ipv4_tx_peer *peer=arg;
  u16 hlen;
  u8 flags;
- if(!peer||!peer->valid||memcmp(src,local_ip,4)||memcmp(dst,peer_ip,4)||
+ if(!peer||!peer->valid||memcmp(src,local_ip,4)||memcmp(dst,peer->ip,4)||
     len<20||len>sizeof(last_output)) return -1;
  memcpy(last_output,segment,len); last_output_len=len; output_count++;
  hlen=(u16)((segment[12]>>4)*4); flags=segment[13];

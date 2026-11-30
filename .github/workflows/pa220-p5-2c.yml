@@ -44,6 +44,7 @@ jobs:
             echo "CC=$(cc --version | head -n 1)"
             test -f tests/host/http_lifecycle/run.sh
             bash tests/host/http_lifecycle/run.sh
+            bash tests/host/http_lifecycle/run-timewait-sanitized.sh
             sh tests/host/pa220-command-dispatch/run.sh
             python3 tests/host/pa220-cli-hooks/run.py
           } 2>&1 | tee "$R/10-host-tests.log"

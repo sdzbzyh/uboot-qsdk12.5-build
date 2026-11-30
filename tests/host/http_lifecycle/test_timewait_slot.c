@@ -32,7 +32,35 @@ int main(void)
  CHECK(tcp_core_input(&c, peer_ip, local_ip, syn, sizeof(syn), 60051,
                       emit, &w) == 1);
  CHECK(c.state == TCP_CORE_SYN_RECEIVED && w.count == sent + 1);
- printf("TIME_WAIT single-slot characterization: %u checks, %u failures; "
-        "new tuple blocked until expiry (known limitation)\n", checks, failures);
+
+ /* Simultaneous close: FIN before the ACK of our FIN leaves CLOSING.
+  * The later ACK must initialize a full TIME_WAIT deadline. */
+ memset(&w, 0, sizeof(w));
+ connected(&c, &w);
+ CHECK(tcp_core_close(&c, 30, emit, &w) == 0);
+ CHECK(input(&c, &w, 5001, 1001, TCP_FLAG_ACK | TCP_FLAG_FIN,
+             4096, NULL, 0, 40) == 0);
+ CHECK(c.state == TCP_CORE_CLOSING && c.pending);
+ CHECK(input(&c, &w, 5002, 1002, TCP_FLAG_ACK,
+             4096, NULL, 0, 50) == 0);
+ CHECK(c.state == TCP_CORE_TIME_WAIT && c.time_wait_deadline == 60050);
+ sent = w.count;
+ CHECK(input(&c, &w, 5001, 1002, TCP_FLAG_ACK | TCP_FLAG_FIN,
+             4096, NULL, 0, 55) == 0);
+ CHECK(w.count == sent + 1 && c.time_wait_deadline == 60055);
+ /* The retransmitted peer FIN may retain its pre-final-ACK value. */
+ sent = w.count;
+ CHECK(input(&c, &w, 5001, 1001, TCP_FLAG_ACK | TCP_FLAG_FIN,
+             4096, NULL, 0, 56) == 0);
+ CHECK(w.count == sent + 1 && c.time_wait_deadline == 60056);
+ sent = w.count;
+ CHECK(input(&c, &w, 5002, 0, TCP_FLAG_RST, 4096, NULL, 0, 60) == 0);
+ CHECK(w.count == sent && c.state == TCP_CORE_TIME_WAIT &&
+       c.time_wait_deadline == 60056);
+ CHECK(input(&c, &w, 5001, 0, TCP_FLAG_ACK | TCP_FLAG_FIN,
+             4096, NULL, 0, 61) == 0);
+ CHECK(w.count == sent && c.time_wait_deadline == 60056);
+ printf("TCP core TIME_WAIT characterization: %u checks, %u failures; "
+        "single core slot stays occupied until expiry\n", checks, failures);
  return failures ? 1 : 0;
 }

@@ -186,3 +186,11 @@ Windows 检查确认测试接口 GUID 与 dumpcap 列表第 6 项一致；该接
 用户上传比较抓包（提交 `29169da9c79a1008c5f859ec874502da46e4f176`），报告阶段 A 空提示符三次 200（244/104/107 ms），阶段 B 输入 help 未回车三次 200（106/109/108 ms），命令后出现 DHCP 服务重新启用提示。原始 pcapng 17,052 bytes，SHA-256 `28f7a0910a0f2a732cc4c3350a8a7c0422dcc49d414bec8953005d72c6cd768d`，GitHub API 与本地字节一致。详见 [HTTP 与串口抓包分析](physical-evidence/HTTP-CLI-CAPTURE-ANALYSIS.md)：六条 TCP 均有完整 HTTP 200/Content-Length 及关闭交换，均由客户端先发 FIN；这一轮未复现前次请求超时，也没有运行出服务端主动关闭的 TIME_WAIT 路径，不能声称已解决前次失败或证明延迟上界。
 
 新增 `tests/host/http_lifecycle/test_timewait_slot.c` 使用生产 TCP core 做 Host 特性描述：服务端先关闭、进入 TIME_WAIT 时，不同来源端口的新 SYN 被忽略，直至 60 秒超时后才接受；**19 checks / 0 failures 表示已重现当前限制，不表示产品验收通过**。与原始设备失败是否有关仍未知；修复需要安全保留旧四元组/延迟包处理和新的并发准入，并进行单元、集成及设备测试，不能仅缩短或删除 TIME_WAIT。Host 主回归通过：非 mux 235/0、HTTP 161/0、callback/ARP 8/0 与 9/0，前台 fixture PASS；生产代码未因该调查更改。
+
+### 设备主动关闭复现与实验修复
+
+用户上传 [主动关闭抓包](physical-evidence/p4-7-http-activeclose.pcapng)（`1406d7c8b93bd0fb2da05370c0a7c15a2f1a85de`），大小 6,576 bytes，SHA-256 `830dcd6470fbd79f3658d3856af17552665816bb5e9c02811046eb5130d4b33a`，本地与 GitHub API 字节一致。用户报告服务端关闭后收到 1,329 字节、立即请求超时、等 65 秒后 HTTP 200。解析显示服务端先 FIN 并完成关闭；2 秒后新端口的 SYN 在约 7 秒内重传四次，抓包无 SYN-ACK；约 77 秒后新端口握手并 HTTP 200。设备结果与 Host 可重复的单槽 TIME_WAIT 限制相符；只能证明此受控路径，不能反推最初未抓包的偶发超时原因。完整帧说明见 [抓包分析](physical-evidence/HTTP-ACTIVE-CLOSE-ANALYSIS.md)。
+
+实验性修复：Web 前台/协作服务仍只允许一个活动 HTTP 连接，但将到达 TIME_WAIT 的旧连接四元组、序号、期限和绑定 L2 peer 移入最多 64 条静态隔离记录，使不同四元组可立即使用活动槽；旧四元组在到期前不允许重用；旧 FIN 重传在 IP/端口/MAC 匹配后获得 ACK 并延长 TIME_WAIT，RST/SYN 不删除记录。满表不淘汰任何未过期记录，保留活动槽 TIME_WAIT 直到有空间或到期，因而可有限度退化而非无界分配；多活动客户端、表饱和后的可用性仍不保证。scratch TCP 缓冲放静态区不占启动栈。服务暂停/停止仍会清空活动连接和隔离表，与现有 P4-7 暂停语义一致，**不保证跨服务重启的 TIME_WAIT 连续性**。TCP core 同时补全同时关闭 CLOSING→TIME_WAIT 的期限，并在 TIME_WAIT 限定匹配的 FIN 重传重 ACK，忽略 RST/SYN。
+
+本地 Host：原生命周期非 mux 235/0、mux ASan/UBSan 236/0、HTTP 161/0、callback/ARP 8/0 和 9/0、真实 cmd_call hunk + mock 控制器 26/0、DHCP core 71/0 与 adapter 22/0。新 core TIME_WAIT 测试 **38/0**、实际 Web 分发 + mock 网络的隔离表测试 **98/0**；两者原生与 ASan/UBSan 均通过，覆盖不同 IP/MAC 新请求实际 HTTP 200、旧 FIN ACK 和期限延长、旧 SYN/RST 与错误 MAC、同时关闭、表满不覆盖、过期与时间回绕、stop 清理。核心单槽本身仍不接收第二个并发活动连接，Host mock 不验证实际网卡、POW 所有权或设备定时。固定 OCTEON 目标构建、BIN 哈希和新镜像实机回归以本次提交后的 Actions/设备结果为准。

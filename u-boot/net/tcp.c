@@ -404,6 +404,22 @@ int tcp_core_input(struct tcp_core_connection *c,
 	if (!matched)
 		return 0;
 
+	/* Keep a closed four-tuple quarantined.  Ignore RST/SYN and only
+	 * acknowledge an exact retransmission of the peer's final FIN. */
+	if (c->state == TCP_CORE_TIME_WAIT) {
+		if ((v.flags & (TCP_FLAG_FIN | TCP_FLAG_ACK)) ==
+		    (TCP_FLAG_FIN | TCP_FLAG_ACK) &&
+		    !(v.flags & (TCP_FLAG_SYN | TCP_FLAG_RST | TCP_FLAG_URG |
+				 TCP_FLAG_ECE | TCP_FLAG_CWR)) &&
+		    (v.acknowledgment == c->snd_nxt ||
+		     v.acknowledgment == c->snd_nxt - 1U) &&
+		    v.sequence + v.payload_len + 1U == c->rcv_nxt) {
+			c->time_wait_deadline = now + TCP_CORE_TIME_WAIT_MS;
+			return tcp_send_ack(c, emit, arg);
+		}
+		return 0;
+	}
+
 	if (v.flags & TCP_FLAG_RST) {
 		if (v.sequence == c->rcv_nxt)
 			tcp_abort_connection(c);
@@ -448,12 +464,15 @@ int tcp_core_input(struct tcp_core_connection *c,
 			return 0;
 		tcp_ack_pending(c, v.acknowledgment);
 		c->peer_window = v.window;
-		if (c->state == TCP_CORE_FIN_WAIT_1 && !c->pending)
+		if (c->state == TCP_CORE_FIN_WAIT_1 && !c->pending) {
 			c->state = c->fin_received ?
 				TCP_CORE_TIME_WAIT : TCP_CORE_FIN_WAIT_2;
-		else if (c->state == TCP_CORE_CLOSING && !c->pending)
+			if (c->state == TCP_CORE_TIME_WAIT)
+				c->time_wait_deadline = now + TCP_CORE_TIME_WAIT_MS;
+		} else if (c->state == TCP_CORE_CLOSING && !c->pending) {
 			c->state = TCP_CORE_TIME_WAIT;
-		else if (c->state == TCP_CORE_LAST_ACK && !c->pending) {
+			c->time_wait_deadline = now + TCP_CORE_TIME_WAIT_MS;
+		} else if (c->state == TCP_CORE_LAST_ACK && !c->pending) {
 			tcp_abort_connection(c);
 			return 1;
 		}

@@ -34,6 +34,7 @@ jobs:
           set -euo pipefail
           bash tests/host/http_lifecycle/run.sh
           bash tests/host/http_lifecycle/run-service-sanitized.sh
+          bash tests/host/http_lifecycle/run-timewait-sanitized.sh
           bash tests/host/pa220_dhcpd_core/run.sh
           bash tests/host/pa220_dhcpd_adapter/run.sh
           sh tests/host/pa220-command-dispatch/run.sh

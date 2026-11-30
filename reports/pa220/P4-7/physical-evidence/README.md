@@ -22,3 +22,7 @@ serial-console tests. The P4-7 work status is recorded in
 The user uploaded `p4-7-http-cli.pcapng`. See
 [HTTP-CLI capture analysis](HTTP-CLI-CAPTURE-ANALYSIS.md). The observed round
 had six successful sequential requests and did not reproduce the earlier timeout.
+
+The separate `p4-7-http-activeclose.pcapng` demonstrates a controlled
+server-active-close followed by repeated unanswered SYNs and later recovery;
+see [active-close analysis](HTTP-ACTIVE-CLOSE-ANALYSIS.md).

@@ -24,6 +24,8 @@ The lifecycle fixture also checks the controller rejects non-serial or missing c
 
 The separate `python3 tests/host/pa220-network-idle/run.py` compiles the admission predicate extracted from the net.c integration patch with and without `CONFIG_CMD_TFTPPUT`; it tests callback and pending-ARP cases, not real NetLoop or device ownership. The controller fixture mocks that predicate and checks rejection before startup and after a command.
 
-These tests do not exercise P4-7 automatic startup, CLI concurrency, full shared network-handler ownership, or the real U-Boot environment/driver.
+The runner additionally characterizes the individual TCP core TIME_WAIT slot and exercises the real Web dispatcher with mocked Ethernet: retired four-tuples, distinct-client SYN and HTTP response, old FIN retransmission/ACK and timer refresh, MAC/RST rejection, bounded table exhaustion, expiry/wrap and cleanup. `bash tests/host/http_lifecycle/run-timewait-sanitized.sh` repeats these under ASan/UBSan. The Web quarantine has 64 entries and falls back to retaining TIME_WAIT in the active slot when full; it does not permit concurrent live HTTP connections. Stopping or pausing the service clears all TCP and quarantine state.
+
+These Host tests do not exercise real P4-7 automatic startup or CLI timing, full shared network-handler ownership, or the actual U-Boot environment/driver.
 
 The foreground simulation stubs the low-level `tcp_ipv4_tx` Ethernet transmitter; it does not replace the TCP/HTTP production code. The native Ethernet transmitter has separate P5-1D regression and target-build coverage. Physical PA-220 wire-level validation remains a separate hardware acceptance step.
