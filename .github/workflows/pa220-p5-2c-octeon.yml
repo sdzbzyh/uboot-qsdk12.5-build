@@ -127,9 +127,13 @@ jobs:
           BUILD_RC=$?
           set -e
           if [ "$BUILD_RC" -ne 0 ]; then
-            echo "PA-220 integration build failed (rc=$BUILD_RC); emitting log tail as annotations"
-            tail -n 9 "$R/20-full-build.log" | tr -d '\r' | while IFS= read -r line; do
+            echo "PA-220 integration build failed (rc=$BUILD_RC); emitting error scan as annotations"
+            grep -nEi 'error:|Error [0-9]|undefined reference|No such file|No space|Killed|terminated|cannot |Cannot |failed to|FAIL:' "$R/20-full-build.log" | tail -n 8 | tr -d '\r' | while IFS= read -r line; do
               printf '::error::LOG| %s\n' "${line:0:340}"
+            done
+            echo "---- last log lines ----"
+            tail -n 2 "$R/20-full-build.log" | tr -d '\r' | while IFS= read -r line; do
+              printf '::error::LOGEND| %s\n' "${line:0:340}"
             done
             exit 1
           fi
@@ -170,9 +174,13 @@ jobs:
           BUILD_RC=$?
           set -e
           if [ "$BUILD_RC" -ne 0 ]; then
-            echo "PA-220 product build failed (rc=$BUILD_RC); emitting log tail as annotations"
-            tail -n 9 "$R/30-product-build.log" | tr -d '\r' | while IFS= read -r line; do
+            echo "PA-220 product build failed (rc=$BUILD_RC); emitting error scan as annotations"
+            grep -nEi 'error:|Error [0-9]|undefined reference|No such file|No space|Killed|terminated|cannot |Cannot |failed to|FAIL:' "$R/30-product-build.log" | tail -n 8 | tr -d '\r' | while IFS= read -r line; do
               printf '::error::PRODLOG| %s\n' "${line:0:340}"
+            done
+            echo "---- last log lines ----"
+            tail -n 2 "$R/30-product-build.log" | tr -d '\r' | while IFS= read -r line; do
+              printf '::error::PRODLOGEND| %s\n' "${line:0:340}"
             done
             exit 1
           fi
