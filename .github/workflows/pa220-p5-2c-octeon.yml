@@ -113,8 +113,11 @@ jobs:
             test "$(wc -l < "$R/32-required-symbols.txt")" -eq 11
             grep -E ' [Tt] (pa220_maintenance_enter_cli|pa220_maintenance_poll|pa220_maintenance_command_begin|pa220_maintenance_command_end|pa220_octeon_mgt_rx)$' "$R/31-final-symbols.txt" | tee "$R/34-cooperative-symbols.txt"
             test "$(wc -l < "$R/34-cooperative-symbols.txt")" -eq 5
-            grep -E ' [Tt] (pa220_ubootenter_poll|pa220_ubootenter_window_end)$' "$R/31-final-symbols.txt" | tee "$R/35-ubootenter-symbols.txt"
-            test "$(wc -l < "$R/35-ubootenter-symbols.txt")" -eq 2
+            # NOTE: pa220_ubootenter_poll/window_end are intentionally NOT
+            # checked here: the RAM-test build has no autoboot window (0008
+            # undefines CONFIG_BOOTDELAY), so the linker legitimately drops
+            # the whole abortboot path including the stub listener.  The
+            # product build step checks these symbols instead.
             sha256sum "$U/u-boot-octeon_pa220" "$U/u-boot-octeon_pa220.map" "$U/System-octeon_pa220.map" "$U/u-boot-octeon_pa220.bin" | tee "$R/33-final-artifact-sha256.txt"
             cmp "$U/u-boot-octeon_pa220.bin" "$PA220_OUTPUT_DIR/u-boot-octeon_pa220.bin"
             echo "::notice title=PA-220 RAM test BIN::sha256=$(sha256sum "$U/u-boot-octeon_pa220.bin" | cut -d' ' -f1) bytes=$(stat -c %s "$U/u-boot-octeon_pa220.bin") commit=$(git rev-parse HEAD)"
