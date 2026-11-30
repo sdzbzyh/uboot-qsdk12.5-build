@@ -164,3 +164,5 @@ pa-220#
 用户提供 Windows `Get-Item` 和 `Get-FileHash` 结果：TFTP 目录下的 `u-boot-octeon_pa220.bin` 大小 1,412,104 bytes，SHA-256 `69c415fdcdf80446466d43fe833acb133ce8c4a2367528d0d04ecf6b196c582e`，与 Actions build annotation 一致。此前设备 TFTP 记录传输大小一致；这是对电脑端文件及传输长度的现场报告，不是设备 RAM 内容的独立 SHA 校验。自动 DHCP 获取地址和 HTTP、一次 status 命令后 HTTP 恢复均已获用户报告；实际 PC IP、抓包及 stop/start、重连、失败路径尚待测试。用户暂时离开，后续从此节点继续；不得假定设备在离开期间持续开机或其网络和 RAM 状态不变。
 
 用户返回继续测试，报告测试电脑获得的 IPv4 地址为 `192.168.1.100`。此处仍未确认电脑侧的 DHCP server identifier、抓包、设备当前是否仍在同一次 RAM 启动，以及停止/重启和重连结果；不能仅凭客户端地址确定服务器地址或声称上述验收已完成。
+
+用户执行 `pa220 web stop` 后，`pa220 web status` 输出 `pa220 maintenance: OFF`；随后 `printenv ethact ipaddr netmask ethrotate` 报告 `ethact=octrgmii0`，其余三个变量未定义。该次尚无服务开始前精确环境快照，不能因此声称恢复前后一致。停止后网页访问结果及重新启动结果尚未报告。
