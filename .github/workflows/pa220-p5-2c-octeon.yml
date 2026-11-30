@@ -125,7 +125,7 @@ jobs:
           set -e
           if [ "$BUILD_RC" -ne 0 ]; then
             echo "PA-220 integration build failed (rc=$BUILD_RC); emitting log tail as annotations"
-            tail -n 45 "$R/20-full-build.log" | tr -d '\r' | while IFS= read -r line; do
+            tail -n 9 "$R/20-full-build.log" | tr -d '\r' | while IFS= read -r line; do
               printf '::error::LOG| %s\n' "${line:0:340}"
             done
             exit 1
@@ -168,7 +168,7 @@ jobs:
           set -e
           if [ "$BUILD_RC" -ne 0 ]; then
             echo "PA-220 product build failed (rc=$BUILD_RC); emitting log tail as annotations"
-            tail -n 45 "$R/30-product-build.log" | tr -d '\r' | while IFS= read -r line; do
+            tail -n 9 "$R/30-product-build.log" | tr -d '\r' | while IFS= read -r line; do
               printf '::error::PRODLOG| %s\n' "${line:0:340}"
             done
             exit 1
