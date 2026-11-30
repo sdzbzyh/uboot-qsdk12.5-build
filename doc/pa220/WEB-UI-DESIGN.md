@@ -58,3 +58,10 @@ PA-220 的 UI 只能展示已经存在且经过验证的后端能力。不能因
 - This is a compact first dashboard, not a full port of every uBootKit page. Additional read-only sections require a separately reviewed API and memory/response budget.
 - Initial implementation keeps the fixed HTTP response ceiling at 1460 bytes so the complete page remains one bounded response. The existing 1268-byte body workspace and 192-byte header workspace are retained; the P5-2B Host/target workflow verifies the page fits and remeasures target stack usage.
 - Status (2026-11-29): first dashboard implementation passes 33 Host scenarios / 153 assertions, pinned Cavium object compilation, N32 relocatable link and full PA-220 integration build. Target stack usage is 2544 bytes on the nested handler path. Physical browser layout verification remains pending; this does not authorize PAN-OS boot.
+
+
+## D-033 范围修正（2026-11-30）：uBootKit 同款界面
+
+- 用户要求 Web 界面与 uBootKit 相同。fsdata 资产（style.css/main.js/页面壳）已从固定基线 `9ce31573` 取回并存档于 [ui-reference/](ui-reference/)（SHA-256 见目录内 SUMS），架构与移植方案见 [UI-PARITY-SOURCE-STUDY.md](ui-reference/UI-PARITY-SOURCE-STUDY.md)。
+- 服务端前置工程：多 TCP 分段响应 + gzip 静态资源 + Content-Length/Content-Encoding；当前 1460 字节单响应上限仅适用于已完成的 P5-3 首版仪表盘，不再是最终形态。
+- 功能边界修正：P8 安装页（重分区/大小/安装位置选项）纳入竣工范围；写入类端点仍须对应阶段实现、审查、验收后才可操作，UI 未开放的项显示禁用状态，不虚设按钮。
