@@ -11,6 +11,7 @@
 #define HTTP_STATUS_404 404
 #define HTTP_STATUS_405 405
 #define HTTP_STATUS_500 500
+#define HTTP_STATUS_413 413
 
 struct http_writer {
  u8 *data;
@@ -75,7 +76,10 @@ static const struct http_route routes[] = {
  { "/version", 8, "text/plain; charset=utf-8" },
  { "/sysinfo", 8, "application/json" },
  { "/network/info", 13, "application/json" },
- { "/syslog/poll", 12, "text/plain; charset=utf-8" }
+ { "/syslog/poll", 12, "text/plain; charset=utf-8" },
+ /* K4: RAM upload sink.  POST only; the body was already drained into
+  * RAM by the service loop before this route builds a response. */
+ { "/upload", 7, "application/json" }
 };
 
 static u16 bounded_length(const char *s, u16 max)
@@ -491,6 +495,41 @@ static void build_syslog_poll(struct http_writer *w,
  w->length=(u16)(w->length+n);
 }
 
+/* K4: uBootKit upload contract -- {"status":"success|fail","info":{...}}.
+ * Success info renders Name/Size/Type rows in the UI (buildSuccessMessage);
+ * failures key on info.type (buildErrorMessage: part_not_found et al). */
+static void build_upload(struct http_writer *w,
+ const struct http_handler_info *info)
+{
+ if (info->upload_result==1) {
+  writer_cstr(w,"{\"status\":\"success\",\"info\":{\"name\":");
+  if (info->upload_name[0])
+   writer_json_string(w,info->upload_name,HTTP_HANDLER_TEXT_MAX);
+  else writer_cstr(w,"\"firmware.bin\"");
+  writer_cstr(w,",\"size\":");
+  writer_u64(w,info->upload_bytes);
+  writer_cstr(w,",\"type\":");
+  if (info->upload_image==1) writer_cstr(w,"\"elf\"");
+  else writer_cstr(w,"\"raw\"");
+  writer_cstr(w,"}}");
+ } else {
+  const char *kind="unknown";
+  const char *msg="RAM upload validation failed";
+  if (info->upload_fail_type==1) {
+   kind="part_not_found";
+   msg="multipart framing invalid or body truncated";
+  } else if (info->upload_fail_type==2) {
+   kind="file_too_big";
+   msg="upload exceeds the RAM receive limit";
+  }
+  writer_cstr(w,"{\"status\":\"fail\",\"info\":{\"type\":");
+  writer_json_string(w,kind,32);
+  writer_cstr(w,",\"message\":");
+  writer_json_string(w,msg,64);
+  writer_cstr(w,"}}");
+ }
+}
+
 static const char *reason(int status)
 {
  switch(status) {
@@ -498,6 +537,7 @@ static const char *reason(int status)
  case HTTP_STATUS_400: return "Bad Request";
  case HTTP_STATUS_404: return "Not Found";
  case HTTP_STATUS_405: return "Method Not Allowed";
+ case HTTP_STATUS_413: return "Payload Too Large";
  default: return "Internal Server Error";
  }
 }
@@ -575,8 +615,15 @@ int http_handler_build_header(const struct http_request *request,
     header_u64(header,&n,(u64)body_len)||
     header_cstr(header,&n,"\r\nConnection: close\r\n"))
   return -1;
- if(status==HTTP_STATUS_405&&header_cstr(header,&n,"Allow: GET, HEAD\r\n"))
-  return -1;
+ if(status==HTTP_STATUS_405) {
+  /* /upload is POST-only; every other route takes GET/HEAD. */
+  const char *allow="Allow: GET, HEAD\r\n";
+  if(request&&bounded_length(request->uri,HTTP_REQ_URI_MAX)==7&&
+     !memcmp(request->uri,"/upload",7))
+   allow="Allow: POST\r\n";
+  if(header_cstr(header,&n,allow))
+   return -1;
+ }
  if(header_cstr(header,&n,"\r\n")) return -1;
  if(n>=HTTP_HANDLER_HEADER_CAPACITY||n>output_capacity)
   return -1;
@@ -633,7 +680,13 @@ int http_handler_build(const struct http_request *request,
   status=HTTP_STATUS_404; error_body=error_404;
   error_len=sizeof(error_404)-1; goto error_response;
  }
- if(!string_equal(request->method,"GET",3)&&!head_only) {
+ if(route==9) {
+  /* /upload is POST-only by contract; GET/HEAD keep 405+Allow. */
+  if(!string_equal(request->method,"POST",4)) {
+   status=HTTP_STATUS_405; error_body=error_405;
+   error_len=sizeof(error_405)-1; goto error_response;
+  }
+ } else if(!string_equal(request->method,"GET",3)&&!head_only) {
   status=HTTP_STATUS_405; error_body=error_405;
   error_len=sizeof(error_405)-1; goto error_response;
  }
@@ -655,6 +708,10 @@ int http_handler_build(const struct http_request *request,
   status=HTTP_STATUS_500; error_body=error_500;
   error_len=sizeof(error_500)-1; goto error_response;
  }
+ if(route==9&&info->upload_result==0) {
+  status=HTTP_STATUS_500; error_body=error_500;
+  error_len=sizeof(error_500)-1; goto error_response;
+ }
  if(route==6&&bounded_length(info->board_name,HTTP_HANDLER_TEXT_MAX)==0) {
   status=HTTP_STATUS_500; error_body=error_500;
   error_len=sizeof(error_500)-1; goto error_response;
@@ -672,6 +729,7 @@ int http_handler_build(const struct http_request *request,
  case 6: build_sysinfo(&body,info); break;
  case 7: build_network_info(&body,info); break;
  case 8: build_syslog_poll(&body,info,head_only); break;
+ case 9: build_upload(&body,info); break;
  default: body.failed=1; break;
  }
  /* A render/capacity failure is not a response: publish no partial bytes. */

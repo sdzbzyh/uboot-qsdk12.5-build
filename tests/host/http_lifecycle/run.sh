@@ -71,4 +71,16 @@ CC=${CC:-cc}
 "$BUILD_DIR/test_timewait_slot"
 "$BUILD_DIR/test_timewait_web"
 "$BUILD_DIR/test_fsdata"
+"$CC" -std=gnu99 -O2 -g -Wall -Wextra -DPA220_WEB_HOST_TEST \
+  -I"$TEST_DIR/include" -I"$ROOT/u-boot/include" \
+  "$TEST_DIR/test_upload.c" \
+  "$ROOT/u-boot/net/tcp.c" \
+  "$ROOT/u-boot/net/http_request.c" \
+  "$ROOT/u-boot/net/http_handler.c" \
+  "$ROOT/u-boot/net/http_handler_uboot.c" \
+  "$ROOT/u-boot/net/pa220_dhcpd_core.c" \
+  "$ROOT/u-boot/net/pa220_dhcpd_adapter.c" \
+  "$ROOT/u-boot/net/pa220_fsdata.c" \
+  -o "$BUILD_DIR/test_upload"
+"$BUILD_DIR/test_upload"
 python3 "$ROOT/tests/host/pa220-network-idle/run.py"

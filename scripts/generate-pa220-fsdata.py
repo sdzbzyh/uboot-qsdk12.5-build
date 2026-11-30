@@ -32,6 +32,7 @@ ASSET_MAP = {
     "network.html": ("/network.html", "text/html; charset=utf-8", True),
     "settings.html": ("/settings.html", "text/html; charset=utf-8", True),
     "syslog.html": ("/syslog.html", "text/html; charset=utf-8", True),
+    "firmware.html": ("/firmware.html", "text/html; charset=utf-8", True),
     "404.html": ("/404.html", "text/html; charset=utf-8", True),
     "style.css": ("/style.css", "text/css; charset=utf-8", True),
     "main.js": ("/main.js", "application/javascript", True),

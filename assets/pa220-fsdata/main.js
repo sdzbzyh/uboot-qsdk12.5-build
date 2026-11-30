@@ -366,6 +366,12 @@ class SidebarManager {
                     { path: "/syslog.html", labelKey: "nav.syslog", id: "syslog" }
                 ]
             },
+            update: {
+                titleKey: "nav.update",
+                items: [
+                    { path: "/firmware.html", labelKey: "nav.firmware", id: "firmware" }
+                ]
+            },
             system: {
                 titleKey: "nav.system",
                 items: [

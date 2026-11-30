@@ -39,7 +39,7 @@ static void expect_header(const u8 *out, u16 len, const char *needle)
 static void test_fsdata_table(void)
 {
  const struct pa220_fsdata_asset *a;
- CHECK(pa220_fsdata_count() >= 7);
+ CHECK(pa220_fsdata_count() >= 8);
  CHECK(find_str("/") != NULL);
  CHECK(find_str("/style.css") != NULL);
  CHECK(find_str("/main.js") != NULL);
@@ -49,6 +49,11 @@ static void test_fsdata_table(void)
  CHECK(find_str("/network.html") != NULL);
  CHECK(find_str("/settings.html") != NULL);
  CHECK(find_str("/syslog.html") != NULL);
+ /* K4: upload page (PA-220 original markup, uBootKit DOM contract). */
+ CHECK(find_str("/firmware.html") != NULL);
+ a = find_str("/firmware.html");
+ CHECK(a && (a->flags & PA220_FSDATA_FLAG_GZIP));
+ CHECK(a && a->data[0] == 0x1f && a->data[1] == 0x8b);
  CHECK(find_str("/env.html") == NULL);
  CHECK(find_str("/backup.html") == NULL);
  CHECK(find_str("/reboot.html") == NULL);

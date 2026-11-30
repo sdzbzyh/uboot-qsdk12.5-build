@@ -155,6 +155,102 @@ static u8 pa220_web_request_started;
 static u8 pa220_web_response_ready;
 static u8 pa220_web_response_closing;
 static u32 pa220_web_request_deadline;
+
+/* K4: RAM upload drain.  The announced body is received whole into the
+ * load area, then the multipart framing is parsed and validated before
+ * any response is built.  No partial body is ever reported as success. */
+#define PA220_WEB_UPLOAD_TOP_MARGIN 0x01000000ULL
+#define PA220_WEB_UPLOAD_MIN_ADDR   0x00100000ULL
+static u8 pa220_web_drain_active;
+static u32 pa220_web_drain_remaining;
+static u8 pa220_web_upload_active;
+static u32 pa220_web_upload_expected;
+static u8 pa220_web_upload_boundary[70];
+static u16 pa220_web_upload_boundary_len;
+static u8 *pa220_web_upload_base;
+static u32 pa220_web_upload_received;
+static u8 pa220_web_upload_result; /* mirrors http_handler_info.upload_result */
+static u8 pa220_web_upload_image;
+static u8 pa220_web_upload_fail_type;
+static u32 pa220_web_upload_bytes;
+static char pa220_web_upload_name[HTTP_HANDLER_TEXT_MAX];
+
+#ifdef PA220_WEB_HOST_TEST
+/* Host fixtures reserve a plain buffer; see tests/host/http_lifecycle. */
+extern int pa220_host_upload_reserve(u32 bytes, u8 **base);
+#else
+/* Self-contained load-address resolution: no simple_strtoul/config.h
+ * dependency, so host harnesses compile this branch without defining it. */
+#ifndef PA220_WEB_FALLBACK_LOAD_ADDR
+#ifdef CONFIG_SYS_LOAD_ADDR
+#define PA220_WEB_FALLBACK_LOAD_ADDR CONFIG_SYS_LOAD_ADDR
+#else
+#define PA220_WEB_FALLBACK_LOAD_ADDR 0x20000000UL
+#endif
+#endif
+static unsigned long pa220_web_hex_addr(const char *s)
+{
+	unsigned long v = 0;
+
+	if (!s)
+		return 0;
+	if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+		s += 2;
+	while (*s) {
+		int d;
+
+		if (*s >= '0' && *s <= '9')
+			d = *s - '0';
+		else if (*s >= 'a' && *s <= 'f')
+			d = *s - 'a' + 10;
+		else if (*s >= 'A' && *s <= 'F')
+			d = *s - 'A' + 10;
+		else
+			break;
+		v = (v << 4) | (unsigned long)d;
+		s++;
+	}
+	return v;
+}
+
+static int pa220_web_upload_reserve_ram(u32 bytes, u8 **base)
+{
+	unsigned long load;
+	u64 mem_top;
+	char *s;
+
+	if (!gd || !gd->bd)
+		return -1;
+	if (bytes > HTTP_REQ_BODY_MAX)
+		return -1;
+	s = getenv("loadaddr");
+	load = s ? pa220_web_hex_addr(s) : PA220_WEB_FALLBACK_LOAD_ADDR;
+	if (load < (unsigned long)PA220_WEB_UPLOAD_MIN_ADDR)
+		return -1;
+	mem_top = (u64)gd->bd->bi_memstart + gd->bd->bi_memsize;
+	if (!mem_top ||
+	    (u64)load + bytes + PA220_WEB_UPLOAD_TOP_MARGIN > mem_top)
+		return -1;
+	*base = (u8 *)load;
+	return 0;
+}
+#endif
+
+static void pa220_web_upload_state_clear(void)
+{
+	pa220_web_drain_active = 0;
+	pa220_web_drain_remaining = 0;
+	pa220_web_upload_active = 0;
+	pa220_web_upload_expected = 0;
+	pa220_web_upload_boundary_len = 0;
+	pa220_web_upload_base = NULL;
+	pa220_web_upload_received = 0;
+	pa220_web_upload_result = 0;
+	pa220_web_upload_image = 0;
+	pa220_web_upload_fail_type = 0;
+	pa220_web_upload_bytes = 0;
+	memset(pa220_web_upload_name, 0, sizeof(pa220_web_upload_name));
+}
 static u32 pa220_web_write_retry_deadline;
 static u32 pa220_web_close_retry_deadline;
 
@@ -175,6 +271,7 @@ static void pa220_web_http_reset(void)
 	pa220_web_request_deadline = 0;
 	pa220_web_write_retry_deadline = 0;
 	pa220_web_close_retry_deadline = 0;
+	pa220_web_upload_state_clear();
 }
 
 static void pa220_web_reset_listener(void)
@@ -237,6 +334,244 @@ static int pa220_web_build_error_response(void)
 	pa220_web_response_off = 0;
 	pa220_web_response_ready = 1;
 	return 0;
+}
+
+/* K4: drain/upload machinery sits before the response builders; the drain
+ * completion path builds the final response. */
+static int pa220_web_build_request_response(void);
+
+/* K4: true 413 for announced bodies we refuse (over cap / over RAM headroom).
+ * The body is not drained; the connection is closed immediately. */
+static int pa220_web_build_413_response(void)
+{
+	struct http_request *q = &pa220_web_parser.request;
+	static const char body[] = "payload too large\n";
+	u16 len = 0;
+
+	pa220_web_response_len = 0;
+	pa220_web_response_off = 0;
+	pa220_web_body_data = NULL;
+	pa220_web_body_len = 0;
+	pa220_web_body_off = 0;
+	if (http_handler_build_header(q, 413, "text/plain; charset=utf-8",
+				      NULL, sizeof(body) - 1, 0,
+				      pa220_web_response,
+				      sizeof(pa220_web_response), &len))
+		return -1;
+	memcpy(pa220_web_response + len, body, sizeof(body) - 1);
+	pa220_web_response_len = (u16)(len + (u16)(sizeof(body) - 1));
+	pa220_web_response_ready = 1;
+	pa220_web_response_off = 0;
+	return 0;
+}
+
+static u8 pa220_web_lower(u8 c)
+{
+	return (c >= 'A' && c <= 'Z') ? (u8)(c + 32) : c;
+}
+
+/* Bounded case-insensitive needle scan. */
+static const char *pa220_web_ci_find(const char *hay, u16 hay_len,
+				     const char *needle)
+{
+	u16 n = (u16)strlen(needle);
+	u16 i, j;
+
+	if (!n || hay_len < n)
+		return NULL;
+	for (i = 0; i + n <= hay_len; i++) {
+		for (j = 0; j < n; j++)
+			if (pa220_web_lower((u8)hay[i + j]) !=
+			    pa220_web_lower((u8)needle[j]))
+				break;
+		if (j == n)
+			return hay + i;
+	}
+	return NULL;
+}
+
+/* Pull the multipart boundary out of the Content-Type header, if any. */
+static void pa220_web_upload_extract_boundary(const struct http_request *q)
+{
+	u16 i;
+
+	pa220_web_upload_boundary_len = 0;
+	if (!q)
+		return;
+	for (i = 0; i < q->header_count; i++) {
+		const char *v = q->headers[i].value;
+		u16 vlen = (u16)strlen(v);
+		const char *b;
+
+		if (!pa220_web_ci_find(q->headers[i].name,
+				       (u16)strlen(q->headers[i].name),
+				       "content-type"))
+			continue;
+		if (!pa220_web_ci_find(v, vlen, "multipart/form-data"))
+			continue;
+		b = pa220_web_ci_find(v, vlen, "boundary=");
+		if (b) {
+			const char *p = b + 9;
+			u16 n = 0;
+
+			while (p[n] && p[n] != ';' && p[n] != ' ' && n < 70)
+				n++;
+			if (n >= 2 && p[0] == '"' && p[n - 1] == '"') {
+				p++;
+				n -= 2;
+			}
+			if (n) {
+				memcpy(pa220_web_upload_boundary, p, n);
+				pa220_web_upload_boundary_len = n;
+			}
+		}
+		return;
+	}
+}
+
+/*
+ * Validate the fully buffered multipart body and reduce it to the raw file
+ * payload at the sink base.  Every failure leaves upload_result == 2.
+ */
+static void pa220_web_upload_finish(void)
+{
+	u32 total = pa220_web_upload_received;
+	u8 *body = pa220_web_upload_base;
+	u16 blen = pa220_web_upload_boundary_len;
+	u32 scan_end, p, payload_start = 0, payload_end = 0, file_size;
+	u8 elf = 0;
+
+	pa220_web_upload_result = 2;
+	pa220_web_upload_fail_type = 1; /* part_not_found */
+	pa220_web_upload_bytes = 0;
+	if (!body || !blen || total != pa220_web_upload_expected ||
+	    total < (u32)(blen + 8U))
+		return;
+
+	/* Part header ends at the first CRLFCRLF (bounded to the first 2KB). */
+	scan_end = total < 2048U ? total : 2048U;
+	for (p = 0; p + 4 <= scan_end; p++)
+		if (body[p] == '\r' && body[p + 1] == '\n' &&
+		    body[p + 2] == '\r' && body[p + 3] == '\n')
+			break;
+	if (p + 4 > scan_end)
+		return;
+	payload_start = p + 4;
+
+	/* Closing delimiter: CRLF "--" boundary "--" (epilogue tolerated,
+	 * searched within the last 1KB so a huge payload is never scanned). */
+	{
+		u32 start = total > 1024U ? total - 1024U : 0;
+		u32 found = 0;
+
+		if (start < payload_start)
+			start = payload_start;
+		for (p = start; p + (u32)blen + 6U <= total; p++) {
+			if (body[p] == '\r' && body[p + 1] == '\n' &&
+			    body[p + 2] == '-' && body[p + 3] == '-' &&
+			    !memcmp(body + p + 4, pa220_web_upload_boundary,
+				    blen) &&
+			    body[p + 4 + blen] == '-' &&
+			    body[p + 5 + blen] == '-') {
+				found = 1;
+				payload_end = p;
+				break;
+			}
+		}
+		if (!found)
+			return;
+	}
+	if (payload_end <= payload_start)
+		return;
+	file_size = payload_end - payload_start;
+
+	/* filename="..." from the part header (best effort, bounded). */
+	{
+		const char *fn = pa220_web_ci_find(
+			(const char *)body, (u16)payload_start, "filename=\"");
+		u16 i;
+
+		if (fn) {
+			const char *v = fn + 10;
+
+			for (i = 0; i < HTTP_HANDLER_TEXT_MAX - 1 &&
+				    &v[i] < (const char *)body + payload_start &&
+				    v[i] != '"';
+			     i++)
+				pa220_web_upload_name[i] = v[i];
+			pa220_web_upload_name[i] = '\0';
+		}
+	}
+
+	if (file_size >= 4 && body[payload_start] == 0x7f &&
+	    body[payload_start + 1] == 'E' && body[payload_start + 2] == 'L' &&
+	    body[payload_start + 3] == 'F')
+		elf = 1;
+
+	memmove(body, body + payload_start, file_size);
+	pa220_web_upload_bytes = file_size;
+	pa220_web_upload_image = elf;
+	pa220_web_upload_result = 1;
+	pa220_web_upload_fail_type = 0;
+}
+
+/*
+ * Decide the sink for the announced body.  Returns 0 when the drain may
+ * proceed, -1 when the request must be answered with 413 without draining.
+ */
+static int pa220_web_upload_begin(const struct http_request *q)
+{
+	u32 cl = q ? q->content_length : 0;
+	u8 *base = NULL;
+
+	pa220_web_upload_state_clear();
+	pa220_web_upload_expected = cl;
+	if (!q || memcmp(q->method, "POST", 4) || q->method[4] ||
+	    pa220_web_request_uri_len(q) != 7 || memcmp(q->uri, "/upload", 7))
+		return 0; /* null drain: count bytes, no RAM sink */
+
+	pa220_web_upload_active = 1;
+	pa220_web_upload_result = 2;
+	pa220_web_upload_fail_type = 1;
+	pa220_web_upload_extract_boundary(q);
+	if (!pa220_web_upload_boundary_len || !cl)
+		return 0; /* sink stays NULL: finish reports the framing failure */
+#ifdef PA220_WEB_HOST_TEST
+	if (pa220_host_upload_reserve(cl, &base))
+		return -1;
+#else
+	if (pa220_web_upload_reserve_ram(cl, &base))
+		return -1;
+#endif
+	pa220_web_upload_base = base;
+	return 0;
+}
+
+/* Consume one drained chunk.  Completing the drain builds the response. */
+static void pa220_web_drain_chunk(const u8 *data, u16 len, u32 now)
+{
+	u32 take = len;
+
+	if (len > pa220_web_drain_remaining) {
+		/* More bytes than announced: framing violation, fail closed. */
+		pa220_web_drain_active = 0;
+		pa220_web_upload_active = 0;
+		(void)pa220_web_build_error_response();
+		return;
+	}
+	if (pa220_web_upload_active && take && pa220_web_upload_base)
+		memcpy(pa220_web_upload_base + pa220_web_upload_received,
+		       data, (size_t)take);
+	pa220_web_upload_received += take;
+	pa220_web_drain_remaining -= take;
+	/* Every delivered chunk pushes the inactivity deadline out. */
+	pa220_web_request_deadline = now + PA220_WEB_REQUEST_TIMEOUT_MS;
+	if (pa220_web_drain_remaining)
+		return;
+	pa220_web_drain_active = 0;
+	if (pa220_web_upload_active)
+		pa220_web_upload_finish();
+	(void)pa220_web_build_request_response();
 }
 
 /* K2: bounded request-target length for exact fsdata lookups. */
@@ -309,6 +644,13 @@ static int pa220_web_build_request_response(void)
 
 	if (http_handler_get_device_info(&pa220_web_info))
 		memset(&pa220_web_info, 0, sizeof(pa220_web_info));
+	/* K4: overlay the RAM-upload drain outcome for the /upload route. */
+	pa220_web_info.upload_result = pa220_web_upload_result;
+	pa220_web_info.upload_image = pa220_web_upload_image;
+	pa220_web_info.upload_fail_type = pa220_web_upload_fail_type;
+	pa220_web_info.upload_bytes = pa220_web_upload_bytes;
+	memcpy(pa220_web_info.upload_name, pa220_web_upload_name,
+	       sizeof(pa220_web_info.upload_name));
 
 	/* K2: fsdata assets take precedence for GET/HEAD.  Other methods
 	 * fall through to the dynamic handler, which owns 400/405 semantics
@@ -377,23 +719,78 @@ static void pa220_web_service_http_rx(u32 now)
 				now + PA220_WEB_REQUEST_TIMEOUT_MS;
 		}
 
+		/* K4: an announced body is drained before any response is
+		 * built; the sink (upload RAM buffer or plain counter) is
+		 * selected once at head completion. */
+		if (pa220_web_drain_active) {
+			pa220_web_drain_chunk(pa220_web_rx, (u16)count, now);
+			if (pa220_web_response_ready)
+				return;
+			continue;
+		}
+
 		status = http_request_parser_feed(&pa220_web_parser,
 						  pa220_web_rx, (u16)count);
 		if (status == HTTP_REQ_COMPLETE) {
+			u32 cl = pa220_web_parser.request.content_length;
+			u16 buffered;
+
+			if (pa220_web_parser.error ==
+			    HTTP_REQ_ERR_BODY_NOT_SUPPORTED) {
+				(void)pa220_web_build_413_response();
+				return;
+			}
+			buffered = (u16)(pa220_web_parser.rx_len -
+					 pa220_web_parser.request.header_end);
+			if (cl) {
+				if (pa220_web_upload_begin(
+					    &pa220_web_parser.request)) {
+					(void)pa220_web_build_413_response();
+					return;
+				}
+				pa220_web_drain_active = 1;
+				pa220_web_drain_remaining = cl;
+				pa220_web_upload_received = 0;
+				if (buffered) {
+					pa220_web_drain_chunk(
+						pa220_web_parser.rx +
+							pa220_web_parser.request.header_end,
+						buffered, now);
+					if (pa220_web_response_ready)
+						return;
+				}
+				if (pa220_web_drain_remaining)
+					return;
+			}
 			(void)pa220_web_build_request_response();
 			return;
 		}
 		if (status == HTTP_REQ_ERROR) {
-			(void)pa220_web_build_error_response();
+			if (pa220_web_parser.error ==
+			    HTTP_REQ_ERR_BODY_NOT_SUPPORTED)
+				(void)pa220_web_build_413_response();
+			else
+				(void)pa220_web_build_error_response();
 			return;
 		}
 	}
 
-	/* FIN before the terminating CRLFCRLF: answer deterministically with 400. */
+	/* FIN before the terminating CRLFCRLF: answer deterministically with
+	 * 400.  K4: a truncated announced body finishes the drain honestly --
+	 * the upload result reports the truncation as a validation failure. */
 	if (pa220_web_connection.state == TCP_CORE_CLOSE_WAIT &&
 	    !pa220_web_response_ready &&
-	    pa220_web_request_started)
+	    pa220_web_request_started) {
+		if (pa220_web_drain_active) {
+			pa220_web_drain_active = 0;
+			if (pa220_web_upload_active) {
+				pa220_web_upload_finish();
+				(void)pa220_web_build_request_response();
+				return;
+			}
+		}
 		(void)pa220_web_build_error_response();
+	}
 }
 
 static int pa220_web_time_reached(u32 now, u32 deadline)

@@ -6,7 +6,7 @@
 最小适配。其余字节保持原样（i18n 字符串、主题、各 manager 模块均未改动）；
 版权头保留。参考原件存于 `doc/pa220/ui-reference/`（保持上游原始字节）。
 
-## 适配点（共 5 处，净 -1276 字节）
+## 适配点（K3 时 5 处，净 -1276 字节；K4 追加第 6 处见文末）
 
 1. **导航裁剪**——`getNavigationConfig()`：删除 `update` 组
    （firmware/art/cdt/ptable/simg/uboot，uBootKit 中由服务端模块动态生成，
@@ -21,6 +21,14 @@
    页面不存在时不会被命中，保持 diff 最小。
 5. 无其他改动：`fetch/ajax` 调用点、i18n 表、主题逻辑、上传/webterm/env/
    backup 管理器代码均原样保留（对应页面不嵌入，代码不会执行）。
+
+## K4 追加适配（2026-11-30，K4 阶段）
+
+6. **恢复 update 导航组**（K4 上传页上线）：`getNavigationConfig()` 在
+   `system` 组前重新插入 `update` 组，仅含
+   `{ path: "/firmware.html", labelKey: "nav.firmware", id: "firmware" }`
+   一项；art/cdt/ptable/simg/uboot 与 debrick 组（mibib/initramfs）仍不提供。
+   所涉 i18n 键（nav.update/nav.firmware）为 uBootKit 原表既有键。
 
 ## 服务端配套语义（http_handler 路由）
 

@@ -17,4 +17,17 @@ CC=${CC:-cc}
   "$ROOT/u-boot/net/pa220_dhcpd_adapter.c" \
   "$ROOT/u-boot/net/pa220_fsdata.c" \
   -o "$BUILD_DIR/test_service_lifecycle"
+"$CC" -std=gnu99 -g -O1 -Wall -Wextra -DCONFIG_CONSOLE_MUX -DPA220_WEB_HOST_TEST \
+  -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -I"$TEST_DIR/include" -I"$ROOT/u-boot/include" \
+  "$TEST_DIR/test_upload.c" \
+  "$ROOT/u-boot/net/tcp.c" \
+  "$ROOT/u-boot/net/http_request.c" \
+  "$ROOT/u-boot/net/http_handler.c" \
+  "$ROOT/u-boot/net/http_handler_uboot.c" \
+  "$ROOT/u-boot/net/pa220_dhcpd_core.c" \
+  "$ROOT/u-boot/net/pa220_dhcpd_adapter.c" \
+  "$ROOT/u-boot/net/pa220_fsdata.c" \
+  -o "$BUILD_DIR/test_upload"
 "$BUILD_DIR/test_service_lifecycle"
+"$BUILD_DIR/test_upload"

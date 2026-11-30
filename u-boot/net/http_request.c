@@ -175,7 +175,11 @@ enum http_req_status http_request_parser_feed(struct http_request_parser *p,cons
     return http_fail(p,HTTP_REQ_ERR_TRANSFER_ENCODING_NOT_SUPPORTED);
    if(p->request.content_length>HTTP_REQ_BODY_MAX)
     return http_fail(p,HTTP_REQ_ERR_BODY_NOT_SUPPORTED);
-   if(end!=h_end) return http_fail(p,HTTP_REQ_ERR_BODY_TOO_LARGE);
+   /* A bounded, announced body is the caller's job to drain; bytes that
+    * already arrived with the headers stay buffered in rx.  Without a
+    * Content-Length, any trailing byte is still a framing error. */
+   if(!p->request.content_length_present && end!=h_end)
+    return http_fail(p,HTTP_REQ_ERR_BODY_TOO_LARGE);
    return HTTP_REQ_COMPLETE;
   }
   rc=http_parse_header(p,pos,line_end);

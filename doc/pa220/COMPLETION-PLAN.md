@@ -33,7 +33,7 @@ eMMC 安装支持用户在页面中选择重新分区/分区大小/安装位置�
 | K1 | P9-1 实现：MGT UDP 37541/37540 uBootEnter 兼容、autoboot 取消、与维护循环共享网络所有权；Host 测试 + Cavium N32 构建（Actions） | 云端 | **完成（2026-11-30 实机验收，见 P9-1/DEVICE-ACCEPTANCE-2026-11-30.md）** |
 | K2 | Web 服务端多分段响应 + gzip 静态资源框架（前置工程，承载 UI 移植） | 云端 | **完成（2026-11-30，实现+Host+双构建；资产为占位集，实机浏览验证并入 K6）** |
 | K3 | UI 同款移植：fsdata 资产（uBootKit 原件 7 文件 + main.js 最小导航适配）、uBootKit 形状端点 /version /sysinfo /network/info /syslog/poll、写类端点 fail-closed 404；导航/i18n/主题与 uBootKit 视觉一致 | 云端 | **完成（2026-11-30，实现+Host+双构建；实机浏览器对比验收并入 K6）** |
-| K4 | P6 上传页 + RAM 接收/校验闭环（HTTP 上传后端 + validator gate） | 云端 | K3 后 |
+| K4 | P6 上传页 + RAM 接收/校验闭环（HTTP 上传后端 + validator gate）：/upload multipart 排水进 RAM（loadaddr，64MB cap）、校验闭环（长度/框架/ELF 识别）、firmware.html 资产页、/result 刷写步骤留待 K5 不虚设 | 云端 | **完成（2026-11-30，实现+Host+双构建；实机上传验证并入 K6）** |
 | K5 | P8 安装功能：解析/dry-run/manifest 确认流 + 安装选项（重分区/大小/位置/引导选择）引擎与页面 | 云端 | K4 后 |
 | K6 | 最终设备会话 A：P5-3 浏览器验收 + P9-1 触发验收 + P4-7 回归（RAM-only）。P9-1 触发验收已提前完成（2026-11-30，设备侧三验收门 PASS） | 用户 | K1–K5 完成、交付测试镜像后 |
 | K7 | 设备会话 B（授权写入）：最终镜像写入 SPI flash + flash 启动验证 + saveenv 能力验证 | 用户（逐项授权） | K6 后 |

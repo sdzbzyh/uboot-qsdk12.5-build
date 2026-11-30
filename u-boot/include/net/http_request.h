@@ -5,6 +5,14 @@
 #ifndef __PA220_HTTP_REQUEST_H__
 #define __PA220_HTTP_REQUEST_H__
 #include <linux/types.h>
+/*
+ * K4: a bounded request body is accepted for POST-style exchanges.  The
+ * parser itself never buffers the body: on completion it exposes
+ * content_length and header_end, and the caller drains exactly
+ * content_length - (rx_len - header_end) further bytes from the transport.
+ * Requests without Content-Length keep the old fail-closed behaviour for
+ * any bytes after the header block.
+ */
 #define HTTP_REQ_RX_CAPACITY       4096
 #define HTTP_REQ_TX_CAPACITY       1460
 #define HTTP_REQ_LINE_MAX          512
@@ -12,7 +20,7 @@
 #define HTTP_REQ_HEADER_COUNT_MAX  16
 #define HTTP_REQ_HEADER_LINE_MAX   256
 #define HTTP_REQ_HEADER_TOTAL_MAX  2048
-#define HTTP_REQ_BODY_MAX          0
+#define HTTP_REQ_BODY_MAX          0x04000000
 enum http_req_status { HTTP_REQ_NEED_MORE = 0, HTTP_REQ_COMPLETE = 1, HTTP_REQ_ERROR = -1 };
 enum http_req_error {
  HTTP_REQ_ERR_NONE = 0, HTTP_REQ_ERR_ARGUMENT, HTTP_REQ_ERR_RX_LIMIT,

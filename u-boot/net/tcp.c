@@ -493,7 +493,7 @@ int tcp_core_input(struct tcp_core_connection *c,
 		accepted = v.payload_len;
 		if (accepted > free_space)
 			return tcp_send_ack(c, emit, arg);
-		if (accepted) {
+	if (accepted) {
 			memcpy(c->rx_data + c->rx_len, v.payload, accepted);
 			c->rx_len += accepted;
 			c->rcv_nxt += accepted;
