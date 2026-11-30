@@ -38,10 +38,27 @@
 
 - Host：`tests/host/pa220-ubootenter/run.sh` — 7 场景（core 31 checks + 6 失败路径场景），
   native + ASan/UBSan，全部 0 failures；stub 分支（无 autoboot 窗口）单独编译验证。
-- Actions：同一 workflow 新增 product 构建步（`PA220_PRODUCT_BUILD=1`、独立 checkout/输出），
-  校验 `auto.conf` 的 `CONFIG_BOOTDELAY=5` 与 `CONFIG_PA220_UBOOTENTER`，确认
-  PREBOOT/NETCONSOLE 未回流，最终符号含 `pa220_ubootenter_poll/window_end`。
-  RAM-test 构建继续作为当前测试镜像。
+- Actions（run 46380809142，commit b32ce014，双构建全绿）：
+  - RAM-test 镜像 `u-boot-octeon_pa220.bin`：1,413,032 B，sha256 `4d43af4d…`（时间戳内嵌，逐 run 变化）。
+  - **Product 镜像**：1,416,232 B（比 RAM 大 3,200 B = 实时监听器 + autoboot 窗口代码），
+    sha256 `9b974925fdfe352445910fb0bc150484fd10273618f18e2f410f99f9eeb3a105`。
+  - product 校验链：`autoconf.mk` 含 `CONFIG_BOOTDELAY=5` 与 `CONFIG_PA220_UBOOTENTER`（define2mk
+    把值 1 规范化为 `y`），PREBOOT/NETCONSOLE 未回流；最终 ELF 符号含
+    `pa220_ubootenter_poll`、`pa220_ubootenter_window_end`、`pa220_maintenance_enter_cli`、
+    `pa220_octeon_mgt_rx`（恰 4 个）；输出目录副本 cmp 一致。
+  - RAM-test 步骤确认：0011 未把 BOOTDELAY 带回（boot-policy 宏级双模式检查 PASS）；
+    `pa220_ubootenter_poll/window_end` 在 RAM 镜像符号表中**不存在属预期**——
+    无 autoboot 窗口时链接器回收整个 abortboot 路径（含惰性 stub），监听器不参与链接。
+- 构建排障记录（2026-11-30）：
+  1. `pa220_ubootenter.c` 真实分支缺 `DECLARE_GLOBAL_DATA_PTR`（host 桩与 RAM stub 分支均
+     盖不住）；同轮修复 `pa220_octeon_mgt_rx` 隐式声明（补 `net/pa220_maintenance.h`）与
+     `%pI4`（u-boot 2013.07 printf 不支持，改显式字节打印）。
+  2. `tests/host/pa220-boot-policy/run.sh` 对 0008 的 `git apply --reverse --check` 在
+     0011 扩展同一 header 区域后失效；改为源级 grep 0008 的 #undef 行 + 保留宏级检查。
+  3. workflow 构建组不得放进 `if ! { … }` 条件：bash 在 if 条件上下文忽略 errexit
+     （含子 shell），全部检查退化为非致命；改为组内显式 `set -euo pipefail` +
+     组外 `set +e`/`RC=$?`/`set -e`。
+  4. 每步注解上限 10 条：失败日志 tail 以错误模式扫描（grep -nEi）+ 末 3 行输出。
 
 ## 实机验收门（K6 会话）
 
