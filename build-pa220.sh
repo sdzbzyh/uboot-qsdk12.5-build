@@ -183,7 +183,8 @@ cp "$ROOT_DIR/u-boot/include/net/tcp.h" \
    "$ROOT_DIR/u-boot/include/net/http_handler.h" \
    "$ROOT_DIR/u-boot/include/net/pa220_dhcpd_core.h" "$ROOT_DIR/u-boot/include/net/pa220_dhcpd_adapter.h" \
    "$ROOT_DIR/u-boot/include/net/pa220_maintenance.h" \
-   "$ROOT_DIR/u-boot/include/net/pa220_ubootenter.h" "$UBOOT_DIR/include/net/"
+   "$ROOT_DIR/u-boot/include/net/pa220_ubootenter.h" \
+   "$ROOT_DIR/u-boot/include/net/pa220_fsdata.h" "$UBOOT_DIR/include/net/"
 mkdir -p "$UBOOT_DIR/arch/mips/cpu/octeon" \
          "$UBOOT_DIR/arch/mips/include/asm/arch-octeon"
 cp "$ROOT_DIR/u-boot/arch/mips/cpu/octeon/octeon_load_range.c" \
