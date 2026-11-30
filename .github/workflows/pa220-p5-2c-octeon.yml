@@ -88,6 +88,7 @@ jobs:
             test -s "$U/u-boot-octeon_pa220.map"
             test -s "$U/System-octeon_pa220.map"
             test -s "$U/u-boot-octeon_pa220.bin"
+            echo "CHECK object-loop"
             for O in common/cmd_pa220_web net/tcp net/tcp_ipv4_tx net/http_request net/http_handler net/http_handler_uboot net/pa220_dhcpd_core net/pa220_dhcpd_adapter net/pa220_ubootenter; do
               test -s "$U/$O.o"
               "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-readelf" -h "$U/$O.o" > "$R/$(basename "$O")-elf-header.txt"
