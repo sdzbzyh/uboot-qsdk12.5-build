@@ -72,7 +72,7 @@ jobs:
           export OCTEON_MODEL=OCTEON_CN70XX
           export PA220_REPO_DIR="$RUNNER_TEMP/pa220-openwrt"
           export PA220_OUTPUT_DIR="$RUNNER_TEMP/pa220-output"
-          {
+          if ! {
             echo "INTEGRATION_COMMIT=$(git rev-parse HEAD)"
             echo "PA220_SOURCE_PIN=801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8"
             ./build-pa220.sh "$OCTEON_TOOLCHAIN"
@@ -115,7 +115,15 @@ jobs:
             echo "::notice title=PA-220 RAM test BIN::sha256=$BIN_SHA bytes=$BIN_SIZE commit=$(git rev-parse HEAD)"
             echo "P5_2C_HTTP_DHCPD_N32_RELOCATABLE_LINK=PASS"
             echo "P5_2C_FULL_UBOOT_LINK=PASS"
-          } 2>&1 | tee "$R/20-full-build.log"
+          } 2>&1 | tee "$R/20-full-build.log"; then
+            :
+          else
+            echo "PA-220 integration build failed; emitting log tail as annotations"
+            tail -n 45 "$R/20-full-build.log" | tr -d '\r' | while IFS= read -r line; do
+              printf '::error::LOG| %s\n' "${line:0:340}"
+            done
+            exit 1
+          fi
       - name: Run pinned PA-220 product integration build (autoboot window)
         shell: bash
         run: |
@@ -145,7 +153,15 @@ jobs:
             BIN_SIZE=$(stat -c %s "$U/u-boot-octeon_pa220.bin")
             echo "::notice title=PA-220 PRODUCT BIN::sha256=$BIN_SHA bytes=$BIN_SIZE commit=$(git rev-parse HEAD)"
             echo "P9_1_PRODUCT_BUILD=PASS"
-          } 2>&1 | tee "$R/30-product-build.log"
+          } 2>&1 | tee "$R/30-product-build.log"; then
+            :
+          else
+            echo "PA-220 product build failed; emitting log tail as annotations"
+            tail -n 45 "$R/30-product-build.log" | tr -d '\r' | while IFS= read -r line; do
+              printf '::error::PRODLOG| %s\n' "${line:0:340}"
+            done
+            exit 1
+          fi
       - name: Upload full-build evidence and image
         if: always()
         uses: actions/upload-artifact@v4

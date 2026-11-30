@@ -5,7 +5,18 @@ ROOT=$(cd -- "$(dirname -- "$0")/../../.." && pwd)
 U=${PA220_UBOOT_DIR:-"$ROOT/external/pa220-openwrt/u-boot"}
 PIN=801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8
 [ "$(git -C "$U" rev-parse HEAD)" = "$PIN" ]
-git -C "$U" apply --reverse --check "$ROOT/patches/pa220/0008-pa220-ramtest-disable-autoboot.patch"
+# The RAM-test undefs must be present in the board header.  A source-level
+# grep (not a patch reverse-check) is used on purpose: later integration
+# patches (0011, 0012) legitimately extend the same header region, which
+# makes a git-apply reverse-check of 0008 context-fragile.  The macro checks
+# below remain the semantic gate: they prove the undefs win over both the
+# board defaults and command-line-predefined values.
+for name in CONFIG_BOOTDELAY CONFIG_PREBOOT CONFIG_UPDATE_TFTP CONFIG_NETCONSOLE; do
+  grep -q "^#undef $name\\b" "$U/include/configs/octeon_pa220.h" || {
+    echo "FAIL: RAM-test undef missing for $name" >&2
+    exit 1
+  }
+done
 # Caller must already have configured the disposable source for octeon_pa220.
 [ -f "$U/include/config.h" ] || { echo 'configure octeon_pa220 first' >&2; exit 1; }
 MACROS=$(mktemp "${TMPDIR:-/tmp}/pa220-config-macros.XXXXXX")
