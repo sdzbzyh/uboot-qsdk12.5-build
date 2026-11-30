@@ -155,10 +155,10 @@ jobs:
           set -e
           if [ "$BUILD_RC" -ne 0 ]; then
             echo "PA-220 integration build failed (rc=$BUILD_RC); emitting error scan as annotations"
-            grep -nEi 'error:|Error [0-9]|undefined reference|No such file|No space|Killed|terminated|cannot |Cannot |failed to|FAIL:' "$R/20-full-build.log" | tail -n 8 | tr -d '\r' | while IFS= read -r line; do
+            grep -nEi 'error:|Error [0-9]|undefined reference|No such file|No space|Killed|terminated|cannot |Cannot |failed to|FAIL:|No rule|FATAL|not found|multiple definition|relocation|collect2|Nothing' "$R/20-full-build.log" | tail -n 8 | tr -d '\r' | while IFS= read -r line; do
               printf '::error::LOG| %s\n' "${line:0:340}"
             done || true
-            tail -n 3 "$R/20-full-build.log" | tr -d '\r' | while IFS= read -r line; do
+            tail -n 45 "$R/20-full-build.log" | tr -d '\r' | while IFS= read -r line; do
               printf '::error::LOGEND| %s\n' "${line:0:340}"
             done || true
             exit 1
