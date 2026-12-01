@@ -40,9 +40,11 @@
 ## 步骤 4：/api/storage 真机盘点（K5）
 
 - [ ] 浏览器地址栏 `http://<设备IP>/api/storage` → JSON 正常返回　**[E6] 复制 JSON 存 txt**
-- 预期（P7-3A 实况数）：`"capacity_sectors":57802752`；8 个分区条目
-  （index 1..8，type 131(0x83)/130(0x82)，start_lba 16/3968/8004032/16004112/
-  40004176/48004240/48008208 等，PRIMARY/LOGICAL 与 P7-3A 一致）。
+- 预期（P7-3A 实况数）：`"capacity_sectors":57802752`；**7 个分区条目**
+  （index 1/2/3/5/6/7/8；index 4 为 MBR 扩展容器，扫描器不列出；
+  type 0x83/0x82，start_lba 16/3968/8004032/16004112/40004176/48004240/48008208，
+  PRIMARY/LOGICAL 与 P7-3A 一致）。
+- env 页**不存在是设计行为**（D-033/K3 裁剪：env 写类入口不开放，导航无此项）。
 
 ## 步骤 5：/result dry-run 实机验证（K5，plan-only）
 
@@ -58,6 +60,8 @@
 - [ ] `http://<设备IP>/notexist.html` → 404 页　**[E9] 截图（可与 E1 合并）**
 - [ ] `http://<设备IP>/result`（GET）→ 405 Method Not Allowed
 - （POST /api/storage 的 405 无法用浏览器直测，Host 已覆盖，跳过）
+- 注：404 响应带 HTTP 404 状态行（cmd_pa220_web.c 资产 404 分支）；
+  浏览器页面上只见 404 页内容，状态行由 Host 回归与代码路径背书。
 
 ## 证据回传
 

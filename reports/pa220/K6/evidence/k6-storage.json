@@ -1,0 +1,8 @@
+/*
+ * [E6] GET /api/storage 实机响应（K6 会话 A，2026-11-30/12-01，设备 192.168.1.1）
+ * 来源：用户会话逐字转录（聊天粘贴），原始响应未改动。
+ * 核验：与 reports/pa220/P7-3 P7-3A 实机分区清单逐字段一致
+ * （capacity 57802752 sectors、DOS/MBR、7 个分区条目、0x83/0x82、start_lba 全同；
+ * index 4 为 MBR 扩展容器，扫描器不列出——与 P7-3A 一致）。
+ */
+{"status":"success","info":{"capacity_sectors":57802752,"format":"DOS/MBR","partitions":[{"index":1,"kind":"PRIMARY","type":"0x83","start_lba":16,"sectors":3952,"mb":1},{"index":2,"kind":"PRIMARY","type":"0x83","start_lba":3968,"sectors":8000064,"mb":3906},{"index":3,"kind":"PRIMARY","type":"0x83","start_lba":8004032,"sectors":8000064,"mb":3906},{"index":5,"kind":"LOGICAL","type":"0x83","start_lba":16004112,"sectors":24000048,"mb":11718},{"index":6,"kind":"LOGICAL","type":"0x83","start_lba":40004176,"sectors":8000048,"mb":3906},{"index":7,"kind":"LOGICAL","type":"0x82","start_lba":48004240,"sectors":3952,"mb":1},{"index":8,"kind":"LOGICAL","type":"0x83","start_lba":48008208,"sectors":9794544,"mb":4782}]}
