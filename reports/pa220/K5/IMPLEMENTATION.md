@@ -57,6 +57,17 @@
    `#include <mmc.h>` 后需 mmc.h shim；cli-hooks 不可加 `-DPA220_WEB_HOST_TEST`
    （会引入无实现的 host 钩子链接错误）。
 5. **run.sh 语法门**：本仓不含完整 u-boot 头树，语法门必须带 host-test 宏。
+6. **P7 生成器 × 0014 前缀锚冲突（CI 首跑红，已修）**：`generate-pa220-p7-image-patch.py`
+   与 `generate-pa220-p7-partition-patch.py` 在 staging 后以 `"COBJS\t= $(BOARD)_board.o"`
+   前缀锚追加 board 对象；0014（K5）应用后该锚是整行的前缀子串，replace_once 把
+   `pa220_image.o` 再叠一次、partition 生成器再把三对象整行叠加 → libpa220.o 链接中
+   每对象出现两次 → **全部 P7 全局符号 multiple definition**（CI 错误逐行对应：
+   pa220_image.c:77/222/490、pa220_partition.c:135、pa220_install_plan.c:62/86）。
+   K4 及以前无 0014，锚恰为整行、每对象只加一次，故此前 CI 绿。修法：两生成器在
+   对象已在 Makefile 行中时跳过 Makefile 修改（board.c 钩子照常生成），证据 patch
+   相应变为 board.c-only hunk（已同步 reports/pa220/P7-1、P7-3）。本地以
+   `/tmp/pa220-sim`（fresh pin + 全 patch 循环 + 全 staging + P4-6/P7 生成器）复现
+   最终 Makefile 行：三对象各出现一次，board.c preview/dry-run 钩子齐全。
 
 ## 边界与后续
 

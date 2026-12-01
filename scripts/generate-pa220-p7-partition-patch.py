@@ -179,16 +179,20 @@ static int pa220_install_dry_run_cmd(int dev)
     body=once(body,"\treturn CMD_RET_USAGE;",dispatch,"partition command dispatch")
     bs=bs[:fn_start]+body+bs[cmd_start:]
     bs=once(bs,"U_BOOT_CMD(pa220, 4, 1, do_pa220,","U_BOOT_CMD(pa220, 5, 1, do_pa220,","pa220 maxargs")
-    ms=once(ms,"COBJS\t= $(BOARD)_board.o pa220_image.o",
-            "COBJS\t= $(BOARD)_board.o pa220_image.o pa220_partition.o pa220_install_plan.o",
-            "partition object integration")
+    # 0014 (K5) owns the board object line once it is applied; the legacy
+    # anchor would otherwise re-append the partition/plan objects that the
+    # line already carries, double-listing them in libpa220.o.
+    if "pa220_partition.o" not in ms:
+        ms=once(ms,"COBJS\t= $(BOARD)_board.o pa220_image.o",
+                "COBJS\t= $(BOARD)_board.o pa220_image.o pa220_partition.o pa220_install_plan.o",
+                "partition object integration")
     with tempfile.TemporaryDirectory() as td:
         env=os.environ.copy(); env["GIT_INDEX_FILE"]=str(pathlib.Path(td)/"index")
         git(root,"read-tree","HEAD",env=env)
         git(root,"add","--",str(BOARD),str(MAKEFILE),env=env)
         board.write_text(bs); mk.write_text(ms)
         patch=git(root,"diff","--no-ext-diff","--no-renames","--binary","--",str(BOARD),str(MAKEFILE),env=env)
-        if not patch or "pa220_partition_scan_cmd" not in patch or "pa220_partition.o" not in patch:
+        if not patch or "pa220_partition_scan_cmd" not in patch:
             raise RuntimeError("generated P7-3 patch is incomplete")
         out.parent.mkdir(parents=True,exist_ok=True); out.write_text(patch)
     print("PA220_SOURCE_PIN="+PIN)

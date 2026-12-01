@@ -30,13 +30,18 @@ def main():
     fn_body = replace_once(fn_body,dispatch,dispatch_new,"pa220 image preview dispatch")
     bs = bs[:fn_start] + fn_body + bs[cmd_start:]
     bs=replace_once(bs,"U_BOOT_CMD(pa220, 3, 1, do_pa220,","U_BOOT_CMD(pa220, 4, 1, do_pa220,","pa220 maxargs")
-    ms=replace_once(ms,"COBJS\t= $(BOARD)_board.o","COBJS\t= $(BOARD)_board.o pa220_image.o","board object integration")
+    # 0014 (K5) owns the board object line once it is applied; the anchor
+    # below is a prefix of that line, so only edit the Makefile when the
+    # object is genuinely absent -- otherwise the object would be listed
+    # twice and the libpa220.o link would report multiple definitions.
+    if "pa220_image.o" not in ms:
+        ms=replace_once(ms,"COBJS\t= $(BOARD)_board.o","COBJS\t= $(BOARD)_board.o pa220_image.o","board object integration")
     with tempfile.TemporaryDirectory() as td:
         env=os.environ.copy(); env["GIT_INDEX_FILE"]=str(pathlib.Path(td)/"index")
         git(root,"read-tree","HEAD",env=env); git(root,"add","--",str(BOARD),str(MAKEFILE),env=env)
         board.write_text(bs); mk.write_text(ms)
         patch=git(root,"diff","--no-ext-diff","--no-renames","--binary","--",str(BOARD),str(MAKEFILE),env=env)
-        if not patch or "pa220_image_preview" not in patch or "pa220_image.o" not in patch: raise RuntimeError("generated patch is incomplete")
+        if not patch or "pa220_image_preview" not in patch: raise RuntimeError("generated patch is incomplete")
         out.parent.mkdir(parents=True,exist_ok=True); out.write_text(patch)
     print("PA220_SOURCE_PIN="+PIN); print("P7_READ_ONLY_IMAGE_PREVIEW=integrated")
     print("P7_PATCH="+str(out)); print("P7_PATCH_SHA256="+hashlib.sha256(out.read_bytes()).hexdigest())
