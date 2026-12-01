@@ -12,11 +12,16 @@
 | 芯片 | Winbond W25Q128BV，16 MiB，SPI bus 0 / CS 0（normal chip） |
 | 写入偏移 | **0x250000** |
 | 擦写窗口 | **0x170000（0x250000..0x3C0000）**——较原作者 0x14c000 扩大，偏差依据见 D-035 |
-| 写入内容 | product BIN，run 46544494831，sha256 `9007727022e6c4b214f3661173964ec2c77c88e3f9490ef3df5b263c709a8b91`，1,503,016 字节（写入前现场重新校验） |
+| 写入内容 | product BIN，run 46544494831，sha256 `2d1b9bcf6cbd55751c242c86af31952c214be6a8bde7fe14b4f05cc837f7f68a`，**1,506,184 字节（0x16FB88）**（写入前现场重新校验）。【勘误 2026-12-01】原行 `90077270…/1,503,016B` 系 K5 两标签错写（90077270 实为 RAM test BIN 尺寸）；CI annotations 定案见修正 3 |
 | 不触碰 | 0x0-0x7ffff（PA stage 1/1.5）、0x100000（原厂 U-Boot，恢复路径）、0xe00000/0xe10000（env 区，由 saveenv 自行管理）、failsafe SPI 芯片 |
 | 恢复方案 | 自制 U-Boot 损坏 → PA 原厂 U-Boot 接管（`Kingfisher(ram) (mp)#`，9600）→ 重走第 12 步；原机状态回退 = 步骤 11 的 SPI 全量备份经 U-Boot/Linux 写回 |
 
 ## 会话 B 步骤（= 原作者 INSTALLATION.md 第 9-14 步，标注本项目偏差）
+
+> ⚠️ **【2026-12-01 勘误】本节所有长度常量 `0x16EF28`（1,503,016）系 K5
+> 记录错标产物（实为 RAM test BIN 尺寸）。product BIN 全长 = `0x16FB88`
+> （1,506,184B，sha 2d1b9bcf…）。重烧一律按下方"修正 3 最终版修复方案"
+> 执行（`0x16FB88`），勿照抄本节长度；本节保留作为已执行动作的历史记录。**
 
 1. **PC/TFTP 准备**：product BIN + initramfs-kernel.bin（K6 已验证的那个 48MB 文件）
    放 TFTP 目录；PC 静态 IP 192.168.2.10；串口 9600。
@@ -82,77 +87,91 @@
    hlen 0xc0 ✓（size 语义吻合）。
    **修订后主假设：K5 product BIN 自身头的数据 CRC 不一致**——flash 字节已
    验证与上传逐字节相同 → CRC 失配只能来自文件本身；corrupted 打印要求
-   magic+hcrc+board 全过、仅 dcrc 失败 → 头存在且 hcrc 正确、但数据 CRC 与
+   magic+hcrc/board 全过、仅 dcrc 失败 → 头存在且 hcrc 正确、但数据 CRC 与
    头不匹配（典型成因：头生成后数据区被二次加工未重算）。RAM BIN
    1,506,184 − product 1,503,016 = 0xC60 字节，product 为二次加工产物待核。
+   【勘误：此假设后被证伪——两 BIN 头/dcrc 均自洽，0xC60 差值实为 K5 记录
+   两标签错写的尺寸差，真因=烧写截断，见下方定案。】
    已离线验证自洽：本地旧构建 P5-2C/P2-3（dcrc ✓）与备份原厂三候选
    0x0/0x10000/0x100000（全 ✓，工具 reports/pa220/K7/octeon-header-decode.py）。
-   **所需材料（用户已同意上传仓库）**：① K5 product BIN 原文件（1,503,016B，
-   sha256 90077270…a8b91，须与实机上传件同源）；② 原作者 PA-220 镜像
+   **所需材料（用户已同意上传仓库）**：① K5 product BIN 原文件【勘误：当时
+   误记 1,503,016B/90077270…，实为 1,506,184B/2d1b9bcf…，见下】；② 原作者 PA-220 镜像
    （阳性对照）。收到后：两文件按 Stage2 语义逐门验证 + 头 0xc0 字段 diff +
    尺寸对比。若 product BIN dcrc 断裂 → 修复 = 重算 hcrc+dcrc 后仅重写头
    （无需重建），经用户确认按原程序重烧；若 dcrc 自洽 → 剩余嫌疑为 Stage2
    读缓冲/驱动对超原图像的处理，回退方案 = 瘦身至原厂量级（≤≈1.31MB）。
    **[取证第二轮（2026-12-01，两文件已入库 reports/pa220/K7/evidence/）]**
-   ① 用户上传的 `u-boot-octeon_pa220.bin` 实为 **full-build RAM test BIN**
-   （1,506,184B，sha256 2d1b9bcf…7f68a = K5 CI "RAM test BIN" 打印值；
-   dlen=0x16FAC8，五门自洽 ✓），**不是** product BIN（90077270…，0x16EF28）。
-   两个 artifact（`pa220-p5-2c-octeon-{sha}`=full、`pa220-p9-1-product-{sha}`
-   =product）内文件名完全相同（u-boot-octeon_pa220.bin），下载时极易混淆。
+   ① 用户上传的 `u-boot-octeon_pa220.bin`（1,506,184B，sha256 2d1b9bcf…7f68a；
+   dlen=0x16FAC8，五门自洽 ✓）。【勘误 2026-12-01：本块初判"实为 full-build
+   RAM test BIN、不是 product BIN"被推翻——见下方"实机定案+标签勘误"：
+   K5 记录把两标签写反，2d1b9bcf 即 product BIN 本尊，用户下载与上传无误；
+   两个 artifact（`pa220-p5-2c-octeon-{sha}`/`pa220-p9-1-product-{sha}`）
+   名字可区分，此前的"文件同名易混淆"担忧针对的是记录标签而非 artifact 名。】
    ② 原作者镜像 `u-boot-octeon_pa220_0.bin`（1,356,136B=0x14B168，dlen=
    0x14B0A8，五门自洽 ✓）——阳性对照成立；且 0x250000+0x14B168=0x39B168
    **越出**板注释窗 0x39afff 达 0x169 字节——再次佐证注释非硬门。
-   **主假设升级（近确证）**：会话 B 经 HTTP 上传并烧写的是 full-build RAM
-   BIN，而手册步骤按 product BIN 尺寸写死 0x16EF28 → flash 内为**截断的
-   RAM BIN**（头完好：magic/hcrc/board 全过；数据区差 0xC60=3,168B，
+   **主假设升级（近确证；定案确证，称谓按标签勘误修正）**：会话 B 经 HTTP
+   上传并烧写的是 product BIN（当时误标为 RAM BIN），而手册步骤把写入长度
+   写死 0x16EF28（实为 RAM test 尺寸）→ flash 内为**截断的 product BIN**
+   （头完好：magic/hcrc/board 全过；数据区差 0xC60=3,168B，
    Stage2 按 dlen 算 CRC 时多读 3,168B 擦除态 0xFF → dcrc 失配 → 打印
    "Found corrupted image"）。会话 B 全部校验（cmp.b/sf read cmp）都以
-   0x16EF28 为长度，**无法区分当时上传的是哪个 artifact**——与实机现象
+   0x16EF28 为长度，**无法发现长度与文件头不匹配**——与实机现象
    完全兼容。离线预计算：截断场景 flash 尾 0xC60B×0xFF 的预期 CRC =
-   **0x9ed1ff08**；完整 RAM BIN 场景 = 0xe97f3919（=头内 dcrc）。
+   **0x9ed1ff08**；完整 product BIN 场景 = 0xe97f3919（=头内 dcrc）。
    **实机判别（只读、无需确认）**：
    ```
    sf probe
    sf read 0x22000000 0x250000 0x100
-   md.b 0x22000000 0x100          ← 头 +0x18 字节：16 fa c8=RAM BIN / 16 ee 68=product
+   md.b 0x22000000 0x100          ← 头 +0x18 字节：16 fa c8=product BIN / 16 ee 68=RAM test BIN
    sf read 0x22000000 0x250000 0x16FB88
-   crc32 0x220000C0 0x16FAC8      ← 9ed1ff08=截断实锤 / e97f3919=完整RAM BIN / 其它=见下
+   crc32 0x220000C0 0x16FAC8      ← 9ed1ff08=截断实锤 / e97f3919=完整 product BIN / 其它=见下
    ```
    （0x16FB88 读至 0x3BFB88，全程在已擦除区 0x250000..0x3C0000 内，安全。）
-   **修复方案（判别后经用户确认执行）**：从 run 46544494831（commit 477f658a）
-   下载 artifact **`pa220-p9-1-product-{sha}`**（注意不是 p5-2c-octeon），
-   核对 sha256=90077270…a8b91、bytes=1,503,016（0x16EF28）→ 按手册原程序
-   重烧（erase 0x250000 0x170000 → write 0x16EF28 → 读回 cmp）→ 重启预期
-   打印 "Found valid … at offset: 0x250000, size: 1503016 bytes" → 引导
-   本项目 U-Boot。手册程序本身对 product BIN 一直正确；错在文件身份。
+   **修复方案（中间版，作废勿执行）**：本版曾指示下载 pa220-p9-1-product
+   核对 sha 90077270…/1,503,016（0x16EF28）重烧——其依据的 "90077270=
+   product" 映射系 K5 记录错标，**整段作废**；正确流程见下方
+   "修复方案（最终版）"。此段保留仅为取证完整。
    **防呆加固（入库本手册，B2' 步骤）**：HTTP 上传后、sf write 前必做——
    设备端 `crc32 0x21000000 <文件全长>` 与本地文件 crc32 比对一致才允许
    写 flash（本例若先做此步，0x16EF28 vs 0x16FB88 的身份错配当场暴露）。
-   **[实机定案（2026-12-01）]** 用户在 RAM U-Boot（`pa-220#` 提示符，网络
-   加载 RAM BIN；"RAM-only DHCP server" 横幅=K4 DHCPD 预期行为）执行只读
-   判别：头 md.b 实测 +0x18=`00 16 fa c8`（dlen=RAM BIN 0x16FAC8 ✓）、
-   +0x1c=`e9 7f 39 19`（RAM BIN 头 dcrc ✓）、+0x00=`10 00 01 3f`（与
-   RAM BIN 文件逐字一致 ✓）；`crc32 0x220000C0 0x16FAC8` 实测 =
-   **`9ed1ff08`** = 预计算截断值（真数据+0xC60B×0xFF），**截断 RAM BIN
-   实锤，修正 3 根因就此确证**。RAM BIN 整文件 crc32=0d959ba0（防呆参考）。
-   **修复程序（需用户逐项确认后执行；安全边界同 D-035：erase 界
-   0x250000..0x3C0000、env/OEM bootloader 不触碰、断电无损可重做）**：
-   1. 下载 run 46544494831 artifact `pa220-p9-1-product-<full-sha>`；
-      核对 sha256=9007727022e6c4b214f3661173964ec2c77c88e3f9490ef3df5b263c709a8b91、
-      bytes=1503016（0x16EF28）；本地 `octeon-header-decode.py` 五门验证 +
-      记录整文件 crc32（B2' 参考值）。
-   2. 加载到 0x21000000（会话 B 已验证的 HTTP 上传通道；或在 RAM U-Boot 内
-      `tftpboot 0x21000000 <product 文件名>`——本 BIN 带合法 OCTEON 头，
-      加固 tftp 的 classify 放行）。
-   3. **B2' 防呆门（新增强制步）**：`crc32 0x21000000 0x16EF28` 必须等于
-      本地参考值；`cmp.b 0x21000000 0x22000000 0x16EF28` 双拷贝一致。
-   4. `sf erase 0x250000 0x170000`（破坏性，需确认；范围同会话 B）。
-   5. `sf write 0x22000000 0x250000 0x16EF28`。
-   6. `sf read 0x23000000 0x250000 0x16EF28` + `cmp.b 0x22000000 0x23000000
-      0x16EF28` → 全同。
-   7. 重启 → 预期 "Found valid … at offset: 0x250000, size: 1503016 bytes"
-      → bootdelay 5 → 本项目 U-Boot flash 引导（续 B4-B6 验收）。
-   注意：若第 3 步 crc32 不符 → 停止，文件身份仍有问题，回报云端。
+   **[实机定案（2026-12-01）+ 标签勘误——修正 3 最终结论]** 用户执行只读判别：
+   头 md.b 实测 +0x18=`00 16 fa c8`（dlen=0x16FAC8）、+0x1c=`e9 7f 39 19`、
+   +0x00=`10 00 01 3f`；`crc32 0x220000C0 0x16FAC8` 实测 = **`9ed1ff08`** =
+   预计算"真数据+0xC60B×0xFF"截断值——**烧写截断实锤，根因闭环**。
+   **用户随后下载 artifact `pa220-p9-1-product-{sha}`（run 46544494831）核对
+   sha256 = 2d1b9bcf…7f68a——推翻"下载错文件"假设。云端直读 CI annotations
+   （check-run 142291514208）+ 核对 477f658a 版工作流（line150 full 步打
+   "RAM test BIN" notice、line194 product 步打 "PRODUCT BIN" notice，与现
+   HEAD 无差异）定案：两标签在 K5 记录中被写反，权威映射 =**
+   **PRODUCT BIN = 2d1b9bcf…7f68a，1,506,184B（0x16FB88），dlen=0x16FAC8**
+   **RAM test BIN = 90077270…a8b91，1,503,016B（0x16EF28）**
+   （product 大 0xC60 合理：含 ubootenter 倒计时窗；RAM test 无 BOOTDELAY，
+   abortboot 路径被链接器丢弃）。**最终根因：手册把 product 写入长度错写成
+   0x16EF28（RAM test 尺寸）→ 会话 B 烧写 product BIN 截断 0xC60B → Stage2
+   按 dlen 算 CRC 多读 3,168B 擦除态 0xFF → dcrc 失配 → "corrupted"。文件
+   身份、下载来源、手册烧写程序（对正确长度而言）全部无误。**
+   **修复方案（最终版；无需任何新下载——evidence/u-boot-octeon_pa220.bin 即
+   product BIN 本尊，2d1b9bcf/1,506,184B）**：
+   参考值：整文件 crc32 = **0d959ba0**（0x16FB88B）；数据区 dcrc = e97f3919
+   （=头内 +0x1c）；烧写末址 0x250000+0x16FB88=**0x3BFB88** < 擦除窗末
+   0x3C0000 ✓（erase 0x170000 范围不变）。
+   1. 加载 product BIN 到 0x21000000（HTTP 上传通道，会话 B 已验证；或
+      `tftpboot 0x21000000 <文件名>`，本 BIN 带合法 OCTEON 头，加固 tftp
+      放行）。
+   2. **B2' 防呆门（强制）**：`crc32 0x21000000 0x16FB88` 必须等于 **0d959ba0**
+      ——不符即停（该门同时校验长度与内容身份）。
+   3. `cmp.b 0x21000000 0x22000000 0x16FB88` 双 RAM 拷贝一致。
+   4. `sf erase 0x250000 0x170000`（破坏性，需确认；范围同会话 B，覆盖新末址
+      0x3BFB88；env/OEM bootloader 不触碰，断电无损可重做）。
+   5. `sf write 0x22000000 0x250000 0x16FB88`。
+   6. `sf read 0x23000000 0x250000 0x16FB88` + `cmp.b 0x22000000 0x23000000
+      0x16FB88` → 全同。
+   7. （决定性复核）`crc32 0x220000C0 0x16FAC8` → 预期 **e97f3919**（=头内
+      dcrc；此值相等即 Stage2 必过——与 9ed1ff08 截断值对照）。
+   8. 重启 → 预期 "Found valid … at offset: 0x250000, size: **1506184**
+      bytes" → bootdelay 5 → 本项目 U-Boot flash 引导（续 B4-B6 验收）。
+   任一门不符 → 停止回报云端，不得写 flash。
 7. **首次 flash 启动**（待修正 3 解决后）：断电重启 → 115200 → 本项目 U-Boot 倒计时（CONFIG_BOOTDELAY=5）
    → `pa-220#`；验收：版本/构建时间与 product 一致、`pa220 web` 可起、
    浏览器访问 `/version` 200。**[证据 B4]**

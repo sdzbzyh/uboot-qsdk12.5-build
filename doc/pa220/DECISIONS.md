@@ -302,6 +302,15 @@
 - 烧写产物 = **product BIN**（autoboot 窗口构建），当前为 run 46544494831
   sha `9007727022e6c4b214f3661173964ec2c77c88e3f9490ef3df5b263c709a8b91`
   （1,503,016B）；RAM test BIN（2d1b9bcf…）仅用于 RAM 会话，不入 flash。
+  **【勘误 2026-12-01（K7 修正 3 取证定案）】两 sha 标签在 K5 记录中写反：
+  权威值（CI annotations，check-run 142291514208，477f658a 版工作流
+  line150=full 步打 "RAM test BIN"、line194=product 步打 "PRODUCT BIN"）
+  为 **product BIN = 2d1b9bcf6cbd55751c242c86af31952c214be6a8bde7fe14b4f05cc837f7f68a
+  （1,506,184B = 0x16FB88）——入 flash 的就是它**；90077270…（1,503,016B=
+  0x16EF28）实为 RAM test BIN（无 CONFIG_BOOTDELAY，abortboot 路径被链接器
+  丢弃，故比 product 小 0xC60）。K7 会话 B 手册因此按 0x16EF28 截断烧写
+  product BIN → Stage2 dcrc 失配判 corrupted（修正 3 根因）；重烧按
+  reports/pa220/K7/IMPLEMENTATION.md "修复方案（最终版）" 以 0x16FB88 执行。
 - Web 备份功能（SPI 全量/分区、eMMC 全量/分区下载）可行性已确认（只读、uBootKit
   backup 页同款移植路径），作为独立云端里程碑在 K8 会话 C 前交付；会话 B 的备份
   仍按原作者文档的 RAM Linux 方法执行（已验证、当天可完成）。

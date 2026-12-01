@@ -45,6 +45,14 @@
   product build + 两个上传步均 success；RAM test BIN sha `2d1b9bcf6cbd55751c242c86af31952c214be6a8bde7fe14b4f05cc837f7f68a`
   bytes=1,506,184；PRODUCT BIN sha `9007727022e6c4b214f3661173964ec2c77c88e3f9490ef3df5b263c709a8b91`
   bytes=1,503,016（较 K4 product 1,500,072 增加 2,944 字节）。
+  **[2026-12-01 标签勘误（K7 修正 3 取证发现）]** 上面两行**标签写反**：CI
+  annotations（check-run 142291514208，477f658a 版工作流 line150/194）权威值=
+  **PRODUCT BIN = 2d1b9bcf…7f68a，1,506,184B（0x16FB88）**；RAM test BIN =
+  90077270…a8b91，1,503,016B（0x16EF28）。product 比 RAM test 大 0xC60 合理
+  （product 含 ubootenter 倒计时窗代码；RAM test 无 CONFIG_BOOTDELAY，abortboot
+  路径被链接器丢弃）。此错标曾致 K7 手册写入长度写成 0x16EF28 → 会话 B 烧写
+  product BIN 被截断 0xC60B → Stage2 dcrc 失配判 corrupted（详见
+  reports/pa220/K7/IMPLEMENTATION.md 修正 3）。
 
 ## 调试要点（避免重蹈）
 
