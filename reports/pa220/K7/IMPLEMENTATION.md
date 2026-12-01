@@ -57,18 +57,42 @@
    `cmp.b 0x21000000 0x22000000 1503016` → `Total of N byte(s) were the same`；
    不一致 → 重跑 erase/write，**失败期间不得断电**（意外断电也无损：PA U-Boot 仍在）。
    **[证据 B3]**
-7. **[会话 B 修正 3（2026-12-01 实机发现，进行中）]** 写入与读回比对成功
+7. **[会话 B 修正 3（2026-12-01 实机发现；取证修订：Stage2 判据已定界）]** 写入与读回比对成功
    （`cmp.b … 0x16EF28` → Total of 1503016 byte(s) were the same），但重启后
    PA 早期启动段报告 `Found corrupted image at offset 0x250000, continuing
    search` 并回退加载 0x100000 的原厂 U-Boot —— 设备**安全**（PA 链完好、
-   恢复网完好；我们的镜像在 0x250000 仅被忽略）。判据来自 PA 专有 stage1/1.5
-   （不在开源树）。**主假设：尺寸上界** —— 板头注释 custom 区
-   0x250000..0x39afff（≈0x14B000），原作者镜像 ≈1.3MB 恰在其中；本项目
-   product BIN 0x16EF28=1,503,016B 越界 ≈0x24F28。取证：① `md.b 0x21000000 0x100`
-   转储镜像头由云端解码；② 用户用提取脚本从 pa220-spi-normal.img 抽取 stage1
-   中 "Found corrupted image at offset" 字符串周边代码，云端定界常量。
-   候选修复：A) 构建 ≤0x14B000 的瘦身 product BIN（需评估 D-033 资产约束下的
-   裁剪空间）；B) 若上界实为更大常量则按实定界。修复方向经用户确认后执行。
+   恢复网完好；我们的镜像在 0x250000 仅被忽略）。
+   **Stage2 扫描判据已从 OEM 备份 stage2 完全反汇编定界**（链接地址 = flash
+   偏移 + 0xbfff0000）：扫描函数 VA c002f9a0（flash 0x3f9a0）；helper1 =
+   magic+hcrc 门 VA c00082bc（hcrc = zlib crc32，跳过 +0x0c..+0x10，覆盖
+   [0,0xc)+[0x10,hlen)，与 update_octeon_header 工具算法一致）；helper2 =
+   数据 CRC VA c0008298（crc32(0, buf+hlen, dlen)）；crc32 为 zlib 标准
+   （VA c00254e4）。扫描流：4KiB 步进自 0x1000 至 offset ≥ 0x600000——读 0xc0
+   头 → magic "BOOT" 且 hcrc ✓（败：静默推进）→ board_type(+0x16)==20021
+   （败：静默推进）→ dlen+hlen-0xc0 ≥ 0（败：打印 "Invalid length
+   calculated"）→ SPI 读 dlen+hlen-0xc0 字节到 buf+0xc0（败：打印 "Could not
+   read %d bytes"）→ crc32(buf+hlen, dlen) == dcrc(+0x1c)？相等 → 打印
+   "Found valid …（size=dlen+hlen）" 并记住候选、**继续扫描**（image_type
+   +0x2c==1 走记住分支且不打印，stage2 自身头 @0x10000 即此）；不等 →
+   **打印 "Found corrupted image …"**。扫描结束加载最后记住的候选引导。
+   **无镜像尺寸上界**（仅 6MiB 扫描窗；数据读与引导装载无长度上限）——
+   原假设"0x39afff custom 区上界"**被证伪**，该值只是板文件注释约定。
+   实机日志顺序（valid@0x100000 size 1310920 → corrupted@0x250000 → boot
+   0x100000）与模型完全吻合，且 1310920=0x1400C8=原厂 NOR dlen 0x140008+
+   hlen 0xc0 ✓（size 语义吻合）。
+   **修订后主假设：K5 product BIN 自身头的数据 CRC 不一致**——flash 字节已
+   验证与上传逐字节相同 → CRC 失配只能来自文件本身；corrupted 打印要求
+   magic+hcrc+board 全过、仅 dcrc 失败 → 头存在且 hcrc 正确、但数据 CRC 与
+   头不匹配（典型成因：头生成后数据区被二次加工未重算）。RAM BIN
+   1,506,184 − product 1,503,016 = 0xC60 字节，product 为二次加工产物待核。
+   已离线验证自洽：本地旧构建 P5-2C/P2-3（dcrc ✓）与备份原厂三候选
+   0x0/0x10000/0x100000（全 ✓，工具 reports/pa220/K7/octeon-header-decode.py）。
+   **所需材料（用户已同意上传仓库）**：① K5 product BIN 原文件（1,503,016B，
+   sha256 90077270…a8b91，须与实机上传件同源）；② 原作者 PA-220 镜像
+   （阳性对照）。收到后：两文件按 Stage2 语义逐门验证 + 头 0xc0 字段 diff +
+   尺寸对比。若 product BIN dcrc 断裂 → 修复 = 重算 hcrc+dcrc 后仅重写头
+   （无需重建），经用户确认按原程序重烧；若 dcrc 自洽 → 剩余嫌疑为 Stage2
+   读缓冲/驱动对超原图像的处理，回退方案 = 瘦身至原厂量级（≤≈1.31MB）。
 7. **首次 flash 启动**（待修正 3 解决后）：断电重启 → 115200 → 本项目 U-Boot 倒计时（CONFIG_BOOTDELAY=5）
    → `pa-220#`；验收：版本/构建时间与 product 一致、`pa220 web` 可起、
    浏览器访问 `/version` 200。**[证据 B4]**
