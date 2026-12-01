@@ -46,11 +46,14 @@
      双保险可再传一份到 0x22000000 后 `cmp.b 0x21000000 0x22000000 1503016`。
    - `sf probe`（预期 W25Q128BV 16MiB）
    - `sf erase 0x250000 0x170000`（**偏差项**：原 0x14c000）
-   - `sf write 0x21000000 0x250000 1503016`（HTTP 上传不设 ${filesize}，用字面量；
-     1,503,016 = 0x16EF28）
+   - `sf write 0x21000000 0x250000 0x16EF28`
+     **[会话 B 修正 2（2026-12-01 实机发现）]** 本 2013 U-Boot 的 `sf` 长度参数按
+     **十六进制**解析（erase `0x170000` 成功而 write 十进制 `1503016` 被当作
+     `0x1503016` → "attempting write past flash size"）。长度一律写
+     `0x16EF28`（= 1,503,016）。
    - **[证据 B2]** 以上全部串口输出
-6. **读回比对**：`sf read 0x22000000 0x250000 1503016` +
-   `cmp.b 0x21000000 0x22000000 1503016` → `Total of N byte(s) were the same`；
+6. **读回比对**：`sf read 0x22000000 0x250000 0x16EF28` +
+   `cmp.b 0x21000000 0x22000000 0x16EF28` → `Total of N byte(s) were the same`；
    `cmp.b 0x21000000 0x22000000 1503016` → `Total of N byte(s) were the same`；
    不一致 → 重跑 erase/write，**失败期间不得断电**（意外断电也无损：PA U-Boot 仍在）。
    **[证据 B3]**
