@@ -11,7 +11,7 @@
  */
 #include <common.h>
 #include <net/http_handler.h>
-#include <net/pa220_partition.h>
+#include <pa220_partition.h>
 #include <mmc.h>
 #include <spi_flash.h>
 #include <linux/string.h>
