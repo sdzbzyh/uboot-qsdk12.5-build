@@ -45,7 +45,7 @@ static void test_fsdata_table(void)
  CHECK(find_str("/main.js") != NULL);
  CHECK(find_str("/404.html") != NULL);
  /* K3: the uBootKit page set PA-220 can back.  Write-feature pages
-  * (env/mac/backup/reboot/webterm) intentionally stay out of the table. */
+  * (env/mac/reboot/webterm) intentionally stay out of the table. */
  CHECK(find_str("/network.html") != NULL);
  CHECK(find_str("/settings.html") != NULL);
  CHECK(find_str("/syslog.html") != NULL);
@@ -54,8 +54,12 @@ static void test_fsdata_table(void)
  a = find_str("/firmware.html");
  CHECK(a && (a->flags & PA220_FSDATA_FLAG_GZIP));
  CHECK(a && a->data[0] == 0x1f && a->data[1] == 0x8b);
+ /* K7.5(A): backup page — the POST /backup export backend exists. */
+ CHECK(find_str("/backup.html") != NULL);
+ a = find_str("/backup.html");
+ CHECK(a && (a->flags & PA220_FSDATA_FLAG_GZIP));
+ CHECK(a && a->data[0] == 0x1f && a->data[1] == 0x8b);
  CHECK(find_str("/env.html") == NULL);
- CHECK(find_str("/backup.html") == NULL);
  CHECK(find_str("/reboot.html") == NULL);
  CHECK(find_str("/webterm.html") == NULL);
  /* exact-match semantics: no prefix, suffix, or case tolerance */

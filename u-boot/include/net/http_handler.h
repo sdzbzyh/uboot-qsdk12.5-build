@@ -121,4 +121,14 @@ int http_handler_build_header(const struct http_request *request,
  int status, const char *content_type, const char *content_encoding,
  u32 body_len, int head_only, u8 *output, u16 output_capacity,
  u16 *output_length);
+/*
+ * K7.5(A): variant that appends an optional Content-Disposition line
+ * (e.g. attachment filenames for the /backup export) before the
+ * Connection header.  NULL keeps the wire format byte-identical to
+ * http_handler_build_header().
+ */
+int http_handler_build_header_ex(const struct http_request *request,
+ int status, const char *content_type, const char *content_encoding,
+ u32 body_len, int head_only, const char *content_disposition,
+ u8 *output, u16 output_capacity, u16 *output_length);
 #endif

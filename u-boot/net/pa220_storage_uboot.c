@@ -129,9 +129,14 @@ static void pa220_snapshot_fill(struct http_handler_storage *st)
 
 void http_handler_storage_fill(struct http_handler_storage *storage)
 {
-	if (!storage || pa220_snapshot_filled)
+	/* Fill once per boot; every call gets the cached snapshot copied
+	 * back.  Guarding the copy as well as the probe would leave the
+	 * second /sysinfo request with zeroed storage on the device. */
+	if (!storage)
 		return;
-	pa220_snapshot_filled = 1;
-	pa220_snapshot_fill(&pa220_snapshot);
+	if (!pa220_snapshot_filled) {
+		pa220_snapshot_filled = 1;
+		pa220_snapshot_fill(&pa220_snapshot);
+	}
 	memcpy(storage, &pa220_snapshot, sizeof(*storage));
 }

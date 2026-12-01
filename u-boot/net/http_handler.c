@@ -677,6 +677,15 @@ int http_handler_build_header(const struct http_request *request,
  u32 body_len, int head_only, u8 *out, u16 output_capacity,
  u16 *out_len)
 {
+ return http_handler_build_header_ex(request,status,content_type,
+  content_encoding,body_len,head_only,NULL,out,output_capacity,out_len);
+}
+
+int http_handler_build_header_ex(const struct http_request *request,
+ int status, const char *content_type, const char *content_encoding,
+ u32 body_len, int head_only, const char *content_disposition,
+ u8 *out, u16 output_capacity, u16 *out_len)
+{
  char header[HTTP_HANDLER_HEADER_CAPACITY];
  const char *version="HTTP/1.1";
  u16 n=0;
@@ -700,17 +709,25 @@ int http_handler_build_header(const struct http_request *request,
    return -1;
  }
  if(header_cstr(header,&n,"\r\nContent-Length: ")||
-    header_u64(header,&n,(u64)body_len)||
-    header_cstr(header,&n,"\r\nConnection: close\r\n"))
+    header_u64(header,&n,(u64)body_len))
+  return -1;
+ if(content_disposition) {
+  if(header_cstr(header,&n,"\r\nContent-Disposition: ")||
+     header_cstr(header,&n,content_disposition))
+   return -1;
+ }
+ if(header_cstr(header,&n,"\r\nConnection: close\r\n"))
   return -1;
  if(status==HTTP_STATUS_405) {
-  /* Per-URI method surface: upload/result are POST-only, /api/storage is
-   * GET-only; every other route takes GET/HEAD. */
+  /* Per-URI method surface: upload/result/backup are POST-only,
+   * /api/storage is GET-only; every other route takes GET/HEAD. */
   const char *allow="Allow: GET, HEAD\r\n";
   u16 alen=bounded_length(request?request->uri:NULL,HTTP_REQ_URI_MAX);
   if(request&&alen==7&&!memcmp(request->uri,"/upload",7))
    allow="Allow: POST\r\n";
   else if(request&&alen==7&&!memcmp(request->uri,"/result",7))
+   allow="Allow: POST\r\n";
+  else if(request&&alen==7&&!memcmp(request->uri,"/backup",7))
    allow="Allow: POST\r\n";
   else if(request&&alen==12&&!memcmp(request->uri,"/api/storage",12))
    allow="Allow: GET\r\n";

@@ -203,6 +203,13 @@ static char pa220_web_install_name[HTTP_HANDLER_TEXT_MAX];
 #define PA220_WEB_RESULT_CAPTURE_MAX 4096
 static u8 pa220_web_result_capture[PA220_WEB_RESULT_CAPTURE_MAX];
 
+#define PA220_WEB_BACKUP_CHUNK 8192u
+static u8 pa220_web_backup_buf[PA220_WEB_BACKUP_CHUNK];
+static u8 pa220_web_backup_streaming;
+static u8 pa220_web_backup_source; /* 0 = SPI flash, 1 = MMC block dev */
+static u64 pa220_web_backup_base;  /* absolute byte offset of the window */
+static u64 pa220_web_backup_total; /* window bytes, capped at 4 GiB - 1 */
+static u64 pa220_web_backup_done;  /* bytes already handed to the stream */
 static char pa220_web_json_buf[4096];
 
 static const char *pa220_web_ci_find(const char *hay, u16 hay_len,
@@ -213,10 +220,14 @@ struct pa220_web_form_fields {
 	char mode[16];
 	char target[16];
 	char sizes[128];
+	/* K7.5(A): /backup range window fields (decimal or 0x hex). */
+	char start[24];
+	char size[24];
 };
 
 #ifndef PA220_WEB_HOST_TEST
 #include <mmc.h>
+#include <spi_flash.h>
 struct pa220_web_mmc_reader {
 	block_dev_desc_t *desc;
 };
@@ -485,6 +496,12 @@ static void pa220_web_parse_form_fields(const u8 *body, u32 len,
 		} else if (!memcmp(fn, "sizes", 5) && fn[5] == '"') {
 			dest = f->sizes;
 			dest_cap = sizeof(f->sizes);
+		} else if (!memcmp(fn, "start", 5) && fn[5] == '"') {
+			dest = f->start;
+			dest_cap = sizeof(f->start);
+		} else if (!memcmp(fn, "size", 4) && fn[4] == '"') {
+			dest = f->size;
+			dest_cap = sizeof(f->size);
 		}
 		/* value runs to the next CRLF--boundary */
 		vstart = hdr_end;
@@ -814,6 +831,7 @@ static int pa220_web_upload_reserve_ram(u32 bytes, u8 **base)
 
 static void pa220_web_upload_state_clear(void)
 {
+	pa220_web_backup_streaming = 0;
 	pa220_web_drain_active = 0;
 	pa220_web_drain_remaining = 0;
 	pa220_web_upload_active = 0;
@@ -841,6 +859,7 @@ static void pa220_web_http_reset(void)
 	pa220_web_body_data = NULL;
 	pa220_web_body_len = 0;
 	pa220_web_body_off = 0;
+	pa220_web_backup_streaming = 0;
 	pa220_web_request_started = 0;
 	pa220_web_response_ready = 0;
 	pa220_web_response_closing = 0;
@@ -911,6 +930,286 @@ static int pa220_web_build_error_response(void)
 	pa220_web_response_ready = 1;
 	return 0;
 }
+
+/*
+ * K7.5(A): uBootKit POST /backup export contract.  The frozen main.js
+ * posts multipart form fields (mode=full|range, target, start, size) and
+ * consumes the reply as an octet-stream download with a Content-
+ * Disposition filename.  Targets mirror the /sysinfo schema the page
+ * loaded: raw:spi / raw:mmc / raw:nand for whole devices, smem:<name> for
+ * the documented OEM SPI layout rows, mmc:<name> for live MBR partitions.
+ * The payload never rests in RAM: the body phase refills an 8 KiB window
+ * straight from flash between ACKs (a new segment is only written once
+ * the previous one drained, so the bounce buffer is never aliased).
+ */
+#ifndef PA220_WEB_HOST_TEST
+static struct spi_flash *pa220_web_backup_flash;
+static block_dev_desc_t *pa220_web_backup_desc;
+#endif
+
+/* Pull the next chunk at the absolute stream offset into dst.  Host
+ * builds substitute a deterministic pattern so tests can assert window
+ * arithmetic without flash hardware. */
+static int pa220_web_backup_fill(u8 *dst, u32 len)
+{
+	u64 off = pa220_web_backup_base + pa220_web_backup_done;
+
+#ifndef PA220_WEB_HOST_TEST
+	if (pa220_web_backup_source == 0) {
+		if (!pa220_web_backup_flash ||
+		    pa220_web_backup_flash->read(pa220_web_backup_flash,
+						 (u32)off, len, dst))
+			return -1;
+		return 0;
+	}
+	/* MMC: byte-granular export through 512-byte bounce sectors so
+	 * unaligned range windows stay correct. */
+	{
+		static u8 sector[512];
+		u32 got = 0;
+
+		while (got < len) {
+			u64 lba = off / 512ULL;
+			u32 into = (u32)(off % 512ULL);
+			u32 take = 512u - into;
+			block_dev_desc_t *d = pa220_web_backup_desc;
+
+			if (take > len - got)
+				take = len - got;
+			if (!d || !d->block_read || d->blksz != 512 ||
+			    lba >= (u64)d->lba)
+				return -1;
+			if (d->block_read(d->dev, (lbaint_t)lba, 1, sector) != 1)
+				return -1;
+			memcpy(dst + got, sector + into, take);
+			off += take;
+			got += take;
+		}
+		return 0;
+	}
+#else
+	{
+		u32 i;
+
+		for (i = 0; i < len; i++)
+			dst[i] = (u8)((off + (u64)i) * 31u + 7u);
+	}
+	return 0;
+#endif
+}
+
+/* Accept both "0x" hex and plain decimal byte counts (the page sends
+ * decimal strings; the hex form keeps curl diagnostics ergonomic). */
+static int pa220_web_backup_parse_u64(const char *s, u64 *out)
+{
+	u64 value = 0;
+	int digits = 0, base = 10;
+
+	if (!s || !*s)
+		return -1;
+	if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+		base = 16;
+		s += 2;
+		if (!*s)
+			return -1;
+	}
+	for (; *s; s++) {
+		u8 d;
+
+		if (*s >= '0' && *s <= '9')
+			d = (u8)(*s - '0');
+		else if (base == 16 && *s >= 'a' && *s <= 'f')
+			d = (u8)(*s - 'a' + 10);
+		else if (base == 16 && *s >= 'A' && *s <= 'F')
+			d = (u8)(*s - 'A' + 10);
+		else
+			return -1;
+		if (value > (0xFFFFFFFFFFFFFFFFULL - (u64)d) / (u64)base)
+			return -1; /* overflow */
+		value = value * (u64)base + (u64)d;
+		digits++;
+	}
+	if (!digits || !out)
+		return -1;
+	*out = value;
+	return 0;
+}
+
+/* Resolve a main.js backup target against the storage snapshot served by
+ * /sysinfo.  Returns 0 and fills base/total/source, -1 on unknown or
+ * absent targets.  Window totals are bounded by the target itself; the
+ * 32-bit Content-Length cap is enforced by the caller. */
+static int pa220_web_backup_resolve(struct http_handler_storage *st,
+				    const char *target, u8 *source,
+				    u64 *base, u64 *total)
+{
+	if (!strncmp(target, "raw:", 4)) {
+		const char *dev = target + 4;
+
+		if (!strcmp(dev, "spi")) {
+			if (!st->spi_present)
+				return -1;
+			*source = 0;
+			*base = 0;
+			*total = st->spi_size;
+			return 0;
+		}
+		if (!strcmp(dev, "mmc")) {
+			if (!st->mmc_present)
+				return -1;
+			*source = 1;
+			*base = 0;
+			*total = st->mmc_size;
+			return 0;
+		}
+		return -1; /* raw:nand and friends are absent on this board */
+	}
+	if (!strncmp(target, "smem:", 5)) {
+		const char *name = target + 5;
+		u8 i;
+
+		for (i = 0; i < st->spi_parts; i++) {
+			if (!strncmp(st->spi_part[i].name, name,
+				     HTTP_HANDLER_PART_NAME_MAX)) {
+				*source = 0;
+				*base = st->spi_part[i].start;
+				*total = st->spi_part[i].size;
+				return 0;
+			}
+		}
+		return -1;
+	}
+	if (!strncmp(target, "mmc:", 4)) {
+		const char *name = target + 4;
+		u8 i;
+
+		for (i = 0; i < st->mmc_parts; i++) {
+			if (!strncmp(st->mmc_part[i].name, name,
+				     HTTP_HANDLER_PART_NAME_MAX)) {
+				*source = 1;
+				*base = st->mmc_part[i].start;
+				*total = st->mmc_part[i].size;
+				return 0;
+			}
+		}
+		return -1;
+	}
+	return -1;
+}
+
+/* Filename must survive the main.js regex: only safe ASCII inside the
+ * quoted token; anything else becomes '_'. */
+static void pa220_web_backup_filename(const char *target, u64 base, u64 total,
+				      char *out, u16 cap)
+{
+	static const char hex[] = "0123456789abcdef";
+	const char *p;
+	u16 n = 0;
+	int i;
+
+	for (p = target; *p && n + 1 < cap; p++) {
+		char c = *p;
+
+		if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+		      (c >= '0' && c <= '9') || c == '.' || c == '-' ||
+		      c == '_'))
+			c = '_';
+		out[n++] = c;
+	}
+	/* Range windows carry their span in the name for forensics. */
+	if (base || 1) {
+		if (n + 1 < cap)
+			out[n++] = '_';
+		for (i = 7; i >= 0 && n + 1 < cap; i--)
+			out[n++] = hex[(base >> (i * 4)) & 0xf];
+		if (n + 1 < cap)
+			out[n++] = '_';
+		for (i = 7; i >= 0 && n + 1 < cap; i--)
+			out[n++] = hex[(total >> (i * 4)) & 0xf];
+	}
+	if (n + 5 <= cap) {
+		out[n++] = '.';
+		out[n++] = 'b';
+		out[n++] = 'i';
+		out[n++] = 'n';
+	}
+	out[n] = '\0';
+}
+
+/* Range windows are relative to the resolved target window (the page
+ * asks for byte offsets inside the selected item, mirroring the uBootKit
+ * range hint). */
+
+/* POST /backup: resolve the requested export window, arm the flash-fed
+ * stream, and advertise the full length in a 200 octet-stream header.
+ * Everything that can fail is validated BEFORE the header is sent, so
+ * error paths stay ordinary 400 pages. */
+static int pa220_web_build_backup_response(void)
+{
+	struct pa220_web_form_fields fields;
+	struct http_request *q = &pa220_web_parser.request;
+	char disposition[96];
+	u64 base = 0, total = 0, start = 0, size = 0;
+	u8 source = 0;
+
+	pa220_web_backup_streaming = 0;
+	if (http_handler_get_device_info(&pa220_web_info))
+		return pa220_web_build_error_response();
+	pa220_web_parse_form_fields(pa220_web_result_capture,
+				    pa220_web_upload_received, &fields);
+	if (strcmp(fields.mode, "full") && strcmp(fields.mode, "range"))
+		return pa220_web_build_error_response();
+	if (pa220_web_backup_resolve(&pa220_web_info.storage, fields.target,
+				     &source, &base, &total))
+		return pa220_web_build_error_response();
+	if (!strcmp(fields.mode, "full")) {
+		start = base;
+		size = total;
+	} else {
+		u64 rel;
+
+		if (pa220_web_backup_parse_u64(fields.start, &rel) ||
+		    pa220_web_backup_parse_u64(fields.size, &size) ||
+		    !size)
+			return pa220_web_build_error_response();
+		if (rel > total || size > total - rel)
+			return pa220_web_build_error_response();
+		start = base + rel;
+	}
+	if (size > 0xFFFFFFFFULL)
+		return pa220_web_build_error_response(); /* u32 Content-Length */
+
+	pa220_web_backup_filename(fields.target, start, size, disposition,
+				  (u16)(sizeof(disposition) - 40));
+	/* "attachment; filename=" is 21 chars; the memcpy includes the
+	 * opening quote, so the name lands at offset 22. */
+	memmove(disposition + 22, disposition, strlen(disposition) + 1);
+	memcpy(disposition, "attachment; filename=\"", 22);
+	strcat(disposition + strlen(disposition), "\"");
+
+	pa220_web_backup_source = source;
+	pa220_web_backup_base = start;
+	pa220_web_backup_total = size;
+	pa220_web_backup_done = 0;
+	pa220_web_backup_streaming = 1;
+	pa220_web_response_len = 0;
+	pa220_web_response_off = 0;
+	pa220_web_body_data = NULL;
+	pa220_web_body_len = 0;
+	pa220_web_body_off = 0;
+	if (http_handler_build_header_ex(q, 200, "application/octet-stream",
+					 NULL, (u32)size, 0, disposition,
+					 pa220_web_response,
+					 sizeof(pa220_web_response),
+					 &pa220_web_response_len)) {
+		pa220_web_backup_streaming = 0;
+		return pa220_web_build_error_response();
+	}
+	pa220_web_log_request(q, 200);
+	pa220_web_response_ready = 1;
+	return 0;
+}
+
 
 /* K4: drain/upload machinery sits before the response builders; the drain
  * completion path builds the final response. */
@@ -1159,6 +1458,22 @@ static int pa220_web_upload_begin(const struct http_request *q)
 		pa220_web_upload_base = pa220_web_result_capture;
 		return 0;
 	}
+
+	/* K7.5(A): POST /backup carries the same small multipart form
+	 * (mode/target/start/size); the export window is resolved and the
+	 * body streams from flash after the drain completes.  GET /backup
+	 * falls through to the null drain and the dispatcher answers 405. */
+	if (pa220_web_request_uri_len(q) == 7 &&
+	    !memcmp(q->uri, "/backup", 7)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4])
+			return 0; /* GET-only-ish: the dispatcher 405s */
+		pa220_web_upload_active = 2;
+		pa220_web_upload_extract_boundary(q);
+		if (cl > PA220_WEB_RESULT_CAPTURE_MAX)
+			return -1; /* 413: form capture overflow */
+		pa220_web_upload_base = pa220_web_result_capture;
+		return 0;
+	}
 	if (pa220_web_request_uri_len(q) != 7 ||
 	    memcmp(q->uri, "/upload", 7))
 		return 0; /* null drain: count bytes, no RAM sink */
@@ -1283,6 +1598,19 @@ static int pa220_web_build_request_response(void)
 			return pa220_web_build_method_error(q, 405);
 		}
 		if (pa220_web_build_result_response())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	/* K7.5(A): uBootKit flash backup export.  POST-only; the export
+	 * window is resolved against the /sysinfo snapshot and streamed
+	 * from flash after the drain.  Failures stay 400 pages because
+	 * they are decided before any header byte is sent. */
+	if (uri_len == 7 && !memcmp(q->uri, "/backup", 7)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_backup_response())
 			return pa220_web_build_error_response();
 		return 0;
 	}
@@ -1591,6 +1919,31 @@ static void pa220_web_service_tx(u32 now)
 				now + PA220_WEB_WRITE_RETRY_MS;
 		}
 		return;
+	}
+
+	/* K7.5(A) backup refill: the previous flash window chunk drained,
+	 * so pull the next slice.  Buffer reuse is safe because a new
+	 * write only starts once the prior segment is fully ACKed.  A
+	 * read error truncates the stream and lets the normal close path
+	 * FIN the connection (the browser sees a short download). */
+	if (pa220_web_backup_streaming &&
+	    pa220_web_body_off >= pa220_web_body_len &&
+	    pa220_web_backup_done < pa220_web_backup_total) {
+		u32 chunk = (u32)(pa220_web_backup_total -
+				  pa220_web_backup_done);
+
+		if (chunk > PA220_WEB_BACKUP_CHUNK)
+			chunk = PA220_WEB_BACKUP_CHUNK;
+		if (pa220_web_backup_fill(pa220_web_backup_buf, chunk)) {
+			pa220_web_backup_streaming = 0;
+			pa220_web_body_len = (u32)pa220_web_body_off;
+			http_handler_syslog_event("backup read error", 17);
+		} else {
+			pa220_web_body_data = pa220_web_backup_buf;
+			pa220_web_body_off = 0;
+			pa220_web_body_len = chunk;
+			pa220_web_backup_done += chunk;
+		}
 	}
 
 	/* K2 body phase: stream the fsdata asset with the same one-segment-
