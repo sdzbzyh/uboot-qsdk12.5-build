@@ -5891,7 +5891,7 @@ const sysinfoManager = (() => {
     function renderPartitions(partitionsInfo, table) {
         if (!partitionsInfo) return;
 
-        const partTypes = ["smem", "mmc"];
+        const partTypes = ["smem", "mmc", "spi"];
 
         partTypes.forEach(function(partType) {
             const partData = partitionsInfo[partType];

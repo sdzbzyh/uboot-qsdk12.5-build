@@ -144,6 +144,11 @@ static struct http_request_parser pa220_web_parser;
 static struct http_handler_info pa220_web_info;
 static u8 pa220_web_rx[PA220_WEB_RX_CHUNK];
 static u8 pa220_web_response[HTTP_HANDLER_TX_CAPACITY];
+/* K7.5(B): the extended /sysinfo storage/partition schema exceeds the
+ * 1268-byte dispatch body storage, so the body builds into its own buffer
+ * and streams through the same asset body path. */
+#define PA220_WEB_SYSINFO_BODY_MAX 4096
+static u8 pa220_web_sysinfo_body[PA220_WEB_SYSINFO_BODY_MAX];
 static u16 pa220_web_response_len;
 static u16 pa220_web_response_off;
 /* K2: large fsdata bodies stream directly from the generated asset
@@ -1291,6 +1296,7 @@ static int pa220_web_build_request_response(void)
 		return 0;
 	}
 
+
 	if (http_handler_get_device_info(&pa220_web_info))
 		memset(&pa220_web_info, 0, sizeof(pa220_web_info));
 	/* K4: overlay the RAM-upload drain outcome for the /upload route. */
@@ -1300,6 +1306,41 @@ static int pa220_web_build_request_response(void)
 	pa220_web_info.upload_bytes = pa220_web_upload_bytes;
 	memcpy(pa220_web_info.upload_name, pa220_web_upload_name,
 	       sizeof(pa220_web_info.upload_name));
+
+
+	/* K7.5(B): /sysinfo with the extended storage/partition blocks.
+	 * GET/HEAD only; other methods fall through to the dispatcher so
+	 * the 405 surface stays in one place. */
+	if (uri_len == 8 && !memcmp(q->uri, "/sysinfo", 8) &&
+	    pa220_web_method_get_or_head(q)) {
+		int head_only = !memcmp(q->method, "HEAD", 4) &&
+				q->method[4] == '\0';
+		u16 sysinfo_len = 0;
+
+		if (http_handler_build_sysinfo_json(&pa220_web_info,
+						    pa220_web_sysinfo_body,
+						    sizeof(pa220_web_sysinfo_body),
+						    &sysinfo_len))
+			return pa220_web_build_error_response();
+		pa220_web_response_len = 0;
+		pa220_web_response_off = 0;
+		pa220_web_body_data = NULL;
+		pa220_web_body_len = 0;
+		pa220_web_body_off = 0;
+		if (http_handler_build_header(q, 200, "application/json",
+					      NULL, sysinfo_len, head_only,
+					      pa220_web_response,
+					      sizeof(pa220_web_response),
+					      &pa220_web_response_len))
+			return pa220_web_build_error_response();
+		if (!head_only) {
+			pa220_web_body_data = pa220_web_sysinfo_body;
+			pa220_web_body_len = sysinfo_len;
+		}
+		pa220_web_log_request(q, 200);
+		pa220_web_response_ready = 1;
+		return 0;
+	}
 
 	/* K2: fsdata assets take precedence for GET/HEAD.  Other methods
 	 * fall through to the dynamic handler, which owns 400/405 semantics

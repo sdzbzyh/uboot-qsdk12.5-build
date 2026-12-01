@@ -451,7 +451,95 @@ static void build_sysinfo(struct http_writer *w,
   writer_ip(w,info->netmask);
   writer_cstr(w,"\"");
  }
+ /* K7.5(B): storage device snapshot.  Emitted only when the device glue
+  * filled at least one device, so zero-filled host fixtures keep the
+  * legacy /sysinfo schema byte-for-byte. */
+ if (info->storage.spi_present||info->storage.mmc_present||
+     info->storage.nand_present) {
+  writer_cstr(w,",\"devices\":{\"nand\":{\"present\":");
+  writer_cstr(w,info->storage.nand_present?"true":"false");
+  writer_cstr(w,"}");
+  if (info->storage.spi_present) {
+   writer_cstr(w,",\"spi\":{\"present\":true,\"size\":");
+   writer_u64(w,info->storage.spi_size);
+   writer_cstr(w,",\"page_size\":");
+   writer_u64(w,info->storage.spi_page_size);
+   writer_cstr(w,",\"sector_size\":");
+   writer_u64(w,info->storage.spi_sector_size);
+   writer_cstr(w,",\"block_size\":");
+   writer_u64(w,info->storage.spi_block_size);
+   writer_cstr(w,",\"erase_size\":");
+   writer_u64(w,info->storage.spi_erase_size);
+   writer_cstr(w,"}");
+  }
+  if (info->storage.mmc_present) {
+   writer_cstr(w,",\"mmc\":{\"present\":true,\"size\":");
+   writer_u64(w,info->storage.mmc_size);
+   writer_cstr(w,",\"block_size\":");
+   writer_u64(w,info->storage.mmc_block_size);
+   writer_cstr(w,",\"version\":");
+   writer_json_string(w,info->storage.mmc_version,
+                      sizeof(info->storage.mmc_version));
+   writer_cstr(w,"}");
+  }
+  writer_cstr(w,"}");
+ }
+ /* K7.5(B): partition tables grouped by bus.  "smem" is always absent on
+  * PA-220 (no SMEM table exists); it is listed with present:false so the
+  * uBootKit UI keeps its group ordering.  SPI rows mirror the documented
+  * OEM flash layout (P7-2 forensics); MMC rows mirror the live MBR scan. */
+ if (info->storage.spi_parts||info->storage.mmc_parts) {
+  u16 p;
+  writer_cstr(w,",\"partitions\":{\"smem\":{\"present\":false}");
+  if (info->storage.spi_parts) {
+   writer_cstr(w,",\"spi\":{\"present\":true,\"parts\":[");
+   for (p=0;p<info->storage.spi_parts&&p<HTTP_HANDLER_PART_MAX;p++) {
+    if (p) writer_cstr(w,",");
+    writer_cstr(w,"{\"name\":");
+    writer_json_string(w,info->storage.spi_part[p].name,
+                       HTTP_HANDLER_PART_NAME_MAX);
+    writer_cstr(w,",\"start\":");
+    writer_u64(w,info->storage.spi_part[p].start);
+    writer_cstr(w,",\"size\":");
+    writer_u64(w,info->storage.spi_part[p].size);
+    writer_cstr(w,"}");
+   }
+   writer_cstr(w,"]}");
+  }
+  if (info->storage.mmc_parts) {
+   writer_cstr(w,",\"mmc\":{\"present\":true,\"parts\":[");
+   for (p=0;p<info->storage.mmc_parts&&p<HTTP_HANDLER_PART_MAX;p++) {
+    if (p) writer_cstr(w,",");
+    writer_cstr(w,"{\"name\":");
+    writer_json_string(w,info->storage.mmc_part[p].name,
+                       HTTP_HANDLER_PART_NAME_MAX);
+    writer_cstr(w,",\"start\":");
+    writer_u64(w,info->storage.mmc_part[p].start);
+    writer_cstr(w,",\"size\":");
+    writer_u64(w,info->storage.mmc_part[p].size);
+    writer_cstr(w,"}");
+   }
+   writer_cstr(w,"]}");
+  }
+  writer_cstr(w,"}");
+ }
  writer_cstr(w,"}");
+}
+
+int http_handler_build_sysinfo_json(const struct http_handler_info *info,
+ u8 *out,u16 capacity,u16 *out_len)
+{
+ struct http_writer w;
+ if(!out_len) return -1;
+ *out_len=0;
+ if(!out||!capacity) return -1;
+ if(!info||bounded_length(info->board_name,HTTP_HANDLER_TEXT_MAX)==0)
+  return -1;
+ writer_init(&w,out,capacity);
+ build_sysinfo(&w,info);
+ if(w.failed) return -1;
+ *out_len=w.length;
+ return 0;
 }
 
 static void build_network_info(struct http_writer *w,

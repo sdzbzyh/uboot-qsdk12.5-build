@@ -32,6 +32,12 @@ int cd_count[MAX_FILES];
 IPaddr_t NetOurIP, NetOurSubnetMask;
 /* /version source banner (http_handler_uboot.c reads this). */
 const char version_string[] = "U-Boot 2016.11-pa220 (host fixture)";
+/* K7.5(B): host fixture keeps the legacy /sysinfo schema (no storage
+ * snapshot).  Device builds get the real one from net/pa220_storage_uboot.c. */
+void http_handler_storage_fill(struct http_handler_storage *storage)
+{
+ (void)storage;
+}
 static uchar packet[PKTSIZE];
 uchar *NetTxPacket = packet;
 uchar NetBcastAddr[6] = {255,255,255,255,255,255};

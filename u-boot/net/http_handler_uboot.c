@@ -67,5 +67,8 @@ int http_handler_get_device_info(struct http_handler_info *info)
   memcpy(info->server_ip,&NetOurIP,sizeof(info->server_ip));
   info->flags|=HTTP_INFO_SERVERIP_VALID;
  }
+ /* K7.5(B): device builds implement this in net/pa220_storage_uboot.c;
+  * host fixtures provide their own definition. */
+ http_handler_storage_fill(&info->storage);
  return 0;
 }

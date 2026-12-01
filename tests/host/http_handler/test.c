@@ -10,6 +10,12 @@ struct eth_device *http_test_eth_current;
 u32 NetOurIP;
 u32 NetOurSubnetMask = 0xffffff00U;
 const char version_string[] = "U-Boot 2016.11-pa220 (host fixture)";
+/* K7.5(B): host fixture keeps the legacy /sysinfo schema (no storage
+ * snapshot).  Device builds get the real one from net/pa220_storage_uboot.c. */
+void http_handler_storage_fill(struct http_handler_storage *storage)
+{
+ (void)storage;
+}
 
 ulong get_timer(ulong base)
 {
@@ -318,6 +324,88 @@ int main(void)
  CHECK(has(out,exact,"Unavailable"));
  CHECK(has(out,exact,"Not configured"));
  printf("33 unavailable dashboard fields are explicit: PASS\n");
+
+ /* K7.5(B): the /sysinfo body builder.  With a zeroed storage snapshot the
+  * legacy schema is preserved byte-for-byte; filling the snapshot adds the
+  * devices/partitions blocks.  The extended body must still fit u16 and
+  * the 4096-byte device buffer. */
+ {
+  u8 big[4096];
+  u16 blen=0;
+  struct http_handler_storage saved;
+  saved=info.storage;
+  memset(&info.storage,0,sizeof(info.storage));
+  info.flags=(u8)(info.flags|HTTP_INFO_VERSION_VALID);
+  CHECK(http_handler_build_sysinfo_json(&info,big,sizeof(big),&blen)==0);
+  CHECK(blen<sizeof(big));
+  CHECK(has(big,blen,"{\"board\":{\"model\":"));
+  CHECK(has(big,blen,"\"uboot_version\":"));
+  CHECK(!has(big,blen,"\"devices\":"));
+  CHECK(!has(big,blen,"\"partitions\":"));
+  /* devices block appears when at least one device is present */
+  info.storage.nand_present=1;
+  CHECK(http_handler_build_sysinfo_json(&info,big,sizeof(big),&blen)==0);
+  CHECK(has(big,blen,"\"devices\":{\"nand\":{\"present\":true}"));
+  CHECK(!has(big,blen,"\"partitions\":"));
+  info.storage.nand_present=0;
+  /* full snapshot: spi + mmc + both partition tables */
+  info.storage.spi_present=1;
+  info.storage.spi_size=0x1000000ULL;
+  info.storage.spi_page_size=256;
+  info.storage.spi_sector_size=4096;
+  info.storage.spi_block_size=65536;
+  info.storage.spi_erase_size=4096;
+  info.storage.spi_parts=2;
+  strcpy(info.storage.spi_part[0].name,"stage1");
+  info.storage.spi_part[0].start=0;
+  info.storage.spi_part[0].size=7552;
+  strcpy(info.storage.spi_part[1].name,"custom");
+  info.storage.spi_part[1].start=0x250000ULL;
+  info.storage.spi_part[1].size=0x170000ULL;
+  info.storage.mmc_present=1;
+  info.storage.mmc_size=29595009024ULL;
+  info.storage.mmc_block_size=512;
+  strcpy(info.storage.mmc_version,"Octeon MMC/SD0: 0");
+  info.storage.mmc_parts=1;
+  strcpy(info.storage.mmc_part[0].name,"part2");
+  info.storage.mmc_part[0].start=2031616ULL;
+  info.storage.mmc_part[0].size=4096032768ULL;
+  CHECK(http_handler_build_sysinfo_json(&info,big,sizeof(big),&blen)==0);
+  CHECK(has(big,blen,"\"devices\":{\"nand\":{\"present\":false}"));
+  CHECK(has(big,blen,"\"spi\":{\"present\":true,\"size\":16777216,"));
+  CHECK(has(big,blen,"\"page_size\":256,\"sector_size\":4096,"));
+  CHECK(has(big,blen,"\"mmc\":{\"present\":true,\"size\":29595009024,"));
+  CHECK(has(big,blen,"\"version\":\"Octeon MMC/SD0: 0\"}"));
+  CHECK(has(big,blen,"\"partitions\":{\"smem\":{\"present\":false}"));
+  CHECK(has(big,blen,"{\"name\":\"stage1\",\"start\":0,\"size\":7552}"));
+  CHECK(has(big,blen,"{\"name\":\"custom\",\"start\":2424832,\"size\":1507328}"));
+  CHECK(has(big,blen,"{\"name\":\"part2\",\"start\":2031616,\"size\":4096032768}"));
+  /* the case-6 dispatch path keeps its 1268-byte body storage: with a
+   * max-sized snapshot (12+12 parts) the build must fail cleanly, and
+   * with the legacy zeroed fixture it must still succeed. */
+  {
+   u16 q;
+   info.storage.spi_parts=HTTP_HANDLER_PART_MAX;
+   info.storage.mmc_parts=HTTP_HANDLER_PART_MAX;
+   for(q=0;q<HTTP_HANDLER_PART_MAX;q++) {
+    strcpy(info.storage.spi_part[q].name,"seg12");
+    info.storage.spi_part[q].start=q;
+    info.storage.spi_part[q].size=4096032768ULL;
+    strcpy(info.storage.mmc_part[q].name,"part12");
+    info.storage.mmc_part[q].start=q;
+    info.storage.mmc_part[q].size=4096032768ULL;
+   }
+  }
+  CHECK(http_handler_build_sysinfo_json(&info,big,sizeof(big),&blen)==0);
+  CHECK(build_raw("GET /sysinfo HTTP/1.1\r\nHost: x\r\n\r\n",&info,
+                  out,sizeof(out),&exact)==-1);
+  memset(&info.storage,0,sizeof(info.storage));
+  CHECK(build_raw("GET /sysinfo HTTP/1.1\r\nHost: x\r\n\r\n",&info,
+                  out,sizeof(out),&exact)==0);
+  CHECK(!has(out,exact,"\"devices\":"));
+  info.storage=saved;
+  printf("34 sysinfo storage/partition schema: PASS\n");
+ }
 
  printf("Assertions: %d, failures: %d\\n",assertions,failures);
  return failures?1:0;

@@ -128,6 +128,10 @@ python3 "$ROOT_DIR/scripts/generate-pa220-fsdata-makefile-patch.py" \
 python3 "$ROOT_DIR/scripts/generate-pa220-install-makefile-patch.py" \
     --source-root "$PA220_SOURCE_ROOT" \
     --output "$PATCH_DIR/0014-pa220-install-plan-makefile.patch"
+# Verify the K7.5 storage-snapshot object line in the net Makefile (0016).
+python3 "$ROOT_DIR/scripts/generate-pa220-k75-storage-makefile-patch.py" \
+    --source-root "$PA220_SOURCE_ROOT" \
+    --output "$PATCH_DIR/0016-pa220-storage-makefile.patch"
 
 # Generate the P4-6 command-dispatch extension after the P5-2C pa220 web command patch.
 mkdir -p "$ROOT_DIR/reports/pa220/P4-6"
@@ -180,7 +184,8 @@ cp "$ROOT_DIR/u-boot/net/tcp.c" "$ROOT_DIR/u-boot/net/tcp_ipv4_tx.c" \
    "$ROOT_DIR/u-boot/net/http_handler_uboot.c" \
    "$ROOT_DIR/u-boot/net/pa220_dhcpd_core.c" "$ROOT_DIR/u-boot/net/pa220_dhcpd_adapter.c" \
    "$ROOT_DIR/u-boot/net/pa220_ubootenter.c" \
-   "$ROOT_DIR/u-boot/net/pa220_fsdata.c" "$UBOOT_DIR/net/"
+   "$ROOT_DIR/u-boot/net/pa220_fsdata.c" \
+   "$ROOT_DIR/u-boot/net/pa220_storage_uboot.c" "$UBOOT_DIR/net/"
 cp "$ROOT_DIR/u-boot/include/net/tcp.h" \
    "$ROOT_DIR/u-boot/include/net/tcp_ipv4_tx.h" \
    "$ROOT_DIR/u-boot/include/net/http_request.h" \
