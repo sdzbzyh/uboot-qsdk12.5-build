@@ -1,0 +1,479 @@
+/*
+ * K7.5(C) in-page U-Boot upgrade: the gated chunked apply walk over a
+ * fake SPI flash.  Drives upload (multipart, field "uboot"), the /result
+ * U-Boot plan arm, the literal confirm gate, the 64 KiB erase/write/
+ * readback chunk walk, and the final whole-window CRC verification.
+ * SPDX-License-Identifier: GPL-2.0+
+ */
+#define main foreground_original_main
+#define eth_rx uboot_fixture_eth_rx
+#define http_handler_storage_fill foreground_noop_storage_fill
+#include "test_foreground.c"
+#undef eth_rx
+#undef main
+#undef http_handler_storage_fill
+/* The eth_rx macro rename also rewrote the shim prototype; restore the
+ * declaration the dispatcher include below relies on (GCC 14 turns the
+ * implicit call into an error). */
+void eth_rx(void);
+#include "../../../u-boot/common/cmd_pa220_web.c"
+
+static unsigned ub_checks, ub_failures;
+#define UBC(x) do { ub_checks++; if (!(x)) { ub_failures++; \
+ fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); \
+ fprintf(stderr, "  captured (%u): %.*s\n", response_capture_len, \
+  response_capture_len < 520 ? (int)response_capture_len : 520, \
+  (const char *)response_capture); } } while (0)
+
+/* Host RAM sink standing in for the device load area. */
+static u8 uboot_sink[192 * 1024];
+int pa220_host_upload_reserve(u32 bytes, u8 **base)
+{
+ if (bytes > sizeof(uboot_sink)) return -1;
+ *base = uboot_sink;
+ return 0;
+}
+
+/* K7.5(B): storage snapshot the /sysinfo card (and nothing in the uboot
+ * apply path — it re-reads the RAM image directly) would see. */
+void http_handler_storage_fill(struct http_handler_storage *st)
+{
+ memset(st, 0, sizeof(*st));
+}
+
+/* K5: factory-like PA-220 eMMC inventory (same table as test_upload). */
+int pa220_host_storage_scan(struct pa220_partition_table *out)
+{
+ static const struct { u32 index; u64 start, sectors; u8 type, kind; } parts[] = {
+  {1, 16, 3952, 0x83, PA220_PART_PRIMARY},
+  {2, 3968, 8000064, 0x83, PA220_PART_PRIMARY},
+  {3, 8004032, 8000064, 0x83, PA220_PART_PRIMARY},
+  {5, 16004112, 24000048, 0x83, PA220_PART_LOGICAL},
+  {6, 40004176, 8000048, 0x83, PA220_PART_LOGICAL},
+  {7, 48004240, 3952, 0x82, PA220_PART_LOGICAL},
+  {8, 48008208, 9794544, 0x83, PA220_PART_LOGICAL},
+ };
+ u32 i;
+
+ memset(out, 0, sizeof(*out));
+ out->status = PA220_PT_OK;
+ out->format = PA220_PT_DOS_MBR;
+ out->capacity = 57802752ULL;
+ out->count = (u32)(sizeof(parts) / sizeof(parts[0]));
+ for (i = 0; i < out->count; i++) {
+  out->parts[i].index = parts[i].index;
+  out->parts[i].start_lba = parts[i].start;
+  out->parts[i].sectors = parts[i].sectors;
+  out->parts[i].type = parts[i].type;
+  out->parts[i].kind = parts[i].kind;
+ }
+ return 0;
+}
+
+/* Fake 16 MiB SPI flash: erase sets 0xFF, write programs bytes, read
+ * copies back.  Seeded with 0x5A so unwritten windows are detectable. */
+static u8 flash_image[16 * 1024 * 1024];
+static int fk_read(struct spi_flash *f, u32 off, size_t len, void *buf)
+{
+ (void)f;
+ if (off + len > sizeof(flash_image)) return -1;
+ memcpy(buf, flash_image + off, len);
+ return 0;
+}
+static int fk_write(struct spi_flash *f, u32 off, size_t len, const void *buf)
+{
+ (void)f;
+ if (off + len > sizeof(flash_image)) return -1;
+ memcpy(flash_image + off, buf, len);
+ return 0;
+}
+static int fk_erase(struct spi_flash *f, u32 off, size_t len)
+{
+ (void)f;
+ if (off + len > sizeof(flash_image)) return -1;
+ memset(flash_image + off, 0xFF, len);
+ return 0;
+}
+static struct spi_flash fake_flash = {
+ .size = sizeof(flash_image),
+ .page_size = 256,
+ .sector_size = 4096,
+ .erase_size = 64 * 1024,
+ .read = fk_read,
+ .write = fk_write,
+ .erase = fk_erase,
+};
+struct spi_flash *pa220_host_flash_probe(void)
+{
+ return &fake_flash;
+}
+
+/* zlib-style crc32 (per-call xor in/out), same as pa220_image.c. */
+static u32 fk_crc32(u32 crc, const u8 *p, u32 len)
+{
+ u32 bit;
+ u32 i;
+
+ crc ^= 0xffffffffU;
+ for (i = 0; i < len; i++) {
+  crc ^= p[i];
+  for (bit = 0; bit < 8; bit++)
+   crc = (crc >> 1) ^ ((crc & 1U) ? 0xedb88320U : 0U);
+ }
+ return crc ^ 0xffffffffU;
+}
+
+static void fk_put16(u8 *p, u16 v) { p[0]=(u8)(v>>8); p[1]=(u8)v; }
+static void fk_put32(u8 *p, u32 v)
+{
+ p[0]=(u8)(v>>24); p[1]=(u8)(v>>16); p[2]=(u8)(v>>8); p[3]=(u8)v;
+}
+
+/* OCTEON bootloader image, 0xC0 header + patterned payload. */
+static u32 ub_build_octeon(u8 *out, u32 payload_len)
+{
+ u32 hlen = 0xC0, total = hlen + payload_len, i, dcrc, hcrc;
+
+ memset(out, 0, hlen);
+ out[8] = 'B'; out[9] = 'O'; out[10] = 'O'; out[11] = 'T';
+ fk_put16(out + 16, hlen);
+ fk_put16(out + 18, 1);              /* major */
+ fk_put16(out + 20, 1);              /* minor */
+ fk_put16(out + 22, 20021);          /* PA-220 board type */
+ fk_put32(out + 24, payload_len);    /* dlen */
+ /* dcrc filled below; hcrc covers [0,12) ++ [16,hlen) */
+ fk_put32(out + 32, 0xFFFFFFFFu);    /* load addr hi (LE view; parser reads BE64) */
+ out[32] = 0xFF; out[33] = 0xFF; out[34] = 0xFF; out[35] = 0xFF;
+ out[36] = 0xC0; out[37] = 0x00; out[38] = 0x00; out[39] = 0x00;
+ fk_put16(out + 44, 3);              /* type 3 = NOR bootloader */
+ for (i = 0; i < payload_len; i++)
+  out[hlen + i] = (u8)((i * 13u + 5u) & 0xffu);
+ dcrc = fk_crc32(0, out + hlen, payload_len);
+ fk_put32(out + 28, dcrc);
+ hcrc = fk_crc32(0, out, 12);
+ hcrc = fk_crc32(hcrc, out + 16, hlen - 16);
+ fk_put32(out + 12, hcrc);
+ return total;
+}
+
+/* Exchange script state (same pacing scheme as test_upload). */
+static u32 ub_seq;
+static const u8 *ub_data;
+static u32 ub_len;
+static u32 ub_pos;
+static u32 ub_chunk_size = 500;
+static u8 ub_body[16 * 1024];
+
+void eth_rx(void)
+{
+ u32 ack = last_server_end();
+ u8 flags = last_output_len >= 20 ? last_output[13] : 0;
+
+
+ if (rx_events == 0) {
+  inject(5000, 0, TCP_FLAG_SYN, NULL, 0);
+  rx_events++;
+  return;
+ }
+ if (rx_events == 1) {
+  ub_seq = 5001;
+  inject(ub_seq, ack, TCP_FLAG_ACK, NULL, 0);
+  rx_events++;
+  return;
+ }
+ if (ub_pos < ub_len) {
+  u32 n = ub_len - ub_pos;
+  u8 f = TCP_FLAG_ACK | TCP_FLAG_PSH;
+
+  if (n > ub_chunk_size)
+   n = ub_chunk_size;
+  if (ub_pos + n >= ub_len)
+   f |= TCP_FLAG_FIN;
+  inject(ub_seq, ack, f, ub_data + ub_pos, (u16)n);
+  ub_seq += n;
+  if (f & TCP_FLAG_FIN)
+   ub_seq++;
+  ub_pos += n;
+  rx_events++;
+  return;
+ }
+ if (flags & TCP_FLAG_FIN) {
+  inject(ub_seq, ack, TCP_FLAG_ACK, NULL, 0);
+  service_complete = 1;
+  rx_events++;
+  return;
+ }
+ inject(ub_seq, ack, TCP_FLAG_ACK, NULL, 0);
+ rx_events++;
+}
+
+static int ub_exchange(const char *label)
+{
+ int rc;
+
+ reset_exchange("");
+ rc = do_pa220_web(NULL, 0, 2, service_argv);
+ if (rc != 0) {
+  fprintf(stderr, "%s: foreground command returned %d\n", label, rc);
+  return -1;
+ }
+ if (!service_complete || !fin_seen || !response_capture_len) {
+  fprintf(stderr, "%s: incomplete exchange: complete=%d fin=%d bytes=%u\n",
+          label, service_complete, fin_seen, response_capture_len);
+  return -1;
+ }
+ return 0;
+}
+
+static void ub_set_wire(const char *head, const u8 *tail, u32 tail_len)
+{
+ static u8 wire[64 * 1024];
+ u32 hn = (u32)strlen(head);
+
+ memcpy(wire, head, hn);
+ memcpy(wire + hn, tail, tail_len);
+ ub_data = wire;
+ ub_len = hn + tail_len;
+ ub_pos = 0;
+}
+
+static int ub_contains(const char *needle)
+{
+ return contains_bytes(response_capture, response_capture_len, needle);
+}
+
+static u32 ub_build_form(const char *confirm, const char *offset)
+{
+ u32 n = 0;
+
+ n += (u32)sprintf((char *)ub_body + n,
+                   "--7f3b9e2a\r\n"
+                   "Content-Disposition: form-data; name=\"auto_reboot\"\r\n"
+                   "\r\nfalse\r\n");
+ if (confirm)
+  n += (u32)sprintf((char *)ub_body + n,
+                    "--7f3b9e2a\r\n"
+                    "Content-Disposition: form-data; name=\"confirm\"\r\n"
+                    "\r\n%s\r\n", confirm);
+ if (offset)
+  n += (u32)sprintf((char *)ub_body + n,
+                    "--7f3b9e2a\r\n"
+                    "Content-Disposition: form-data; name=\"offset\"\r\n"
+                    "\r\n%s\r\n", offset);
+ n += (u32)sprintf((char *)ub_body + n, "--7f3b9e2a--\r\n");
+ return n;
+}
+
+static int ub_post_form(const char *label, const char *uri,
+                        const char *confirm, const char *offset)
+{
+ char head[512];
+ u32 mlen = ub_build_form(confirm, offset);
+
+ sprintf(head,
+         "POST %s HTTP/1.1\r\nHost: h\r\n"
+         "Content-Type: multipart/form-data; boundary=7f3b9e2a\r\n"
+         "Content-Length: %u\r\n\r\n", uri, mlen);
+ ub_set_wire(head, ub_body, mlen);
+ return ub_exchange(label);
+}
+
+static int ub_upload(const char *label, const u8 *file, u32 file_len)
+{
+ char head[512];
+ static u8 wire[192 * 1024 + 1024];
+ u32 n = 0, i, hn;
+
+ n += (u32)sprintf((char *)wire,
+                   "--7f3b9e2a\r\n"
+                   "Content-Disposition: form-data; name=\"uboot\"; "
+                   "filename=\"u-boot.bin\"\r\n"
+                   "Content-Type: application/octet-stream\r\n\r\n");
+ for (i = 0; i < file_len; i++)
+  wire[n++] = file[i];
+ n += (u32)sprintf((char *)wire + n, "\r\n--7f3b9e2a--\r\n");
+ sprintf(head,
+         "POST /upload HTTP/1.1\r\nHost: h\r\n"
+         "Content-Type: multipart/form-data; boundary=7f3b9e2a\r\n"
+         "Content-Length: %u\r\n\r\n", n);
+ hn = (u32)strlen(head);
+ fprintf(stderr, "[dbg] upload hn=%u body=%u total=%u file=%u\n",
+         hn, n, hn + n, file_len);
+ memmove(wire + hn, wire, n);
+ memcpy(wire, head, hn);
+ ub_data = wire;
+ ub_len = hn + n;
+ ub_pos = 0;
+ return ub_exchange(label);
+}
+
+/* Copy the confirm token out of the last response. */
+static int ub_take_token(char *out, u32 cap)
+{
+ const char *p = (const char *)response_capture;
+ u16 i;
+
+ for (i = 0; (u32)(i + 12) < response_capture_len; i++)
+  if (!memcmp(p + i, "\"confirm\":\"", 11)) {
+   u32 n = 0;
+
+   i += 11;
+   while (i < response_capture_len && p[i] != '"' &&
+          n + 1 < cap)
+    out[n++] = p[i++];
+   out[n] = '\0';
+   return 1;
+  }
+ return 0;
+}
+
+int main(void)
+{
+ static u8 image[0x110C0];
+
+ char token[24];
+ u32 total, payload_len;
+
+ /* Fixture globals normally set by the renamed fixture main(). */
+ memcpy(&NetOurIP, local_ip, 4);
+ memset(&device, 0, sizeof(device));
+ strcpy(device.name, "octrgmii0");
+ memcpy(device.enetaddr, (u8[]){0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee}, 6);
+ device.state = ETH_STATE_ACTIVE;
+ board_data.bi_memstart = 0;
+ board_data.bi_memsize = 1024ULL * 1024ULL * 1024ULL;
+ global_data_storage.bd = &board_data;
+ global_data_storage.cpu_clk = 800000000ULL;
+ service_argv[0] = "pa220";
+ service_argv[1] = "web";
+ service_argv[2] = NULL;
+ memset(flash_image, 0x5A, sizeof(flash_image));
+
+ /* ub-1: method gates on the new endpoints. */
+ ub_set_wire("GET /uboot/apply HTTP/1.1\r\nHost: h\r\n\r\n", NULL, 0);
+ if (ub_exchange("ub-get-apply-405")) return 1;
+ UBC(ub_contains("HTTP/1.1 405 Method Not Allowed"));
+ UBC(ub_contains("Allow: POST"));
+ ub_set_wire("POST /uboot/plan HTTP/1.1\r\nHost: h\r\n\r\n", NULL, 0);
+ if (ub_exchange("ub-post-plan-405")) return 1;
+ UBC(ub_contains("HTTP/1.1 405 Method Not Allowed"));
+ UBC(ub_contains("Allow: GET"));
+
+ /* ub-2: fresh boot — nothing armed. */
+ ub_set_wire("GET /uboot/plan HTTP/1.1\r\nHost: h\r\n\r\n", NULL, 0);
+ if (ub_exchange("ub-plan-not-armed")) return 1;
+ UBC(ub_contains("\"status\":\"fail\""));
+ UBC(ub_contains("not_armed"));
+ if (ub_post_form("ub-apply-not-armed", "/uboot/apply", "APPLY-x", "0x0"))
+  return 1;
+ UBC(ub_contains("\"status\":\"fail\""));
+ UBC(ub_contains("not_armed"));
+
+ /* ub-3: multi-chunk OCTEON image upload (field name "uboot"). */
+ payload_len = 0x11000;
+ total = ub_build_octeon(image, payload_len);
+ if (ub_upload("ub-upload", image, total)) return 1;
+ UBC(ub_contains("\"status\":\"success\""));
+ UBC(ub_contains("\"size\":69824"));
+ /* K4 /upload contract: the RAM type probe only distinguishes elf/raw;
+  * the OCTEON classification happens in /result. */
+ UBC(ub_contains("\"type\":\"raw\""));
+
+ /* ub-4: plan is not armed until /result arms it. */
+ ub_set_wire("GET /uboot/plan HTTP/1.1\r\nHost: h\r\n\r\n", NULL, 0);
+ if (ub_exchange("ub-plan-after-upload")) return 1;
+ UBC(ub_contains("not_armed"));
+
+ /* ub-5: POST /result (frozen contract) arms the U-Boot window plan. */
+ if (ub_post_form("ub-result", "/result", NULL, NULL)) return 1;
+ UBC(ub_contains("\"status\":\"success\""));
+ UBC(ub_contains("\"mode\":\"uboot\""));
+ UBC(ub_contains("\"target_flash\":\"spi\""));
+ UBC(ub_contains("\"window_base\":2424832")); /* 0x250000 */
+ UBC(ub_contains("\"window_size\":131072"));
+ UBC(ub_contains("\"erase_blocks\":2"));
+ UBC(ub_contains("\"payload_offset\":192"));
+ UBC(ub_contains("\"payload_size\":69632"));
+ UBC(ub_contains("\"confirm\":\"APPLY-"));
+ UBC(!ub_take_token(token, sizeof(token)) ? 0 : 1);
+ UBC(ub_take_token(token, sizeof(token)));
+ UBC(strlen(token) == 14); /* APPLY-xxxxxxxx */
+
+ /* ub-6: wrong token refuses to write. */
+ if (ub_post_form("ub-apply-wrong-token", "/uboot/apply", "APPLY-deadbeef",
+                  "0x0")) return 1;
+ UBC(ub_contains("\"status\":\"fail\""));
+ UBC(ub_contains("confirm_mismatch"));
+ UBC(flash_image[0x250000] == 0x5A); /* nothing was written */
+
+ /* ub-7: bad offsets refuse to write. */
+ if (ub_post_form("ub-apply-oob", "/uboot/apply", token, "0x20000"))
+  return 1;
+ UBC(ub_contains("\"status\":\"fail\""));
+ UBC(ub_contains("bad_offset"));
+ if (ub_post_form("ub-apply-unaligned", "/uboot/apply", token, "4096"))
+  return 1;
+ UBC(ub_contains("\"status\":\"fail\""));
+ UBC(ub_contains("bad_offset"));
+
+ /* ub-8: the chunk walk — erase+write+readback per 64 KiB block. */
+ if (ub_post_form("ub-apply-chunk0", "/uboot/apply", token, "0x0"))
+  return 1;
+ UBC(ub_contains("\"status\":\"success\""));
+ UBC(ub_contains("\"mode\":\"uboot_apply\""));
+ UBC(ub_contains("\"written\":65536"));
+ UBC(ub_contains("\"next_offset\":65536"));
+ UBC(ub_contains("\"done\":0"));
+ UBC(memcmp(flash_image + 0x250000, image, 65536) == 0);
+ if (ub_post_form("ub-apply-chunk1", "/uboot/apply", token, "0x10000"))
+  return 1;
+ UBC(ub_contains("\"status\":\"success\""));
+ UBC(ub_contains("\"written\":4288"));
+ UBC(ub_contains("\"done\":1"));
+ UBC(ub_contains("\"verified\":1"));
+ UBC(memcmp(flash_image + 0x250000, image, total) == 0);
+ {
+  u32 i;
+
+  for (i = total; i < (u32)131072; i++)
+   if (flash_image[0x250000 + i] != 0xFF) break;
+  UBC(i == (u32)131072); /* window tail erased */
+ }
+
+ /* ub-9: completion disarms; a further apply is refused. */
+ if (ub_post_form("ub-apply-after-done", "/uboot/apply", token, "0x0"))
+  return 1;
+ UBC(ub_contains("\"status\":\"fail\""));
+ UBC(ub_contains("not_armed"));
+
+ /* ub-10: a fresh upload invalidates any armed plan. */
+ if (ub_upload("ub-upload-again", image, total)) return 1;
+ UBC(ub_contains("\"status\":\"success\""));
+ if (ub_post_form("ub-result-2", "/result", NULL, NULL)) return 1;
+ UBC(ub_contains("\"mode\":\"uboot\""));
+ UBC(ub_take_token(token, sizeof(token)));
+
+ /* ub-11: single-chunk image finishes in one call. */
+ {
+  static u8 small[0x12F4];
+
+  payload_len = 0x1234;
+  total = ub_build_octeon(small, payload_len);
+  if (ub_upload("ub-upload-small", small, total)) return 1;
+  UBC(ub_contains("\"status\":\"success\""));
+  if (ub_post_form("ub-result-3", "/result", NULL, NULL)) return 1;
+  UBC(ub_contains("\"window_size\":65536"));
+  UBC(ub_take_token(token, sizeof(token)));
+  if (ub_post_form("ub-apply-small", "/uboot/apply", token, "0x0"))
+   return 1;
+  UBC(ub_contains("\"done\":1"));
+  UBC(ub_contains("\"verified\":1"));
+  UBC(memcmp(flash_image + 0x250000, small, total) == 0);
+ }
+
+ fprintf(stderr, "UBOOT HOST: checks=%u failures=%u\n", ub_checks,
+         ub_failures);
+ if (ub_failures) return 1;
+ fprintf(stderr, "UBOOT HOST: PASS\n");
+ return 0;
+}

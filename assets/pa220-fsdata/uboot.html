@@ -1,0 +1,217 @@
+<!DOCTYPE HTML>
+<!--
+ * PA-220 U-Boot upgrade page (K7.5(C)): shares the firmware page's
+ * uBootKit upload DOM contract (appInit('uboot') drives the unified
+ * upload manager: POST /upload + POST /result arm the plan), then this
+ * page drives the gated chunked apply (POST /uboot/apply) with a typed
+ * literal confirm token and per-chunk readback progress.
+ * SPDX-License-Identifier: GPL-2.0+
+-->
+<html>
+
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title data-i18n="uboot.title"></title>
+	<link rel="stylesheet" href="/style.css">
+	<script src="/main.js"></script>
+</head>
+
+<body onload="appInit('uboot')" data-page="uboot">
+	<div class="app">
+		<aside id="sidebar" class="sidebar"></aside>
+		<div class="sidebar-overlay" id="sidebarOverlay"></div>
+		<button class="sidebar-toggle" id="sidebarToggle"></button>
+		<div class="main">
+			<div id="m">
+				<div class="card-title-section">
+					<h1 id="title" data-i18n="uboot.title"></h1>
+				</div>
+
+				<div class="card-hint-section">
+					<div class="card-hint-inner">
+						<p id="hint" data-i18n="uboot.hint"></p>
+					</div>
+				</div>
+
+				<div class="card-main-section">
+					<div class="card-main-inner">
+						<div id="uploadArea" class="upload-area">
+							<div id="uploadSelector">
+								<div id="dropZone" class="drop-zone">
+									<div id="dropZoneText" data-i18n="file.dropzone.text"></div>
+								</div>
+								<input type="file" id="fileInput" class="file-input">
+								<div class="upload-actions">
+									<button type="button" id="uploadBtn" class="button" data-i18n="common.upload"></button>
+								</div>
+							</div>
+
+							<div id="uploadProgress" style="display: none;">
+								<div class="progress-wrap">
+									<div id="bar-circle" class="progress-circle"></div>
+									<div id="progressStatus" class="progress-status"></div>
+								</div>
+							</div>
+
+						<div id="uploadSuccess" style="display: none;">
+							<div id="upload-success-info" class="result-info"></div>
+							<div class="continue-hint" data-i18n="common.upgrade_hint"></div>
+							<div class="upload-success-actions">
+								<button type="button" id="continueBtn" class="button" data-i18n="common.update"></button>
+								<button type="button" id="updateRebootBtn" class="button" data-i18n="common.update_reboot" style="display: none;"></button>
+							</div>
+						</div>
+
+						<div id="resultSuccess" class="result-success" style="display: none;">
+							<div id="result-success-info" class="result-info"></div>
+						</div>
+
+						<!-- K7.5(C): gated chunked apply panel.  The panel
+						     appears only while the server reports an
+						     armed plan; the write starts only when the
+						     typed token matches the plan's literal. -->
+						<div id="ubootApply" style="display: none;">
+							<div id="ubootPlanInfo" class="result-info"></div>
+							<div class="form-row form-row-2">
+								<div class="field">
+									<label for="ubootConfirm" data-i18n="uboot.apply.token"></label>
+									<input id="ubootConfirm" class="field-control" type="text" autocomplete="off" spellcheck="false">
+								</div>
+								<div class="field">
+									<label for="ubootApplyBtn">&nbsp;</label>
+									<button type="button" id="ubootApplyBtn" class="button" data-i18n="uboot.apply.start"></button>
+								</div>
+							</div>
+							<div class="backup-progress-bar-wrapper">
+								<div class="backup-progress-bar-track">
+									<div class="backup-progress-bar-fill" id="ubootBarFill" style="width: 0%;"></div>
+								</div>
+								<span class="backup-progress-bar-text" id="ubootBarText">0%</span>
+							</div>
+							<div id="ubootStatus" class="result-info"></div>
+						</div>
+
+							<div id="loadingSpinner" style="display: none;">
+								<div class="spinner"></div>
+							</div>
+
+							<div id="errorArea" style="display: none;">
+								<div class="result-icon bad">&#10007;</div>
+								<div id="error-info" class="result-info"></div>
+							</div>
+						</div>
+					</div>
+				</div>
+			</div>
+			<div id="version"></div>
+		</div>
+	</div>
+
+<script>
+(function () {
+    var applyState = { armed: false, token: "", windowSize: 0, busy: false };
+
+    function $(id) { return document.getElementById(id); }
+    function hex(v) { return "0x" + v.toString(16); }
+
+    function setStatus(key, extra) {
+        var el = $("ubootStatus");
+        if (el) el.textContent = t(key) + (extra ? " " + extra : "");
+    }
+
+    function showPanel(info) {
+        var panel = $("ubootApply");
+        if (!panel) return;
+        applyState.armed = true;
+        applyState.token = info.install.confirm;
+        applyState.windowSize = info.install.window_size;
+        $("ubootPlanInfo").textContent =
+            t("uboot.apply.ready") + " [" +
+            hex(info.install.window_base) + " +" + hex(info.install.window_size) +
+            "] RAM CRC " + info.install.ram_crc;
+        panel.style.display = "block";
+    }
+
+    function pollPlan() {
+        if (applyState.busy) return;
+        fetch("/uboot/plan", { cache: "no-store" }).then(function (r) {
+            return r.ok ? r.json() : null;
+        }).then(function (j) {
+            if (j && j.status === "success" && j.info && j.info.install &&
+                j.info.install.confirm) {
+                if (!applyState.armed) showPanel(j.info);
+            } else if (!applyState.busy) {
+                applyState.armed = false;
+                var panel = $("ubootApply");
+                if (panel && !$("ubootConfirm").value) {
+                    /* Stay hidden until a plan arms again; a finished
+                     * write keeps its status visible. */
+                    if (!applyState.finished) panel.style.display = "none";
+                }
+            }
+        }).catch(function () {});
+    }
+
+    function applyChunks() {
+        var offset = 0;
+
+        applyState.busy = true;
+        function step() {
+            var fd = new FormData();
+            fd.append("confirm", applyState.token);
+            fd.append("offset", hex(offset));
+            fetch("/uboot/apply", { method: "POST", body: fd })
+                .then(function (r) { return r.json(); })
+                .then(function (j) {
+                    if (!j || j.status !== "success") {
+                        var why = j && j.info ?
+                            (j.info.type + ": " + j.info.message) : "unknown";
+                        setStatus("uboot.apply.fail", why);
+                        applyState.busy = false;
+                        return;
+                    }
+                    var pct = Math.min(100,
+                        Math.round(j.info.next_offset * 100 /
+                                   applyState.windowSize));
+                    $("ubootBarFill").style.width = pct + "%";
+                    $("ubootBarText").textContent = pct + "%";
+                    if (j.info.done) {
+                        applyState.finished = true;
+                        setStatus("uboot.apply.done",
+                                  j.info.verified ? "" : "?");
+                        applyState.busy = false;
+                        return;
+                    }
+                    offset = j.info.next_offset;
+                    step();
+                })
+                .catch(function (e) {
+                    setStatus("uboot.apply.fail", String(e));
+                    applyState.busy = false;
+                });
+        }
+        step();
+    }
+
+    window.addEventListener("load", function () {
+        var btn = $("ubootApplyBtn");
+        if (btn) {
+            btn.addEventListener("click", function () {
+                if (applyState.busy || !applyState.armed) return;
+                if ($("ubootConfirm").value.trim() !== applyState.token) {
+                    setStatus("uboot.apply.fail",
+                              t("uboot.apply.confirm_mismatch"));
+                    return;
+                }
+                applyState.finished = false;
+                applyChunks();
+            });
+        }
+        setInterval(pollPlan, 1000);
+    });
+})();
+</script>
+</body>
+
+</html>

@@ -20,8 +20,12 @@ struct spi_flash {
 	u32 size;
 	u32 page_size;
 	u32 sector_size;
+	u32 erase_size;
 	int (*read)(struct spi_flash *flash, u32 offset, size_t len,
 		    void *buf);
+	int (*write)(struct spi_flash *flash, u32 offset, size_t len,
+		     const void *buf);
+	int (*erase)(struct spi_flash *flash, u32 offset, size_t len);
 };
 
 static inline struct spi_flash *spi_flash_probe(unsigned int bus,

@@ -369,7 +369,8 @@ class SidebarManager {
             update: {
                 titleKey: "nav.update",
                 items: [
-                    { path: "/firmware.html", labelKey: "nav.firmware", id: "firmware" }
+                    { path: "/firmware.html", labelKey: "nav.firmware", id: "firmware" },
+                    { path: "/uboot.html", labelKey: "nav.uboot", id: "uboot" }
                 ]
             },
             system: {
@@ -377,6 +378,7 @@ class SidebarManager {
                 items: [
                     { path: "/settings.html", labelKey: "nav.settings", id: "settings" },
                     { path: "/network.html", labelKey: "nav.network", id: "network" },
+                    { path: "/backup.html", labelKey: "nav.backup", id: "backup" },
                 ]
             }
         };
@@ -7382,6 +7384,12 @@ const I18N = (() => {
             "uboot.hint": t.en.updateHint("U-Boot (bootloader)"),
             "uboot.warn.1": t.en.warnChoose("U-Boot image"),
             "uboot.warn.2": t.en.warnDanger("U-Boot"),
+            "uboot.apply.token": "Confirm token",
+            "uboot.apply.start": "Start writing",
+            "uboot.apply.ready": "Plan armed — window",
+            "uboot.apply.done": "U-Boot written and verified. Reboot to load it.",
+            "uboot.apply.fail": "Apply failed:",
+            "uboot.apply.confirm_mismatch": "token does not match the plan",
             "art.title": "ART UPDATE",
             "art.hint": t.en.updateHint("ART (Atheros Radio Test)"),
             "art.warn.1": "ART has no fixed magic number, so its file type will be recognized as Unknown.",
@@ -7722,6 +7730,12 @@ const I18N = (() => {
             "uboot.hint": t["zh-cn"].updateHint("U-Boot（引导程序）"),
             "uboot.warn.1": t["zh-cn"].warnChoose("U-Boot"),
             "uboot.warn.2": t["zh-cn"].warnDanger("U-Boot "),
+            "uboot.apply.token": "确认令牌",
+            "uboot.apply.start": "开始写入",
+            "uboot.apply.ready": "计划已就绪 —— 写入窗口",
+            "uboot.apply.done": "U-Boot 已写入并校验通过，重启后生效。",
+            "uboot.apply.fail": "写入失败：",
+            "uboot.apply.confirm_mismatch": "令牌与计划不一致",
             "art.title": "ART 更新",
             "art.hint": t["zh-cn"].updateHint("无线芯片频率校准数据 ART (Atheros Radio Test)"),
             "art.warn.1": "ART 无固定魔数，故其文件类型会被识别为 Unknown。",

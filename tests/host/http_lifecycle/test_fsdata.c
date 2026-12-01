@@ -59,6 +59,11 @@ static void test_fsdata_table(void)
  a = find_str("/backup.html");
  CHECK(a && (a->flags & PA220_FSDATA_FLAG_GZIP));
  CHECK(a && a->data[0] == 0x1f && a->data[1] == 0x8b);
+ /* K7.5(C): U-Boot upgrade page — the gated apply backend exists. */
+ CHECK(find_str("/uboot.html") != NULL);
+ a = find_str("/uboot.html");
+ CHECK(a && (a->flags & PA220_FSDATA_FLAG_GZIP));
+ CHECK(a && a->data[0] == 0x1f && a->data[1] == 0x8b);
  CHECK(find_str("/env.html") == NULL);
  CHECK(find_str("/reboot.html") == NULL);
  CHECK(find_str("/webterm.html") == NULL);

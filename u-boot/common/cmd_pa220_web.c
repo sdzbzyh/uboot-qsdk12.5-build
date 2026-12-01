@@ -199,6 +199,7 @@ static char pa220_web_install_name[HTTP_HANDLER_TEXT_MAX];
 #include <pa220_image.h>
 #include <pa220_partition.h>
 #include <pa220_install_plan.h>
+#include <spi_flash.h> /* host: shim in tests/host/http_lifecycle/include */
 
 #define PA220_WEB_RESULT_CAPTURE_MAX 4096
 static u8 pa220_web_result_capture[PA220_WEB_RESULT_CAPTURE_MAX];
@@ -210,6 +211,20 @@ static u8 pa220_web_backup_source; /* 0 = SPI flash, 1 = MMC block dev */
 static u64 pa220_web_backup_base;  /* absolute byte offset of the window */
 static u64 pa220_web_backup_total; /* window bytes, capped at 4 GiB - 1 */
 static u64 pa220_web_backup_done;  /* bytes already handed to the stream */
+/* K7.5(C): armed U-Boot upgrade window (SPI custom window).  Armed by the
+ * POST /result U-Boot plan; consumed by the chunked POST /uboot/apply
+ * walk; cleared by a new upload or by successful completion. */
+#define PA220_WEB_UBOOT_BASE  0x250000ULL
+#define PA220_WEB_UBOOT_CHUNK 0x10000u
+static u8 pa220_web_uboot_armed;
+static u32 pa220_web_uboot_ram_crc;    /* CRC over the whole image */
+static u64 pa220_web_uboot_total;      /* image bytes to write */
+static u64 pa220_web_uboot_off;        /* next chunk offset */
+static u8 pa220_web_uboot_done_ok;     /* final readback verified */
+static char pa220_web_uboot_token[24]; /* literal confirm token */
+static u32 pa220_web_uboot_payload_offset; /* OCTEON header size */
+static u32 pa220_web_uboot_payload_size;   /* dlen from the header */
+static u32 pa220_web_uboot_payload_crc;    /* dcrc from the header */
 static char pa220_web_json_buf[4096];
 
 static const char *pa220_web_ci_find(const char *hay, u16 hay_len,
@@ -223,11 +238,26 @@ struct pa220_web_form_fields {
 	/* K7.5(A): /backup range window fields (decimal or 0x hex). */
 	char start[24];
 	char size[24];
+	/* K7.5(C): /uboot/apply gated write fields. */
+	char confirm[40];
+	char offset[24];
 };
 
 #ifndef PA220_WEB_HOST_TEST
 #include <mmc.h>
-#include <spi_flash.h>
+/* Same probe defaults as net/pa220_storage_uboot.c. */
+#ifndef CONFIG_SF_DEFAULT_BUS
+#define CONFIG_SF_DEFAULT_BUS 0
+#endif
+#ifndef CONFIG_SF_DEFAULT_CS
+#define CONFIG_SF_DEFAULT_CS 0
+#endif
+#ifndef CONFIG_SF_DEFAULT_SPEED
+#define CONFIG_SF_DEFAULT_SPEED 10000000
+#endif
+#ifndef CONFIG_SF_DEFAULT_MODE
+#define CONFIG_SF_DEFAULT_MODE SPI_MODE_0
+#endif
 struct pa220_web_mmc_reader {
 	block_dev_desc_t *desc;
 };
@@ -502,6 +532,12 @@ static void pa220_web_parse_form_fields(const u8 *body, u32 len,
 		} else if (!memcmp(fn, "size", 4) && fn[4] == '"') {
 			dest = f->size;
 			dest_cap = sizeof(f->size);
+		} else if (!memcmp(fn, "confirm", 7) && fn[7] == '"') {
+			dest = f->confirm;
+			dest_cap = sizeof(f->confirm);
+		} else if (!memcmp(fn, "offset", 6) && fn[6] == '"') {
+			dest = f->offset;
+			dest_cap = sizeof(f->offset);
 		}
 		/* value runs to the next CRLF--boundary */
 		vstart = hdr_end;
@@ -618,6 +654,269 @@ static int pa220_web_build_storage_response(void)
 						 pa220_web_json_buf, n);
 }
 
+static int pa220_web_build_error_response(void);
+static int pa220_web_backup_parse_u64(const char *s, u64 *out);
+
+/* ================= K7.5(C): in-page U-Boot upgrade =================
+ * The frozen firmware flow stays untouched: an OCTEON bootloader image
+ * routed through POST /result arms a chunked, literal-confirmed apply
+ * onto the SPI custom window instead of an eMMC plan.  Every apply call
+ * erases exactly one 64 KiB block, writes one chunk straight from the
+ * validated RAM image, and reads it back for comparison; the final call
+ * CRC-checks the whole window against the RAM image CRC.  Nothing here
+ * writes unless the caller echoes the token the plan handed out. */
+
+/* IEEE crc32, identical semantics to pa220_image.c crc32_ieee. */
+static u32 pa220_web_crc32(u32 crc, const u8 *p, u32 len)
+{
+	u32 bit;
+
+	crc ^= 0xffffffffU;
+	while (len--) {
+		crc ^= *p++;
+		for (bit = 0; bit < 8; bit++)
+			crc = (crc >> 1) ^ ((crc & 1U) ? 0xedb88320U : 0U);
+	}
+	return crc ^ 0xffffffffU;
+}
+
+#ifdef PA220_WEB_HOST_TEST
+extern struct spi_flash *pa220_host_flash_probe(void);
+static struct spi_flash *pa220_web_uboot_flash(void)
+{
+	return pa220_host_flash_probe();
+}
+#else
+static struct spi_flash *pa220_web_uboot_flash(void)
+{
+	return spi_flash_probe(CONFIG_SF_DEFAULT_BUS, CONFIG_SF_DEFAULT_CS,
+			       CONFIG_SF_DEFAULT_SPEED, CONFIG_SF_DEFAULT_MODE);
+}
+#endif
+
+static void pa220_web_uboot_arm(const struct pa220_image_info *image)
+{
+	pa220_web_uboot_armed = 1;
+	pa220_web_uboot_total = image->total_size;
+	pa220_web_uboot_off = 0;
+	pa220_web_uboot_done_ok = 0;
+	pa220_web_uboot_ram_crc =
+		pa220_web_crc32(0, (const u8 *)pa220_web_install_base,
+				(u32)pa220_web_uboot_total);
+	sprintf(pa220_web_uboot_token, "APPLY-%08x", pa220_web_uboot_ram_crc);
+}
+
+/* Shared install-object emitter for POST /result and GET /uboot/plan. */
+static u32 pa220_web_uboot_json(char *buf, u32 cap, u32 n)
+{
+	u64 erase = ((pa220_web_uboot_total + PA220_WEB_UBOOT_CHUNK - 1) /
+		     PA220_WEB_UBOOT_CHUNK) * PA220_WEB_UBOOT_CHUNK;
+
+	n = pa220_web_json_append(buf, cap, n,
+				  ",\"install\":{\"manifest\":\"%s\","
+				  "\"mode\":\"uboot\",\"target_flash\":\"spi\","
+				  "\"window_base\":%u,\"window_size\":%u,"
+				  "\"erase_blocks\":%u,\"chunk\":%u,"
+				  "\"payload_offset\":%u,\"payload_size\":%u,"
+				  "\"payload_crc\":\"%08x\",\"ram_crc\":\"%08x\","
+				  "\"applied\":%u,\"confirm\":\"%s\"}",
+				  pa220_web_manifest.manifest_id,
+				  (unsigned)PA220_WEB_UBOOT_BASE,
+				  (unsigned)erase,
+				  (unsigned)(erase / PA220_WEB_UBOOT_CHUNK),
+				  (unsigned)PA220_WEB_UBOOT_CHUNK,
+				  (unsigned)pa220_web_uboot_payload_offset,
+				  (unsigned)pa220_web_uboot_payload_size,
+				  pa220_web_uboot_payload_crc,
+				  pa220_web_uboot_ram_crc,
+				  (unsigned)pa220_web_uboot_off,
+				  pa220_web_uboot_token);
+	return n;
+}
+
+static int pa220_web_build_uboot_result(const struct pa220_image_info *image)
+{
+	struct pa220_install_manifest manifest = pa220_web_manifest;
+	u32 n = 0;
+
+	if (!pa220_web_manifest_approved(&manifest))
+		return pa220_web_build_fail_json(
+			"unknown", "no approved install manifest");
+	pa220_web_uboot_payload_offset = (u32)image->header_size;
+	pa220_web_uboot_payload_size = (u32)image->payload_size;
+	pa220_web_uboot_payload_crc = image->data_crc;
+	pa220_web_uboot_arm(image);
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  "{\"status\":\"success\",\"info\":{\"name\":");
+	n = pa220_web_json_string(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  pa220_web_install_name[0] ?
+				  pa220_web_install_name : "u-boot.bin");
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  ",\"size\":%u,\"type\":\"%s\",\"reboot\":false",
+				  (unsigned)pa220_web_install_bytes,
+				  pa220_image_format_name(image->format));
+	n = pa220_web_uboot_json(pa220_web_json_buf,
+				 sizeof(pa220_web_json_buf), n);
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, "}}");
+	if (!n)
+		return pa220_web_build_error_response();
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 pa220_web_json_buf, n);
+}
+
+/* GET /uboot/plan: the armed plan (or an honest not_armed failure) so the
+ * page can drive the confirm/apply loop without touching the manager. */
+static int pa220_web_build_uboot_plan_response(void)
+{
+	u32 n = 0;
+
+	if (!pa220_web_uboot_armed || !pa220_web_install_valid ||
+	    !pa220_web_install_base)
+		return pa220_web_build_fail_json(
+			"not_armed", "no armed U-Boot upgrade plan");
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  "{\"status\":\"success\",\"info\":{\"name\":");
+	n = pa220_web_json_string(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  pa220_web_install_name[0] ?
+				  pa220_web_install_name : "u-boot.bin");
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  ",\"size\":%u,\"type\":\"%s\",\"reboot\":false",
+				  (unsigned)pa220_web_install_bytes,
+				  pa220_image_format_name(
+					  PA220_IMAGE_OCTEON_BOOTLOADER));
+	n = pa220_web_uboot_json(pa220_web_json_buf,
+				 sizeof(pa220_web_json_buf), n);
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, "}}");
+	if (!n)
+		return pa220_web_build_error_response();
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 pa220_web_json_buf, n);
+}
+
+/* POST /uboot/apply: erase one block, write one chunk from RAM, read it
+ * back; the last call verifies the whole window by CRC. */
+static u8 pa220_web_uboot_verify[4096];
+static int pa220_web_build_uboot_apply(void)
+{
+	struct pa220_web_form_fields fields;
+	struct pa220_image_info image;
+	struct spi_flash *sf;
+	u64 off, voff;
+	u32 chunk, n, crc, got;
+	const u8 *base;
+	int final;
+
+	pa220_web_parse_form_fields(pa220_web_result_capture,
+				    pa220_web_upload_received, &fields);
+	if (!pa220_web_install_valid || !pa220_web_install_base ||
+	    !pa220_web_install_bytes)
+		return pa220_web_build_fail_json(
+			"not_armed", "no validated image in RAM");
+	if (!pa220_web_uboot_armed)
+		return pa220_web_build_fail_json(
+			"not_armed", "no armed U-Boot upgrade plan");
+	if (strcmp(fields.confirm, pa220_web_uboot_token))
+		return pa220_web_build_fail_json(
+			"confirm_mismatch",
+			"type the confirm token exactly as shown");
+	if (pa220_image_parse((const uint8_t *)pa220_web_install_base,
+			      (uint64_t)pa220_web_install_bytes, &image) ||
+	    image.format != PA220_IMAGE_OCTEON_BOOTLOADER)
+		return pa220_web_build_fail_json(
+			"unknown", "RAM image is not an OCTEON bootloader");
+	base = (const u8 *)pa220_web_install_base;
+	if (pa220_web_crc32(0, base, (u32)pa220_web_uboot_total) !=
+	    pa220_web_uboot_ram_crc)
+		return pa220_web_build_fail_json(
+			"unknown", "RAM image changed since arming");
+	if (pa220_web_backup_parse_u64(fields.offset, &off) ||
+	    off % PA220_WEB_UBOOT_CHUNK || off >= pa220_web_uboot_total)
+		return pa220_web_build_fail_json(
+			"bad_offset",
+			"offset must be 64KiB-aligned inside the window");
+	chunk = (u32)(pa220_web_uboot_total - off);
+	if (chunk > PA220_WEB_UBOOT_CHUNK)
+		chunk = PA220_WEB_UBOOT_CHUNK;
+	sf = pa220_web_uboot_flash();
+	if (!sf || !sf->erase || !sf->write || !sf->read)
+		return pa220_web_build_fail_json(
+			"flash_unavailable", "SPI flash probe failed");
+	if (sf->erase(sf, (u32)(PA220_WEB_UBOOT_BASE + off),
+		      PA220_WEB_UBOOT_CHUNK))
+		return pa220_web_build_fail_json(
+			"erase_failed", "block erase failed");
+	if (sf->write(sf, (u32)(PA220_WEB_UBOOT_BASE + off), chunk,
+		      base + off))
+		return pa220_web_build_fail_json(
+			"write_failed", "chunk write failed");
+	/* Chunk readback: byte-compare against the RAM source. */
+	for (voff = 0; voff < chunk; voff += sizeof(pa220_web_uboot_verify)) {
+		got = chunk - (u32)voff > sizeof(pa220_web_uboot_verify) ?
+		      (u32)sizeof(pa220_web_uboot_verify) :
+		      chunk - (u32)voff;
+		if (sf->read(sf, (u32)(PA220_WEB_UBOOT_BASE + off + voff),
+			     got, pa220_web_uboot_verify) ||
+		    memcmp(pa220_web_uboot_verify, base + off + voff, got))
+			return pa220_web_build_fail_json(
+				"verify_failed",
+				"chunk readback differs from RAM image");
+	}
+	crc = pa220_web_crc32(0, base + off, chunk);
+	final = (off + chunk >= pa220_web_uboot_total);
+	if (final) {
+		u32 total_crc = 0;
+
+		for (voff = 0; voff < pa220_web_uboot_total;
+		     voff += sizeof(pa220_web_uboot_verify)) {
+			got = pa220_web_uboot_total - voff >
+			      sizeof(pa220_web_uboot_verify) ?
+			      (u32)sizeof(pa220_web_uboot_verify) :
+			      (u32)(pa220_web_uboot_total - voff);
+			if (sf->read(sf, (u32)(PA220_WEB_UBOOT_BASE + voff),
+				     got, pa220_web_uboot_verify))
+				return pa220_web_build_fail_json(
+					"verify_failed",
+					"final readback failed");
+			total_crc = pa220_web_crc32(total_crc,
+						    pa220_web_uboot_verify,
+						    got);
+		}
+		if (total_crc != pa220_web_uboot_ram_crc)
+			return pa220_web_build_fail_json(
+				"verify_failed",
+				"window CRC differs from RAM image");
+		pa220_web_uboot_done_ok = 1;
+		pa220_web_uboot_armed = 0; /* one armed plan, one window */
+	}
+	pa220_web_uboot_off = off + chunk;
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), 0,
+				  "{\"status\":\"success\",\"info\":{"
+				  "\"mode\":\"uboot_apply\",\"written\":%u,"
+				  "\"offset\":%u,\"next_offset\":%u,"
+				  "\"done\":%u,\"chunk_crc\":\"%08x\","
+				  "\"ram_crc\":\"%08x\",\"verified\":%u}}",
+				  chunk, (unsigned)off,
+				  (unsigned)pa220_web_uboot_off, final ? 1 : 0,
+				  crc, pa220_web_uboot_ram_crc,
+				  final ? 1 : 0);
+	if (!n)
+		return pa220_web_build_error_response();
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 pa220_web_json_buf, n);
+}
+
 /* POST /result: uBootKit continue-step contract carrying the PA-220 dry-run
  * install plan.  Parses the captured form fields, re-validates the uploaded
  * image, scans the live inventory (or builds the proposed repartition
@@ -659,6 +958,11 @@ static int pa220_web_build_result_response(void)
 			      (uint64_t)pa220_web_install_bytes, &image))
 		return pa220_web_build_fail_json("unknown",
 						 "uploaded image failed validation");
+	/* K7.5(C): a bootloader image upgrades the SPI custom window, not
+	 * the eMMC firmware partitions.  Build the U-Boot plan and arm the
+	 * chunked apply instead of the eMMC planner. */
+	if (image.format == PA220_IMAGE_OCTEON_BOOTLOADER)
+		return pa220_web_build_uboot_result(&image);
 	if (!pa220_web_manifest_approved(&manifest))
 		return pa220_web_build_fail_json("unknown",
 						 "no approved install manifest");
@@ -1187,6 +1491,27 @@ static int pa220_web_build_backup_response(void)
 	memcpy(disposition, "attachment; filename=\"", 22);
 	strcat(disposition + strlen(disposition), "\"");
 
+#ifndef PA220_WEB_HOST_TEST
+	/* Bind the export source handles now (device only): the probe is
+	 * cheap and the fill path must not lazily touch hardware between
+	 * service-loop segments. */
+	if (source == 0 && !pa220_web_backup_flash)
+		pa220_web_backup_flash =
+			spi_flash_probe(CONFIG_SF_DEFAULT_BUS,
+					CONFIG_SF_DEFAULT_CS,
+					CONFIG_SF_DEFAULT_SPEED,
+					CONFIG_SF_DEFAULT_MODE);
+	if (source == 1 && !pa220_web_backup_desc) {
+		struct mmc *mmc = find_mmc_device(0);
+
+		if (mmc && !mmc_init(mmc))
+			pa220_web_backup_desc = mmc_get_dev(0);
+	}
+	if (source == 0 && !pa220_web_backup_flash)
+		return pa220_web_build_error_response();
+	if (source == 1 && !pa220_web_backup_desc)
+		return pa220_web_build_error_response();
+#endif
 	pa220_web_backup_source = source;
 	pa220_web_backup_base = start;
 	pa220_web_backup_total = size;
@@ -1423,6 +1748,7 @@ static void pa220_web_upload_finish(void)
 	/* K5: persist the validated payload across connections so the
 	 * separate POST /result exchange can plan against it. */
 	pa220_web_install_valid = 1;
+	pa220_web_uboot_armed = 0; /* a new image invalidates an armed plan */
 	pa220_web_install_base = pa220_web_upload_base;
 	pa220_web_install_bytes = file_size;
 	pa220_web_install_image = elf;
@@ -1467,6 +1793,20 @@ static int pa220_web_upload_begin(const struct http_request *q)
 	    !memcmp(q->uri, "/backup", 7)) {
 		if (memcmp(q->method, "POST", 4) || q->method[4])
 			return 0; /* GET-only-ish: the dispatcher 405s */
+		pa220_web_upload_active = 2;
+		pa220_web_upload_extract_boundary(q);
+		if (cl > PA220_WEB_RESULT_CAPTURE_MAX)
+			return -1; /* 413: form capture overflow */
+		pa220_web_upload_base = pa220_web_result_capture;
+		return 0;
+	}
+
+	/* K7.5(C): POST /uboot/apply carries the small confirm form
+	 * (confirm/offset); the gated chunk write runs after the drain. */
+	if (pa220_web_request_uri_len(q) == 12 &&
+	    !memcmp(q->uri, "/uboot/apply", 12)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4])
+			return 0; /* the dispatcher answers 405 */
 		pa220_web_upload_active = 2;
 		pa220_web_upload_extract_boundary(q);
 		if (cl > PA220_WEB_RESULT_CAPTURE_MAX)
@@ -1611,6 +1951,25 @@ static int pa220_web_build_request_response(void)
 			return pa220_web_build_method_error(q, 405);
 		}
 		if (pa220_web_build_backup_response())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	/* K7.5(C): armed-plan inspection for the U-Boot upgrade page. */
+	if (uri_len == 11 && !memcmp(q->uri, "/uboot/plan", 11)) {
+		if (memcmp(q->method, "GET", 3) || q->method[3]) {
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_uboot_plan_response())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	if (uri_len == 12 && !memcmp(q->uri, "/uboot/apply", 12)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_uboot_apply())
 			return pa220_web_build_error_response();
 		return 0;
 	}

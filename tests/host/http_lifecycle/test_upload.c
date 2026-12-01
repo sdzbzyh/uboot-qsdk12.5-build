@@ -24,6 +24,14 @@ static unsigned up_checks, up_failures;
 
 /* Host RAM sink standing in for the device load area. */
 static u8 upload_sink[128 * 1024];
+/* K7.5(C): the upload tests never drive the U-Boot apply path; the weak
+ * probe stub only has to resolve the reference. */
+struct spi_flash;
+struct spi_flash *pa220_host_flash_probe(void)
+{
+ return NULL;
+}
+
 int pa220_host_upload_reserve(u32 bytes, u8 **base)
 {
  if (bytes > sizeof(upload_sink)) return -1;
