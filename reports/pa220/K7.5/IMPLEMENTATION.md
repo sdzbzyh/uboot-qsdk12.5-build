@@ -280,3 +280,43 @@ FormData（mode/target/start/size）**，目标条目从 /sysinfo 动态构建
 
 设备端终验（/backup 导出与 OEM 备份 SHA-256 比对等）按既定排在 K8 会话 C
 第 0 步。
+
+## 10. 设备实测反馈修正（2026-11-29 第二轮，commit b4453315，CI run 46668622341 绿）
+
+设备侧 B/D 线验收通过（/sysinfo 存储与分区卡出现、机壳配色认可）。用户指出两个
+UI 缺口 + 本轮自查一处设备侧 bug，全部修正：
+
+1. **侧边栏**：nav.update 分区恢复 `/uboot.html`（nav.uboot），nav.system 分区
+   恢复 `/backup.html`（nav.backup）——仅恢复有真实后端的页面；art/cdt/ptable/
+   simg/mibib/initramfs/mac/env/webterm/reboot 仍按 K3 原则（无后端不进导航），
+   后端落地时逐页加入。
+2. **C 线页面内升级 U-Boot**（原版 fsdata 快照无 uboot.html，按 uBootKit DOM
+   契约与 i18n 键还原）：
+   - 上传与计划沿用统一管理器（appInit('uboot')，字段 "uboot" → POST /upload，
+     继续按钮 → POST /result 冻结契约）。
+   - /result 分支：OCTEON bootloader 镜像 → SPI custom 窗计划（不再走 eMMC
+     planner）——window_base 0x250000、erase_blocks=roundup(bytes/64KiB)、
+     payload_offset/size/crc(dcrc)、ram_crc（全镜像 CRC）、confirm 令牌
+     `APPLY-<ram_crc8hex>`；同 schema 超集，冻结契约字段全保留。
+   - POST /uboot/apply（confirm+offset 多部表单）：每次调用擦除且仅擦除一个
+     64KiB 块、从 RAM 镜像直写一块、逐 4KiB 读回比对；末次调用整窗读回 CRC
+     对 ram_crc 终验。门：install_valid + armed + 令牌逐字匹配 + 镜像重校验
+     + 偏移 64KiB 对齐在窗内 + 镜像 CRC 未变；新上传自动解除武装；完成后
+     disarm。405-Allow 表加 /uboot/apply=POST、/uboot/plan=GET。
+   - GET /uboot/plan：页面 1s 轮询取武装计划（面板显示窗口/CRC/令牌）。
+   - 测试：test_uboot.c 54/0（405 门、not_armed、上传、武装、错令牌不落笔、
+     坏偏移、两块走查、窗尾擦净断言、完成后 disarm、单块镜像一次完成、
+     flash 内容 memcmp）。
+3. **backup 导出设备侧 bug（自查）**：pa220_web_backup_flash/desc 声明后从未
+   赋值——设备上 SPI/MMC 导出必报读错误。修：build_backup_response 内探针
+   绑定（source 对应句柄缺失→400）。
+4. **布局行修正**：custom 行 0x170000 → 0x180000（K7.5 BIN 0x1714C8 越过旧
+   行宽；新 CI BIN 0x173048 同窗）。
+5. fsdata 再生：**10 资产**（+uboot.html），sha 5b35265e…；test_fsdata 64/0。
+6. 回归矩阵同 §9 全绿 + UBOOT 54/0；CI run 46668622341 octeon-full-build ✓
+   （product BIN 2caa9163…/1,519,784B）。
+
+设备端下一步：重烧 CI 46668622341 产物（同 §11 命令窗，擦除窗仍
+[0x250000,0x3D0000)），即可在页面验收侧边栏 backup/uboot 入口与升级链路；
+/uboot/apply 的首次实际写入仍按 DECISIONS.md:274 逐项授权（页面令牌门 +
+K8 会话 C 监督）。
