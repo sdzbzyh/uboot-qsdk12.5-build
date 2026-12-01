@@ -37,13 +37,21 @@
    - **[证据 B1]** 两个备份文件 + 双端哈希输出
 5. **回本项目 U-Boot 并烧写**（reboot → PA U-Boot → 重复第 3 步）：
    - `cpld read d` → **必须 `Reg d = 0x31`**，否则停止（硬门）
-   - `tftpboot 0x21000000 u-boot-octeon_pa220.bin`（校验 ${filesize} = 1503016）
+   - **[会话 B 修正 1（2026-12-01 实机发现）]** 本项目 tftpboot 经 P6-1C 加固，
+     `tftp_get_classify` 只接受 uImage/FIT/FDT/OCTEON 头——裸 flash 二进制被
+     "unsupported or malformed file header" 拒绝（原作者文档假定未加固的 2013
+     tftpboot）。改用 K4/K6 已验证的 HTTP 上传通道加载（drain-first 设计：
+     校验失败不影响字节落位）：`setenv loadaddr 0x21000000` → 浏览器/curl
+     POST /upload 上传 product BIN（响应 `{"status":"fail",...}` 为预期，忽略）；
+     双保险可再传一份到 0x22000000 后 `cmp.b 0x21000000 0x22000000 1503016`。
    - `sf probe`（预期 W25Q128BV 16MiB）
    - `sf erase 0x250000 0x170000`（**偏差项**：原 0x14c000）
-   - `sf write 0x21000000 0x250000 ${filesize}`
+   - `sf write 0x21000000 0x250000 1503016`（HTTP 上传不设 ${filesize}，用字面量；
+     1,503,016 = 0x16EF28）
    - **[证据 B2]** 以上全部串口输出
-6. **读回比对**：`sf read 0x22000000 0x250000 ${filesize}` +
-   `cmp.b 0x21000000 0x22000000 ${filesize}` → `Total of N byte(s) were the same`；
+6. **读回比对**：`sf read 0x22000000 0x250000 1503016` +
+   `cmp.b 0x21000000 0x22000000 1503016` → `Total of N byte(s) were the same`；
+   `cmp.b 0x21000000 0x22000000 1503016` → `Total of N byte(s) were the same`；
    不一致 → 重跑 erase/write，**失败期间不得断电**（意外断电也无损：PA U-Boot 仍在）。
    **[证据 B3]**
 7. **首次 flash 启动**：断电重启 → 115200 → 本项目 U-Boot 倒计时（CONFIG_BOOTDELAY=5）
