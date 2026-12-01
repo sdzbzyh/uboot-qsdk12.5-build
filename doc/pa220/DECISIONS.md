@@ -282,3 +282,28 @@
 - 冻结的 uBootKit `main.js`（SHA-256 固定）`continue(false)` 流程仅提交 `auto_reboot` 一个字段，不含 target/mode/sizes；据此 PA-220 后端将**缺省 target 视为默认固件分区 2**（P7-3A 实况 0x83、8000064 sectors），dry-run 计划中显式回显 `target_partition:2`，不隐式执行任何写入。mode 缺省为 existing；sizes 仅在 mode=repartition 时解析。
 - firmware.html 按 `main.js` `cacheElements()` 的 DOM id 契约补齐 K5 区块：`resultSuccess`/`result-success-info`（continue 成功展示 + `flashing.msg.continue` 提示）、`continueBtn`（common.update）/`updateRebootBtn`（common.update_reboot，默认隐藏）。main.js 自身按 `appInit('firmware')` 整体重渲染上传页 DOM，静态区块为同款形状后备。
 - 测试基建：`tests/host/http_lifecycle/include/mmc.h` 为宿主 shim（no-op stub），使 cmd_pa220_web.c 的设备侧存储扫描分支在裸编译（无 PA220_WEB_HOST_TEST）下可编译可链接——延续 K4 "shim 头 + 自包含设备分支" 的 harness 模式；行为级验证仍走 test_upload.c 的 `PA220_WEB_HOST_TEST` fixture。cli-hooks 沿用 K4 裸编译 cmd（不加 `-DPA220_WEB_HOST_TEST`）。
+
+## D-035：SPI 写入开放与 K7 会话 B 执行框架（2026-12-01，用户授权）
+
+- 用户授权：SPI 写入开放（"spi 的写入开放即可"），要求参照仓库内 SPI 全量备份证据
+  （reports/pa220/P7-2/SPI-IMAGE-ANALYSIS.md，P7-2A）与原作者文档（已逐字入库
+  doc/pa220/k7-reference/，GPL-2.0）。完成后进行构建产物写入 flash 的设备会话 B。
+- **写入目标区 = 0x250000（PA 板头注释的 custom U-Boot 区）**，不写 0x0-0x7ffff
+  （PA stage）与 0x100000（原厂 U-Boot）——原厂启动链与恢复路径（RECOVERY.md：
+  自制 U-Boot 损坏时 PA 原厂 U-Boot 以 9600 波特接管）自始保留。
+- **与原作者文档的唯一偏差**：擦写窗口由 0x14c000 扩至 **0x170000
+  （0x250000..0x3C0000）**——本项目 product BIN 1,503,016B 超出原 1,355,776B 窗口；
+  P7-2A 证明 0x250000..0xe00000 在原机备份中全为 0xFF（env 区 0xe00000/0xe10000
+  不受影响）。该偏差为逐项公布项。
+- 硬门（沿用原作者程序）：RAM-boot 本项目 U-Boot 后 `cpld read d` 必须
+  `Reg d = 0x31`（normal chip），否则停止；永不 `cpld write`；failsafe SPI 芯片
+  不写；备份（SPI 16MB + eMMC 全盘，RAM Linux ssh cat，双端 SHA-256）先于任何写入；
+  写后 `sf read` + `cmp.b` 读回比对，失败不得断电（重跑 erase/write）。
+- 烧写产物 = **product BIN**（autoboot 窗口构建），当前为 run 46544494831
+  sha `9007727022e6c4b214f3661173964ec2c77c88e3f9490ef3df5b263c709a8b91`
+  （1,503,016B）；RAM test BIN（2d1b9bcf…）仅用于 RAM 会话，不入 flash。
+- Web 备份功能（SPI 全量/分区、eMMC 全量/分区下载）可行性已确认（只读、uBootKit
+  backup 页同款移植路径），作为独立云端里程碑在 K8 会话 C 前交付；会话 B 的备份
+  仍按原作者文档的 RAM Linux 方法执行（已验证、当天可完成）。
+- 状态：K7 会话 B 执行手册已入库（reports/pa220/K7/IMPLEMENTATION.md）；等待
+  用户设备时间逐项执行。
