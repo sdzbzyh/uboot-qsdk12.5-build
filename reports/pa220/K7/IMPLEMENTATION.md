@@ -128,6 +128,31 @@
    **防呆加固（入库本手册，B2' 步骤）**：HTTP 上传后、sf write 前必做——
    设备端 `crc32 0x21000000 <文件全长>` 与本地文件 crc32 比对一致才允许
    写 flash（本例若先做此步，0x16EF28 vs 0x16FB88 的身份错配当场暴露）。
+   **[实机定案（2026-12-01）]** 用户在 RAM U-Boot（`pa-220#` 提示符，网络
+   加载 RAM BIN；"RAM-only DHCP server" 横幅=K4 DHCPD 预期行为）执行只读
+   判别：头 md.b 实测 +0x18=`00 16 fa c8`（dlen=RAM BIN 0x16FAC8 ✓）、
+   +0x1c=`e9 7f 39 19`（RAM BIN 头 dcrc ✓）、+0x00=`10 00 01 3f`（与
+   RAM BIN 文件逐字一致 ✓）；`crc32 0x220000C0 0x16FAC8` 实测 =
+   **`9ed1ff08`** = 预计算截断值（真数据+0xC60B×0xFF），**截断 RAM BIN
+   实锤，修正 3 根因就此确证**。RAM BIN 整文件 crc32=0d959ba0（防呆参考）。
+   **修复程序（需用户逐项确认后执行；安全边界同 D-035：erase 界
+   0x250000..0x3C0000、env/OEM bootloader 不触碰、断电无损可重做）**：
+   1. 下载 run 46544494831 artifact `pa220-p9-1-product-<full-sha>`；
+      核对 sha256=9007727022e6c4b214f3661173964ec2c77c88e3f9490ef3df5b263c709a8b91、
+      bytes=1503016（0x16EF28）；本地 `octeon-header-decode.py` 五门验证 +
+      记录整文件 crc32（B2' 参考值）。
+   2. 加载到 0x21000000（会话 B 已验证的 HTTP 上传通道；或在 RAM U-Boot 内
+      `tftpboot 0x21000000 <product 文件名>`——本 BIN 带合法 OCTEON 头，
+      加固 tftp 的 classify 放行）。
+   3. **B2' 防呆门（新增强制步）**：`crc32 0x21000000 0x16EF28` 必须等于
+      本地参考值；`cmp.b 0x21000000 0x22000000 0x16EF28` 双拷贝一致。
+   4. `sf erase 0x250000 0x170000`（破坏性，需确认；范围同会话 B）。
+   5. `sf write 0x22000000 0x250000 0x16EF28`。
+   6. `sf read 0x23000000 0x250000 0x16EF28` + `cmp.b 0x22000000 0x23000000
+      0x16EF28` → 全同。
+   7. 重启 → 预期 "Found valid … at offset: 0x250000, size: 1503016 bytes"
+      → bootdelay 5 → 本项目 U-Boot flash 引导（续 B4-B6 验收）。
+   注意：若第 3 步 crc32 不符 → 停止，文件身份仍有问题，回报云端。
 7. **首次 flash 启动**（待修正 3 解决后）：断电重启 → 115200 → 本项目 U-Boot 倒计时（CONFIG_BOOTDELAY=5）
    → `pa-220#`；验收：版本/构建时间与 product 一致、`pa220 web` 可起、
    浏览器访问 `/version` 200。**[证据 B4]**
