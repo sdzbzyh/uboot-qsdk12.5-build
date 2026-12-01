@@ -151,8 +151,8 @@
    0x16EF28（RAM test 尺寸）→ 会话 B 烧写 product BIN 截断 0xC60B → Stage2
    按 dlen 算 CRC 多读 3,168B 擦除态 0xFF → dcrc 失配 → "corrupted"。文件
    身份、下载来源、手册烧写程序（对正确长度而言）全部无误。**
-   **修复方案（最终版；无需任何新下载——evidence/u-boot-octeon_pa220.bin 即
-   product BIN 本尊，2d1b9bcf/1,506,184B）**：
+   **修复方案（最终版；✅ 已于 2026-12-01 实机执行成功——修正 3 CLOSED）**：无需任何新下载——evidence/u-boot-octeon_pa220.bin 即
+   product BIN 本尊，2d1b9bcf/1,506,184B）：
    参考值：整文件 crc32 = **0d959ba0**（0x16FB88B）；数据区 dcrc = e97f3919
    （=头内 +0x1c）；烧写末址 0x250000+0x16FB88=**0x3BFB88** < 擦除窗末
    0x3C0000 ✓（erase 0x170000 范围不变）。
@@ -172,9 +172,21 @@
    8. 重启 → 预期 "Found valid … at offset: 0x250000, size: **1506184**
       bytes" → bootdelay 5 → 本项目 U-Boot flash 引导（续 B4-B6 验收）。
    任一门不符 → 停止回报云端，不得写 flash。
-7. **首次 flash 启动**（待修正 3 解决后）：断电重启 → 115200 → 本项目 U-Boot 倒计时（CONFIG_BOOTDELAY=5）
-   → `pa-220#`；验收：版本/构建时间与 product 一致、`pa220 web` 可起、
-   浏览器访问 `/version` 200。**[证据 B4]**
+   **[执行结果（2026-12-01）：全部 PASS，修正 3 CLOSED]** 用户实际序列：
+   `crc32 0x21000000 0x16FB88` → **0d959ba0**（B2' 门 PASS）→
+   `sf erase 0x250000 0x170000` OK → `sf write 0x21000000 0x250000 0x16FB88`
+   OK（1,506,184B 全长）→ `reset` → 启动日志：
+   `Found valid SPI bootloader at offset: 0x250000, size: 1506184 bytes` →
+   `Loading bootloader from SPI offset 0x250000` → 本项目 U-Boot 2013.07
+   （Build time Dec 01 2026 - 00:23:13，与 run 46544494831 构建时间吻合）
+   → CPLD reg d=0x31 → bootdelay 5 → ubootenter 监听 → window closed →
+   内核搜索失败（无 OS，K8 处理）→ pa220 web DHCP banner → `pa-220#`。
+   良性警告（交接 env CRC / SPI env bad CRC 待首次 saveenv 消除 / PHY
+   not found ×8）与观察项记录见
+   reports/pa220/K7/evidence/B3B4-flash-boot-success.md。
+7. **首次 flash 引导**【✅ 2026-12-01 完成，证据 B4=evidence/B3B4-flash-boot-success.md】：断电重启 → 115200 → 本项目 U-Boot 倒计时（CONFIG_BOOTDELAY=5）
+   → `pa-220#`；✅ 版本/构建时间与 product 一致（Dec 01 2026 - 00:23:13）、
+   ✅ `pa220 web` 已起（DHCP banner）；⏳ 浏览器访问 `/version` 200（待补）。
 8. **saveenv 验证**：`setenv ipaddr/serverip/ethact` → `saveenv` → 断电重启 →
    `printenv` 确认持久化。**[证据 B5]**
 9. **flash 启动回归**：从 flash 启动状态下跑 K6 清单核心项（/version、/sysinfo、

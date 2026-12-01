@@ -316,3 +316,9 @@
   仍按原作者文档的 RAM Linux 方法执行（已验证、当天可完成）。
 - 状态：K7 会话 B 执行手册已入库（reports/pa220/K7/IMPLEMENTATION.md）；等待
   用户设备时间逐项执行。
+  **【更新 2026-12-01】修正 3 CLOSED**：0x250000..0x3C0000 窗口内 product
+  BIN（2d1b9bcf…，0x16FB88 全长）重烧成功；PA Stage2 判 valid（size
+  1506184）并从 0x250000 引导本项目 U-Boot（flash 形态首启成功，product
+  特性全数在场）。证据 reports/pa220/K7/evidence/B3B4-flash-boot-success.md。
+  待办：B4 浏览器 /version、B5 saveenv 持久化（顺带消除 SPI env bad CRC）、
+  B6 flash 形态 K6 核心项回归。
