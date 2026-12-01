@@ -41,7 +41,10 @@
 - run-timewait-sanitized.sh：exit 0（TCP 38/0 + WEB 98/0）。
 - cli-hooks run.py：exit 0（26/0）。
 - 严格语法：五文件 gnu90 + `-Werror=implicit-function-declaration/implicit-int/old-style-definition` 全净。
-- Actions：K5 commit 双构建（Host lifecycle + octeon-full + product build）随推送触发。
+- Actions：run 46544494831（commit 477f658a）双构建全绿——Host 回归 + full build +
+  product build + 两个上传步均 success；RAM test BIN sha `2d1b9bcf6cbd55751c242c86af31952c214be6a8bde7fe14b4f05cc837f7f68a`
+  bytes=1,506,184；PRODUCT BIN sha `9007727022e6c4b214f3661173964ec2c77c88e3f9490ef3df5b263c709a8b91`
+  bytes=1,503,016（较 K4 product 1,500,072 增加 2,944 字节）。
 
 ## 调试要点（避免重蹈）
 
