@@ -57,7 +57,19 @@
    `cmp.b 0x21000000 0x22000000 1503016` → `Total of N byte(s) were the same`；
    不一致 → 重跑 erase/write，**失败期间不得断电**（意外断电也无损：PA U-Boot 仍在）。
    **[证据 B3]**
-7. **首次 flash 启动**：断电重启 → 115200 → 本项目 U-Boot 倒计时（CONFIG_BOOTDELAY=5）
+7. **[会话 B 修正 3（2026-12-01 实机发现，进行中）]** 写入与读回比对成功
+   （`cmp.b … 0x16EF28` → Total of 1503016 byte(s) were the same），但重启后
+   PA 早期启动段报告 `Found corrupted image at offset 0x250000, continuing
+   search` 并回退加载 0x100000 的原厂 U-Boot —— 设备**安全**（PA 链完好、
+   恢复网完好；我们的镜像在 0x250000 仅被忽略）。判据来自 PA 专有 stage1/1.5
+   （不在开源树）。**主假设：尺寸上界** —— 板头注释 custom 区
+   0x250000..0x39afff（≈0x14B000），原作者镜像 ≈1.3MB 恰在其中；本项目
+   product BIN 0x16EF28=1,503,016B 越界 ≈0x24F28。取证：① `md.b 0x21000000 0x100`
+   转储镜像头由云端解码；② 用户用提取脚本从 pa220-spi-normal.img 抽取 stage1
+   中 "Found corrupted image at offset" 字符串周边代码，云端定界常量。
+   候选修复：A) 构建 ≤0x14B000 的瘦身 product BIN（需评估 D-033 资产约束下的
+   裁剪空间）；B) 若上界实为更大常量则按实定界。修复方向经用户确认后执行。
+7. **首次 flash 启动**（待修正 3 解决后）：断电重启 → 115200 → 本项目 U-Boot 倒计时（CONFIG_BOOTDELAY=5）
    → `pa-220#`；验收：版本/构建时间与 product 一致、`pa220 web` 可起、
    浏览器访问 `/version` 200。**[证据 B4]**
 8. **saveenv 验证**：`setenv ipaddr/serverip/ethact` → `saveenv` → 断电重启 →
