@@ -201,3 +201,82 @@ continue handler）不动。
 - 传输中途浏览器断开：既有 inactivity 门回收连接（零会话状态，无泄漏）。
 - 不做 Range 请求/断点续传（单连接+Content-Length 足够；28GB 全盘本来
   就不走 HTTP）。
+
+## 9. 交付实录（2026-11-29 云端会话，全部落地）
+
+四线按"还原 uBootKit 既有契约"方向交付；下列为最终实现与证据。
+
+### 9.1 B 线 —— /sysinfo 存储与分区卡（commit fcbd0441）
+
+- schema 唯一源：`http_handler_build_sysinfo_json()`（http_handler.c 导出），
+  `,"devices":{nand|spi|mmc}` + `,"partitions":{smem|spi|mmc}` 条件块（仅
+  storage 非零时输出；零填充 fixture 字节不变）。`mmc_version[24]`（16 装
+  不下 "Octeon MMC/SD0: 0"）。
+- 设备快照：设备专属 `u-boot/net/pa220_storage_uboot.c`（host 不编译）——
+  fill-once 快照（spi_flash_probe 2013 API + OEM SPI 6 行布局常量 +
+  mmc_get_dev(0) blksz512 + pa220_partition_scan→"part%u"），经
+  `http_handler_storage_fill()` hook 注入；host fixture 为 no-op。
+- cmd 层：`/sysinfo` GET/HEAD 动态路由（sysinfo_body[4096]，body 指针走
+  K2 资产流式通道；位于 info overlay 后、K2 fsdata 锚前）。
+- main.js `partTypes` 加 `"spi"`；配色定案见 9.3。
+- 已知守卫 bug（第二次调用不回拷缓存→设备第二次 /sysinfo storage 归零）
+  已修复：fill-once + 每次 memcpy（commit 65288e49）。
+- 测试：http_handler test 34（22 断言），34 套件 176/0。
+
+### 9.2 A 线 —— POST /backup 导出（commit 65288e49）
+
+关键契约反转：main.js backupManager 走 **POST /backup + multipart
+FormData（mode/target/start/size）**，目标条目从 /sysinfo 动态构建
+（raw:spi|raw:mmc|raw:nand、smem:<name>、mmc:<name>）——端点按 uBootKit
+原契约实现，不改动前端。
+
+- 装填：`pa220_web_upload_begin` 加 /backup 分支（upload_active=2 复用
+  /result 的 4 KiB form 捕获；超限 413；GET 走 null drain→405）。
+- 解析：`pa220_web_form_fields` 增 start[24]/size[24]（"size" 与 "sizes"
+  以第 5 字节区分）；数值接受十进制与 0x 十六进制。
+- 解析目标：全部以 `/sysinfo` 同一快照为准（`http_handler_get_device_info`
+  ——单一事实源）；range 窗口为**目标相对**语义（页面在所选条目内取偏移）。
+- 流式：`http_handler_build_header_ex()`（新增导出，Content-Disposition
+  行在 Content-Length 后；NULL 时线路字节与原版一致）。200
+  application/octet-stream + `attachment; filename="<target>_<start8hex>_
+  <size8hex>.bin"`（非法字符折叠为 '_'；main.js 正则兼容）。
+  全部校验先于首字节（失败=普通 400 页，不污染下载流）；raw:mmc 全盘
+  （27.5 GiB > u32 Content-Length）在发头前拒绝。
+- 8 KiB 窗口 refill：service_tx body 相位前补新块——上一段 ACK 完才 refill
+  （bounce 缓冲无别名），SPI 直读 / MMC 512B bounce 扇读（任意字节对齐）；
+  读失败截断 + FIN（浏览器见短下载）+ syslog 事件。
+- 资产：backup.html 入表（fsdata 9 资产，sha b15e99fc…）。
+- 测试：新 test_backup.c（40/0：405/HEAD405/Allow 表、full/range/
+  hex/refill 边界连续性、raw:mmc 全盘拒绝、未知目标、越窗、mode 校验、
+  413、故障后状态清理）。
+
+### 9.3 D 线 —— 机壳配色（commit fcbd0441）
+
+官方图采样定案：`--primary:#2e7299 --primary-dark:#1f4c66 --navy:#264150
+--led:#3fae4a --bg:#eef2f5`（主色对白底 4.6:1 AA）。style.css 全部
+#31a1a1→#2e7299、rgba(49,161,161)→rgba(46,114,153)、#f4f5f7→#eef2f5，
+两主题块补 --primary-dark/--navy/--led 变量。页面布局/D-034 契约不动。
+
+### 9.4 C 线 —— 页面内升级门控收口（commit 65288e49）
+
+- 405-Allow per-URI 表（http_handler.c）：/upload、/result、/backup=
+  POST，/api/storage=GET，其余 GET/HEAD——升级链路
+  （firmware.html → POST /upload → POST /result → K5 manifest 门控 →
+  K7 SPI 写授权）方法面全部收口。
+- 升级主链路为 K4/K5/K7 既有交付，本线不重写。
+
+### 9.5 回归矩阵（全绿）
+
+| harness | 结果 |
+|---|---|
+| tests/host/http_handler/run.sh | 34 套件，176 断言 / 0 |
+| tests/host/http_lifecycle/run.sh（P5-2C） | 161/0 + FOREGROUND PASS |
+| run-service-sanitized.sh | 235/0 |
+| run-timewait-sanitized.sh | 38 + 98 / 0 |
+| test_upload（UPLOAD HOST） | 45/0 |
+| test_fsdata（FSDATA HOST） | 61/0（+backup 资产 2 断言） |
+| test_backup（新） | 40/0 |
+| tests/host/pa220-cli-hooks/run.py | 26/0 |
+
+设备端终验（/backup 导出与 OEM 备份 SHA-256 比对等）按既定排在 K8 会话 C
+第 0 步。
