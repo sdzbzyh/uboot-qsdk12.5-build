@@ -93,6 +93,41 @@
    尺寸对比。若 product BIN dcrc 断裂 → 修复 = 重算 hcrc+dcrc 后仅重写头
    （无需重建），经用户确认按原程序重烧；若 dcrc 自洽 → 剩余嫌疑为 Stage2
    读缓冲/驱动对超原图像的处理，回退方案 = 瘦身至原厂量级（≤≈1.31MB）。
+   **[取证第二轮（2026-12-01，两文件已入库 reports/pa220/K7/evidence/）]**
+   ① 用户上传的 `u-boot-octeon_pa220.bin` 实为 **full-build RAM test BIN**
+   （1,506,184B，sha256 2d1b9bcf…7f68a = K5 CI "RAM test BIN" 打印值；
+   dlen=0x16FAC8，五门自洽 ✓），**不是** product BIN（90077270…，0x16EF28）。
+   两个 artifact（`pa220-p5-2c-octeon-{sha}`=full、`pa220-p9-1-product-{sha}`
+   =product）内文件名完全相同（u-boot-octeon_pa220.bin），下载时极易混淆。
+   ② 原作者镜像 `u-boot-octeon_pa220_0.bin`（1,356,136B=0x14B168，dlen=
+   0x14B0A8，五门自洽 ✓）——阳性对照成立；且 0x250000+0x14B168=0x39B168
+   **越出**板注释窗 0x39afff 达 0x169 字节——再次佐证注释非硬门。
+   **主假设升级（近确证）**：会话 B 经 HTTP 上传并烧写的是 full-build RAM
+   BIN，而手册步骤按 product BIN 尺寸写死 0x16EF28 → flash 内为**截断的
+   RAM BIN**（头完好：magic/hcrc/board 全过；数据区差 0xC60=3,168B，
+   Stage2 按 dlen 算 CRC 时多读 3,168B 擦除态 0xFF → dcrc 失配 → 打印
+   "Found corrupted image"）。会话 B 全部校验（cmp.b/sf read cmp）都以
+   0x16EF28 为长度，**无法区分当时上传的是哪个 artifact**——与实机现象
+   完全兼容。离线预计算：截断场景 flash 尾 0xC60B×0xFF 的预期 CRC =
+   **0x9ed1ff08**；完整 RAM BIN 场景 = 0xe97f3919（=头内 dcrc）。
+   **实机判别（只读、无需确认）**：
+   ```
+   sf probe
+   sf read 0x22000000 0x250000 0x100
+   md.b 0x22000000 0x100          ← 头 +0x18 字节：16 fa c8=RAM BIN / 16 ee 68=product
+   sf read 0x22000000 0x250000 0x16FB88
+   crc32 0x220000C0 0x16FAC8      ← 9ed1ff08=截断实锤 / e97f3919=完整RAM BIN / 其它=见下
+   ```
+   （0x16FB88 读至 0x3BFB88，全程在已擦除区 0x250000..0x3C0000 内，安全。）
+   **修复方案（判别后经用户确认执行）**：从 run 46544494831（commit 477f658a）
+   下载 artifact **`pa220-p9-1-product-{sha}`**（注意不是 p5-2c-octeon），
+   核对 sha256=90077270…a8b91、bytes=1,503,016（0x16EF28）→ 按手册原程序
+   重烧（erase 0x250000 0x170000 → write 0x16EF28 → 读回 cmp）→ 重启预期
+   打印 "Found valid … at offset: 0x250000, size: 1503016 bytes" → 引导
+   本项目 U-Boot。手册程序本身对 product BIN 一直正确；错在文件身份。
+   **防呆加固（入库本手册，B2' 步骤）**：HTTP 上传后、sf write 前必做——
+   设备端 `crc32 0x21000000 <文件全长>` 与本地文件 crc32 比对一致才允许
+   写 flash（本例若先做此步，0x16EF28 vs 0x16FB88 的身份错配当场暴露）。
 7. **首次 flash 启动**（待修正 3 解决后）：断电重启 → 115200 → 本项目 U-Boot 倒计时（CONFIG_BOOTDELAY=5）
    → `pa-220#`；验收：版本/构建时间与 product 一致、`pa220 web` 可起、
    浏览器访问 `/version` 200。**[证据 B4]**
