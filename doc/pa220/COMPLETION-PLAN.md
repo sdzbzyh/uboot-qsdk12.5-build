@@ -35,7 +35,7 @@ eMMC 安装支持用户在页面中选择重新分区/分区大小/安装位置�
 | K3 | UI 同款移植：fsdata 资产（uBootKit 原件 7 文件 + main.js 最小导航适配）、uBootKit 形状端点 /version /sysinfo /network/info /syslog/poll、写类端点 fail-closed 404；导航/i18n/主题与 uBootKit 视觉一致 | 云端 | **完成（2026-11-30，实现+Host+双构建；实机浏览器对比验收并入 K6）** |
 | K4 | P6 上传页 + RAM 接收/校验闭环（HTTP 上传后端 + validator gate）：/upload multipart 排水进 RAM（loadaddr，64MB cap）、校验闭环（长度/框架/ELF 识别）、firmware.html 资产页、/result 刷写步骤留待 K5 不虚设 | 云端 | **完成（2026-11-30，实现+Host+双构建；实机上传验证并入 K6）** |
 | K5 | P8 安装功能：解析/dry-run/manifest 确认流 + 安装选项（重分区/大小/位置/引导选择）引擎与页面 | 云端 | **实现完成（2026-11-30，实现+Host 全回归；实机 dry-run 验证并入 K6；安装执行属 K6+ 逐项授权）** |
-| K6 | 最终设备会话 A：P5-3 浏览器验收 + P9-1 触发验收 + P4-7 回归（RAM-only）。P9-1 触发验收已提前完成（2026-11-30，设备侧三验收门 PASS） | 用户 | K1–K5 完成、交付测试镜像后 |
+| K6 | 最终设备会话 A：P5-3 浏览器验收 + P9-1 触发验收 + K4/K5 实机验证（RAM-only）。P9-1 触发验收已提前完成（2026-11-30，设备侧三验收门 PASS） | 用户 | **完成（2026-12-01，12/12 PASS：48MB 真机上传 ELF 识别、/result dry-run 逐字段核验、/api/storage 与 P7-3A 一致、405 门、slot 跨连接持久；移动端豁免、P4-7 跳过按用户指示；见 reports/pa220/K6/IMPLEMENTATION.md）** |
 | K7 | 设备会话 B（授权写入）：最终镜像写入 SPI flash + flash 启动验证 + saveenv 能力验证 | 用户（逐项授权） | K6 后 |
 | K8 | 设备会话 C（授权写入）：eMMC 安装实测（用户所选方案）+ 从安装分区引导验证 | 用户（逐项授权） | K7 后 |
 | K9 | P11 集成回归报告、发布产物与已知限制清单 | 云端 | K8 后 |

@@ -1,0 +1,14 @@
+/*
+ * [E8] POST /result dry-run 实机响应（K6 会话 A，2026-12-01，设备 192.168.1.1）
+ * 来源：用户会话逐字转录（Windows curl -F 输出），原始输出未改动。
+ * 核验：required_sectors=ceil(48394104/512)=94520；target #2 (3968/8000064)
+ * 容量充足；reboot:false（plan-only）；board_compatible=0 / crc_valid=0 为
+ * ELF 格式的诚实披露（无板型声明/无 CRC 校验路径），属执行阶段决策信息。
+ * 附带验证：install slot 跨连接持久（curl 新连接消费浏览器会话的上传）。
+ */
+ 
+C:\Users\Administrator>curl -F "auto_reboot=false" http://192.168.1.1/result
+
+{"status":"success","info":{"name":"openwrt-octeon-generic-pan_pa-220-initramfs-kernel.bin","size":48394104,"type":"ELF64","reboot":false,"install":{"manifest":"pa220-web-install-v1","mode":"existing","board_compatible":0,"crc_valid":0,"capacity_sectors":57802752,"target_partition":2,"target_start_lba":3968,"target_sectors":8000064,"required_sectors":94520,"source_offset":0,"source_size":48394104,"repartition":null}}}
+
+C:\Users\Administrator>
