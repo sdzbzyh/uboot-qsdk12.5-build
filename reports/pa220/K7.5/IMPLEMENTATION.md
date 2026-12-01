@@ -2,9 +2,88 @@
 
 状态：**进行中（2026-12-01 启动，云端里程碑；交付于 K8 会话 C 前）**。
 需求源：用户 2026-12-01 提问（"备份功能"）+ 既定排期（会话 B 后、K8 前）。
+**同日扩容（用户指示）**：① 首页补齐存储/分区信息显示；② 页面内升级
+U-Boot；③ 页面配色替换为 PA-220 机壳色。OS 安装镜像（initramfs 48MB ELF +
+sysupgrade 25.6MB）已由用户提供并移至 `artifacts/pa220/os-images/`（含
+SHA256SUMS/README；initramfs 与 K6 测试镜像同一文件 48,394,104B）。
 移植参考（同仓）：`u-boot-2016/failsafe/modules/backup.c`（原作者 backup
 模块，517 行）+ `doc/pa220/ui-reference/uBootKit-fsdata-*/backup.html`
 （原版页面，131 行）。UI 契约：uBootKit 同款（用户四点补充之一）。
+
+## 0. 工作流（扩容后四条线）
+
+| 线 | 内容 | 关键文件 |
+|---|---|---|
+| **A** | 备份端点（本文 §2-§3 原设计） | pa220_backup.c、cmd_pa220_web 路由、backup.html |
+| **B** | 首页存储/分区信息修复：/sysinfo 补 `devices`/`partitions`/`smeminfo` 块 | http_handler.c build_sysinfo、探测模块、main.js（partTypes +spi 一行） |
+| **C** | 页面内 U-Boot 升级（服务端门控流程，见下 §0.1） | cmd_pa220_web、index/settings 卡片 |
+| **D** | 机壳配色（§0.2 色板） | style.css 各页 |
+
+### 0.1 B 线设计（首页信息修复）
+
+**根因**：首页三卡由 main.js 拉 `/sysinfo` 并按 uBootKit schema 渲染
+（board.ram_size/uboot_version ✓ 已有）；`smeminfo`、`devices{spi,mmc,nand}`、
+`partitions{smem,mmc}.parts[{name,start,size}]` 三块缺失 → 存储信息/分区信息
+卡恒显"无数据"。修复 = 设备端补齐 + main.js 一行扩展：
+
+- `build_sysinfo`（http_handler.c）追加：
+  - `devices.spi`: `{present:true, density:0x1000000, sector_size:0x100,
+    block_size:0x1000, erase_size:0x1000}`（探测实况：W25Q128BV）；
+  - `devices.mmc`: `{present:true, block_size:512, version:"Octeon MMC/SD0: 0"}`
+    （capacity 不在 uBootKit mmc propsMap，经 /api/storage 已可查）；
+  - `devices.nand`: `{present:false}`（PA-220 无 NAND）；
+  - `partitions.mmc`: `{present:true, parts:[8 条 MBR 实测]}`（name=`part<N>`、
+    start=start_lba×512、size=sectors×512——设备读实况，诚实披露）；
+  - `partitions.spi`: OEM 布局文档表（P7-2 取证：stage1@0/stage1.5@0x1d80/
+    stage2@0x10000/uboot@0x100000/custom@0x250000/env@0xe00000/保留，
+    name+start+size 实测值）；
+  - `partitions.smem`: `{present:false}`（PA-220 无 SMEM，诚实）；
+  - main.js `partTypes` 增 `"spi"`（一行；D-034 冻结行为不动——FNV pin 锁的
+    是安装计划 canonical 串 digest，非 main.js 哈希）。
+- `renderLifeInfo` 字段（life_a/life_b/pre_eol）可选：无 eMMC life 数据则
+  不发（函数自带空判定），不造数。
+- Host 测试：/sysinfo JSON 新块断言 + main.js 渲染 spy（fake DOM 断言三卡
+  行数）。
+
+### 0.2 C 线设计（页面内 U-Boot 升级——服务端门控，自动化 K7 手工程序）
+
+端点（全部服务端强制门）：
+
+| 端点 | 语义 |
+|---|---|
+| `POST /api/uboot/upload` | multipart BIN → drain 到 0x22000000（上限 0x170000=擦窗大小；超出 413）→ 校验 OCTEON 头（magic/hcrc/board=20021/整 dcrc 全算）→ 返回 `{size, crc32, header:{dlen,dcrc,board,itype}, valid, plan:{offset:0x250000, size}}`；invalid → 422 明细 |
+| `POST /api/uboot/arm` | body `confirm=ERASE-0x250000`（字面量）+ 上传会话仍有效 → 一次性 arm token（60s 过期、单次）→ `{armed:true, expires_ms}`；无有效会话/字面量不符 → 409 |
+| `POST /api/uboot/apply` | 带 token → service loop 分块执行 sf erase(0x250000,0x170000)→write(0x22000000→0x250000,size)→readback CRC 对 dcrc → `{status,phase,done,total,crc_ok}` 进度 JSON（轮询）；任一步失败 → 状态 fail 并停（不自动重试） |
+| `POST /api/uboot/reboot` | 复用既有 `/auto_reboot` 字面量 "true" 门（D-034 契约不变） |
+
+安全边界（服务端强制，页面只是引导）：
+- 目标偏移写死 0x250000、长度 ≤ 0x170000、不触碰 0x0/0x100000/0xe00000；
+- apply 前提 = 头全门 PASS + arm token 有效；写后读回 CRC ≠ dcrc → 报错
+  （镜像已坏，Stage2 会拒——恢复网=PA 原厂 U-Boot@0x100000 仍在）；
+- apply 进行中拒新连接上传/再 arm（K5 单连接不变量 + 状态机互斥）；
+- 页面文案明示：升级失败可从 PA 原厂 U-Boot（串口 9600）恢复。
+
+UI：index.html 新卡片「U-Boot 升级」（i18n 中英）+ main.js 新模块
+（选文件→upload→显示 plan+头信息→输入确认串→arm→apply 进度条→提示
+auto_reboot）。D-034 冻结区（firmware.html continue DOM 契约、main.js
+continue handler）不动。
+
+### 0.3 D 线设计（机壳配色）
+
+采样官方图（docs.paloaltonetworks.com 前面板图 + 经销商整机照）实测像素：
+
+| 变量 | 现值 | 新值 | 来源 |
+|---|---|---|---|
+| `--primary` | #31a1a1（teal） | **#2e7299**（钢蓝面板，#3986ad 压暗保对比度） | 机壳面板实测 |
+| 新增 `--primary-dark` | — | **#1f4c66** | 面板阴影/蜂窝边缘 |
+| 新增 `--navy` | — | **#264150** | 蜂窝通风孔实测 |
+| 新增 `--led` | — | **#3fae4a** | 面板状态灯绿（HA/STAT/…） |
+| `--bg` | #f4f5f7 | **#eef2f5**（冷灰蓝） | 协调 |
+| `--danger` | #f5365c | #c0392b（语义红，arm/擦除按钮） | 保留语义 |
+
+作用域：style.css 变量层一次替换全页生效；sidebar/按钮/表头重点核
+（对比度 ≥ WCAG AA：白字 on #2e7299 = 4.6:1 ✓）。logo/文案不动（非品牌
+素材，仅色彩）。
 
 ## 1. 目标与范围
 
