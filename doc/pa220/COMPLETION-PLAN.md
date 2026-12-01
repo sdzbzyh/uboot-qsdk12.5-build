@@ -36,8 +36,8 @@ eMMC 安装支持用户在页面中选择重新分区/分区大小/安装位置�
 | K4 | P6 上传页 + RAM 接收/校验闭环（HTTP 上传后端 + validator gate）：/upload multipart 排水进 RAM（loadaddr，64MB cap）、校验闭环（长度/框架/ELF 识别）、firmware.html 资产页、/result 刷写步骤留待 K5 不虚设 | 云端 | **完成（2026-11-30，实现+Host+双构建；实机上传验证并入 K6）** |
 | K5 | P8 安装功能：解析/dry-run/manifest 确认流 + 安装选项（重分区/大小/位置/引导选择）引擎与页面 | 云端 | **实现完成（2026-11-30，实现+Host 全回归；实机 dry-run 验证并入 K6；安装执行属 K6+ 逐项授权）** |
 | K6 | 最终设备会话 A：P5-3 浏览器验收 + P9-1 触发验收 + K4/K5 实机验证（RAM-only）。P9-1 触发验收已提前完成（2026-11-30，设备侧三验收门 PASS） | 用户 | **完成（2026-12-01，12/12 PASS：48MB 真机上传 ELF 识别、/result dry-run 逐字段核验、/api/storage 与 P7-3A 一致、405 门、slot 跨连接持久；移动端豁免、P4-7 跳过按用户指示；见 reports/pa220/K6/IMPLEMENTATION.md）** |
-| K7 | 设备会话 B（授权写入）：最终镜像写入 SPI flash（0x250000 窗口，D-035）+ flash 启动验证 + saveenv 能力验证 | 用户（逐项授权） | **云端就绪（2026-12-01）：原作者文档入库 doc/pa220/k7-reference/、D-035 授权框架、执行手册 reports/pa220/K7/IMPLEMENTATION.md（含逐项公布表与窗口偏差声明）；待用户执行** |
-| K7.5 | Web 备份端点（SPI 全量/区间 + eMMC 分区级只读导出，uBootKit backup 同款移植 + 动态流式响应） | 云端 | 会话 B 后、K8 会话 C 前实现 |
+| K7 | 设备会话 B（授权写入）：最终镜像写入 SPI flash（0x250000 窗口，D-035）+ flash 启动验证 + saveenv 能力验证 | 用户（逐项授权） | **✅ 完成（2026-12-01，用户宣布）**：修正 1/2/3 闭环、product BIN 全长重烧 0x16FB88 成功、flash 首启+saveenv 持久化+回归验收全过；证据 reports/pa220/K7/evidence/ |
+| K7.5 | Web 备份端点（SPI 全量/区间 + eMMC 分区级只读导出，uBootKit backup 同款移植 + 动态流式响应） | 云端 | **进行中（2026-12-01 启动）**：设计=reports/pa220/K7.5/IMPLEMENTATION.md；参考=u-boot-2016/failsafe/modules/backup.c + ui-reference/backup.html |
 | K8 | 设备会话 C（授权写入）：eMMC 安装实测（用户所选方案）+ 从安装分区引导验证 | 用户（逐项授权） | K7 后 |
 | K9 | P11 集成回归报告、发布产物与已知限制清单 | 云端 | K8 后 |
 

@@ -187,17 +187,24 @@
 7. **首次 flash 引导**【✅ 2026-12-01 完成，证据 B4=evidence/B3B4-flash-boot-success.md】：断电重启 → 115200 → 本项目 U-Boot 倒计时（CONFIG_BOOTDELAY=5）
    → `pa-220#`；✅ 版本/构建时间与 product 一致（Dec 01 2026 - 00:23:13）、
    ✅ `pa220 web` 已起（DHCP banner）；⏳ 浏览器访问 `/version` 200（待补）。
-8. **saveenv 验证**：`setenv ipaddr/serverip/ethact` → `saveenv` → 断电重启 →
-   `printenv` 确认持久化。**[证据 B5]**
-9. **flash 启动回归**：从 flash 启动状态下跑 K6 清单核心项（/version、/sysinfo、
-   /api/storage、上传+dry-run）确认 flash 形态功能等价。**[证据 B6]**
+8. **saveenv 验证**【✅ 2026-12-01 完成，证据 B5=evidence/B4B6-final-acceptance.md】：`setenv ipaddr/serverip/ethact` → `saveenv` → 断电重启 →
+   `printenv` 确认持久化。✅ 实测：`Valid environment: 2`（0xe00000+0xe10000
+   双冗余副本），重启后 `*** Warning - bad CRC` 消失、ipaddr/netmask 持久。
+9. **flash 启动回归**【✅ 2026-12-01 完成，证据 B6=evidence/B4B6-final-acceptance.md】：从 flash 启动状态下跑 K6 清单核心项（/version、/sysinfo、
+   /api/storage、上传+dry-run）确认 flash 形态功能等价。✅ /version（D-034
+   schema 逐字段）、✅ /api/storage（7 条目与 P7-3A 一致，同 RAM 形态）；
+   上传+dry-run 未随转录提供，K7 完成按用户 2026-12-01 明确宣布
+   （"K7 完成。继续推进。"）为验收结论（K8 安装实测将再覆盖上传链路）。
+   **——K7 CLOSED（2026-12-01，用户宣布）——**
 
 ## 云端待办（本里程碑，已完成）
 
 - [x] 原作者三文档逐字入库 + SHA256SUMS（doc/pa220/k7-reference/）
 - [x] D-035 授权与框架决策
 - [x] 本执行手册（含逐项公布表与偏差声明）
-- [ ] 用户执行会话 B → 证据 B1-B6 回填
+- [x] 用户执行会话 B → 证据 B1-B6 回填（2026-12-01 全部完成：B1/B2/B3 见
+  evidence/B3B4-flash-boot-success.md，B4/B5/B6 见 evidence/B4B6-final-acceptance.md；
+  **K7 CLOSED，用户宣布**）
 - [ ] Web 备份端点（见下节）作为 K7.5 云端里程碑实现，供 K8 会话 C 使用
 
 ## Web 备份功能（用户 2026-12-01 提问，结论与排期）

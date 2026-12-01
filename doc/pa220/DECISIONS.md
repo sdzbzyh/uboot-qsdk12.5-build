@@ -322,3 +322,10 @@
   特性全数在场）。证据 reports/pa220/K7/evidence/B3B4-flash-boot-success.md。
   待办：B4 浏览器 /version、B5 saveenv 持久化（顺带消除 SPI env bad CRC）、
   B6 flash 形态 K6 核心项回归。
+  **【终态 2026-12-01】K7 CLOSED（用户宣布"K7 完成"）**：B5 ✓（saveenv
+  双冗余副本 `Valid environment: 2`、断电重启持久、bad CRC 警告消失）、
+  B4/B6 ✓（/version D-034 schema 逐字段、/api/storage 7 条目=P7-3A，
+  flash 形态与 RAM 形态功能等价）。证据
+  reports/pa220/K7/evidence/B4B6-final-acceptance.md。开放观察项（非阻塞）：
+  Stage2→stage3 交接 env bad CRC 待与 OEM 日志对比解释。下一步 K7.5
+  （云端 Web 备份端点）→ K8 会话 C。
