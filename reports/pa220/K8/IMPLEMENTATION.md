@@ -232,6 +232,21 @@ upload 报 status 0/ERR_CONNECTION_RESET、uboot.html 轮询超时。v11 修复�
 窗口，不可烧）。v5-v11 设备实测烧的全部是主 annotation=product，逐一
 吻合（此前手册中"product 不可烧"的标注反了，特此更正）。
 
+**✅ v17：年龄门接管（v16 设备日志实锤：投机并行连接互踩风暴）**：
+1. **v16 设备日志判读**：`supersedes slot (port X state 2)` 的 state 2 =
+   **SYN_RECEIVED**——Chrome 开页时**投机并行开 2-6 条连接**，v16 的"新
+   SYN 见面即接管"把毫秒龄的握手/请求也掐死 → 每条连接被下一条顶掉、
+   请求全部 RST → Chrome 无限重开新端口（日志 50+ 端口风暴）→ 什么都不
+   收敛。
+2. **v17 = PA220_WEB_IDLE_ADOPT_MS 3000 年龄门**：跨端口 SYN 仅当
+   `!busy && now-progress_ms >= 3000`（真僵尸：浏览器丢弃的 keep-alive
+   必然陈旧数秒）才接管；否则 **RST 新端口**（浏览器回退池内健康连接，
+   槽连接的请求永远被服务）。面板 1Hz 轮询使活槽常新；TX/RX/状态迁移
+   刷新语义（v12）不变；杂段/握手期外部 SYN → RST；TIME_WAIT 四元组
+   路径优先级不变（5555 用例回归原断言）。
+3. 测试：TIME_WAIT 117/0（新增 fresh 槽 RST 保护 + 3100ms 后接管 + 忙
+   RST + 杂段 RST）、WEBENV 58/0、双 sanitized 绿。
+
 **✅ v16：v15 回归修复（RST 策略）+ 侧边栏 env 入口（设备日志实锤）**：
 1. **v15 设备实测回归**：Chrome 对同 host 保持**多条并行 keep-alive**；
    连接 4813 的 SYN 被 v15 接管后，仍在浏览器池中的 4812 上的后续请求

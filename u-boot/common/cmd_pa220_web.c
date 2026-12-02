@@ -35,6 +35,13 @@ DECLARE_GLOBAL_DATA_PTR;
  * only kill it after a long silence, and always with a RST so the
  * browser opens a fresh socket instead of reusing the dead one. */
 #define PA220_WEB_IDLE_GUARD_MS        30000U
+/* K8 v17: a foreign-port SYN may adopt the slot only after the slot
+ * has been silent this long.  Chrome opens speculative parallel
+ * connections in bursts; adopting on sight (v16) preempted handshakes
+ * and requests that were milliseconds old, RST-storming every
+ * connection.  Genuine zombies (a browser-discarded keep-alive) are
+ * stale by seconds; panel polling keeps live slots fresh at 1 Hz. */
+#define PA220_WEB_IDLE_ADOPT_MS        3000U
 #define PA220_WEB_WRITE_RETRY_MS       100U
 #define PA220_WEB_REQUEST_TIMEOUT_MS  10000U
 #define PA220_WEB_RX_CHUNK              TCP_CORE_MAX_MSS
@@ -3305,14 +3312,17 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 		 * regression). */
 		if (view.source_port != pa220_web_connection.remote_port) {
 			if (view.flags == TCP_FLAG_SYN && !view.payload_len &&
-			    !busy) {
-				printf("[web] new SYN port %u supersedes slot "
-				       "(port %u state %d) -- adopting, RST to "
-				       "old port\n",
+			    !busy &&
+			    (u32)(now - pa220_web_progress_ms) >=
+			    PA220_WEB_IDLE_ADOPT_MS) {
+				printf("[web] new SYN port %u supersedes stale "
+				       "slot (port %u state %d idle %ums) -- "
+				       "adopting, RST to old port\n",
 				       (unsigned)view.source_port,
 				       (unsigned)
 				       pa220_web_connection.remote_port,
-				       (int)pa220_web_connection.state);
+				       (int)pa220_web_connection.state,
+				       (unsigned)(now - pa220_web_progress_ms));
 				pa220_web_rst_slot(&pa220_web_connection,
 						   &pa220_web_peer);
 				pa220_web_reset_listener();
@@ -3321,12 +3331,18 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 					return;
 				/* fall through: the SYN is accepted below */
 			} else {
-				printf("[web] stray segment port %u state %d "
-				       "flags 0x%02x len %u -- RST\n",
-				       (unsigned)view.source_port,
-				       (int)pa220_web_connection.state,
-				       (unsigned)view.flags,
-				       (unsigned)view.payload_len);
+				if (view.flags == TCP_FLAG_SYN && !view.payload_len)
+					printf("[web] stray SYN port %u -- RST "
+					       "(slot %s)\n",
+					       (unsigned)view.source_port,
+					       busy ? "busy" : "fresh");
+				else
+					printf("[web] stray segment port %u state %d "
+					       "flags 0x%02x len %u -- RST\n",
+					       (unsigned)view.source_port,
+					       (int)pa220_web_connection.state,
+					       (unsigned)view.flags,
+					       (unsigned)view.payload_len);
 				pa220_web_rst_segment(&view, src, dst, src_mac);
 				return;
 			}

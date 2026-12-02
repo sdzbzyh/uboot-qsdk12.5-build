@@ -84,6 +84,9 @@ int main(void)
  tw_inject(49152, 5002, 0, TCP_FLAG_RST, peer_mac);
  TWC(output_count == before_output && pa220_web_timewait[0].deadline == first_deadline);
  tw_inject(49152, 5555, 0, TCP_FLAG_SYN, peer_mac);
+ /* A SYN from a port whose four-tuple is retired is consumed by the
+  * TIME_WAIT path and stays silent (it never reaches the stray
+  * logic; the fresh-handshake RST is covered by port 49170 later). */
  TWC(output_count == before_output && pa220_web_connection.remote_port == 49153);
 
  /* Complete a real HTTP request on the new client while the old tuple is
@@ -151,9 +154,22 @@ int main(void)
  TWC(pa220_web_connection.state == TCP_CORE_SYN_RECEIVED);
  tw_inject(49160, 6001, 5001, TCP_FLAG_ACK, peer_mac);
  TWC(pa220_web_connection.state == TCP_CORE_ESTABLISHED);
- /* Idle zombie: adoption must switch to port 49161 (new ISS =
-  * 5000+0x10001, so the ACK acks 5000+0x10001+1) and RST the
-  * superseded connection so a live peer retires it at once. */
+ /* v17: a FRESH slot is protected -- Chrome's speculative parallel
+  * SYN draws RST and the slot stays with 49160 (the browser reuses
+  * its pooled connection). */
+ before_output = output_count;
+ tw_inject(49170, 6150, 0, TCP_FLAG_SYN, peer_mac);
+ TWC(output_count == before_output + 1);
+ TWC((last_output[13] & (TCP_FLAG_RST | TCP_FLAG_ACK)) ==
+     (TCP_FLAG_RST | TCP_FLAG_ACK));
+ TWC(((last_output[2] << 8) | last_output[3]) == 49170);
+ TWC(pa220_web_connection.state == TCP_CORE_ESTABLISHED &&
+     pa220_web_connection.remote_port == 49160);
+ /* Idle zombie (silent >= PA220_WEB_IDLE_ADOPT_MS): adoption must
+  * switch to port 49161 (new ISS = 5000+0x10001, so the ACK acks
+  * 5000+0x10001+1) and RST the superseded connection so a live peer
+  * retires it at once. */
+ fake_time += 3100;
  before_output = output_count;
  tw_inject(49161, 6100, 0, TCP_FLAG_SYN, peer_mac);
  TWC(output_count == before_output + 2); /* RST to 49160 + SYN-ACK */
