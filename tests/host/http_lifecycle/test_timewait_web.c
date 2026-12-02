@@ -152,22 +152,38 @@ int main(void)
  tw_inject(49160, 6001, 5001, TCP_FLAG_ACK, peer_mac);
  TWC(pa220_web_connection.state == TCP_CORE_ESTABLISHED);
  /* Idle zombie: adoption must switch to port 49161 (new ISS =
-  * 5000+0x10001, so the ACK acks 5000+0x10001+1). */
+  * 5000+0x10001, so the ACK acks 5000+0x10001+1) and RST the
+  * superseded connection so a live peer retires it at once. */
+ before_output = output_count;
  tw_inject(49161, 6100, 0, TCP_FLAG_SYN, peer_mac);
+ TWC(output_count == before_output + 2); /* RST to 49160 + SYN-ACK */
  TWC(pa220_web_connection.state == TCP_CORE_SYN_RECEIVED);
  TWC(pa220_web_connection.remote_port == 49161);
  tw_inject(49161, 6101, 5000 + 0x10001 + 1, TCP_FLAG_ACK, peer_mac);
  TWC(pa220_web_connection.state == TCP_CORE_ESTABLISHED &&
      pa220_web_connection.remote_port == 49161);
- /* A transfer owning the slot protects it: stray SYN is ignored. */
+ /* A transfer owning the slot protects it: the stray SYN draws an
+  * RST (so the browser retires that pooled connection) and the slot
+  * stays with the uploader. */
  pa220_web_upload_active = 2;
+ before_output = output_count;
  tw_inject(49162, 6200, 0, TCP_FLAG_SYN, peer_mac);
+ TWC(output_count == before_output + 1);
+ TWC((last_output[13] & (TCP_FLAG_RST | TCP_FLAG_ACK)) ==
+     (TCP_FLAG_RST | TCP_FLAG_ACK));
+ TWC(((last_output[2] << 8) | last_output[3]) == 49162);
  TWC(pa220_web_connection.state == TCP_CORE_ESTABLISHED &&
      pa220_web_connection.remote_port == 49161);
  pa220_web_upload_active = 0;
- /* Data on a never-established port is dropped, not fed to the core. */
+ /* Data on a never-established port draws RST too, and is never fed
+  * to the slot's core. */
+ before_output = output_count;
  tw_inject_payload(peer_ip, 49163, 7000, 6102, TCP_FLAG_ACK | TCP_FLAG_PSH,
                    peer_mac, (const u8 *)"GET / HTTP/1.1\r\n\r\n", 16);
+ TWC(output_count == before_output + 1);
+ TWC((last_output[13] & (TCP_FLAG_RST | TCP_FLAG_ACK)) ==
+     (TCP_FLAG_RST | TCP_FLAG_ACK));
+ TWC(((last_output[2] << 8) | last_output[3]) == 49163);
  TWC(pa220_web_connection.state == TCP_CORE_ESTABLISHED &&
      pa220_web_connection.remote_port == 49161);
  tw_inject(49161, 6102, 5000 + 0x10001 + 2, TCP_FLAG_ACK | TCP_FLAG_PSH,

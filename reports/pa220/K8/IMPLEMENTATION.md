@@ -232,6 +232,23 @@ upload 报 status 0/ERR_CONNECTION_RESET、uboot.html 轮询超时。v11 修复�
 窗口，不可烧）。v5-v11 设备实测烧的全部是主 annotation=product，逐一
 吻合（此前手册中"product 不可烧"的标注反了，特此更正）。
 
+**✅ v16：v15 回归修复（RST 策略）+ 侧边栏 env 入口（设备日志实锤）**：
+1. **v15 设备实测回归**：Chrome 对同 host 保持**多条并行 keep-alive**；
+   连接 4813 的 SYN 被 v15 接管后，仍在浏览器池中的 4812 上的后续请求
+   （style.css/main.js len 314/331/469、上传 POST）被 `stray segment …
+   -- dropped` 永久吃掉 → 页面丢样式丢脚本 = "单纯文字"、上传失败。
+   静默丢弃 = 单槽架构的致命策略。
+2. **v16 = RST 策略**：跨端口段一律回 **RST|ACK**（`tcp_core_send_rst`
+   + scratch 连接副本：snd_nxt=段 ack、rcv_nxt=seq+len(+SYN/FIN)）——
+   浏览器收到 RST 立即作废该池连接并重开新连接 → 被采纳的槽服务之。
+   接管路径同时 RST 被取代的旧连接（活 peer 立即重发）。上传中
+   （upload_active==2/response_ready/closing）跨端口 SYN → RST 新端口
+   （保护上传，浏览器 catch 重试）。串口文案更新
+   （supersedes slot … with RST / stray segment … -- RST）。
+3. **侧边栏**：system 段新增 env.html（nav.env 键 v9 已有）；fsdata 重生
+   （sha c6316b69…）。测试：TIME_WAIT 套件 +7 条 RST 断言（113/0）、
+   全套件绿 + 双 sanitized 绿。
+
 **✅ v15：点击无反应根因修复 + env 页面上线（K8.5）**：
 1. **v14 点击无反应根因（代码级实锤）**：浏览器轮询用连接 A；上传结束后
    浏览器侧关闭 A，服务器槽仍持 ESTABLISHED 僵尸；点击时浏览器开**新连接

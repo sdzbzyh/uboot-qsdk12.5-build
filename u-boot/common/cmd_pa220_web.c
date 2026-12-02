@@ -3177,6 +3177,54 @@ static void pa220_web_service(u32 now)
 	(void)pa220_web_response_closing;
 }
 
+/* K8 v16: never silently drop a browser connection.  v15 dropped
+ * cross-port segments and Chrome retransmitted them forever -- pages
+ * lost style.css/main.js ("plain text" rendering) and uploads died.
+ * Every stray segment now draws RST|ACK so the browser retires that
+ * pooled connection immediately and re-issues the request on a fresh
+ * one, which the adopted slot then serves. */
+static struct tcp_core_connection pa220_web_rst_scratch;
+
+/* RST|ACK to an arbitrary peer connection identified by the incoming
+ * segment (we do not track its state machine). */
+static void pa220_web_rst_segment(const struct tcp_segment_view *view,
+				  const u8 src[4], const u8 dst[4],
+				  const uchar src_mac[6])
+{
+	struct tcp_ipv4_tx_peer p;
+
+	memset(&pa220_web_rst_scratch, 0, sizeof(pa220_web_rst_scratch));
+	memcpy(pa220_web_rst_scratch.local_ip, dst, 4);
+	memcpy(pa220_web_rst_scratch.remote_ip, src, 4);
+	pa220_web_rst_scratch.local_port = view->dest_port;
+	pa220_web_rst_scratch.remote_port = view->source_port;
+	pa220_web_rst_scratch.state = TCP_CORE_ESTABLISHED;
+	pa220_web_rst_scratch.snd_nxt = view->acknowledgment;
+	pa220_web_rst_scratch.rcv_nxt = view->sequence +
+		(u32)view->payload_len +
+		((view->flags & (TCP_FLAG_SYN | TCP_FLAG_FIN)) ? 1U : 0U);
+	memset(&p, 0, sizeof(p));
+	p.valid = 1;
+	memcpy(p.ip, src, 4);
+	memcpy(p.mac, src_mac, 6);
+	(void)tcp_core_send_rst(&pa220_web_rst_scratch, tcp_ipv4_tx_emit, &p);
+}
+
+/* RST the connection the slot currently holds, just before it is
+ * superseded, so a still-live peer retires it at once. */
+static void pa220_web_rst_slot(const struct tcp_core_connection *c,
+			       const struct tcp_ipv4_tx_peer *p)
+{
+	struct tcp_ipv4_tx_peer q;
+
+	if (!p || !p->valid || !c->remote_port ||
+	    c->state == TCP_CORE_LISTEN)
+		return;
+	memcpy(&pa220_web_rst_scratch, c, sizeof(pa220_web_rst_scratch));
+	memcpy(&q, p, sizeof(q));
+	(void)tcp_core_send_rst(&pa220_web_rst_scratch, tcp_ipv4_tx_emit, &q);
+}
+
 static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 			     IPaddr_t src_ip, IPaddr_t dst_ip,
 			     const uchar src_mac[6])
@@ -3232,6 +3280,8 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 		    tcp_ipv4_tx_learn_peer(&pa220_web_peer, src, src_mac))
 			return;
 	} else {
+		int busy;
+
 		if (!pa220_web_peer.valid ||
 		    memcmp(src, pa220_web_peer.ip, sizeof(src)))
 			return;
@@ -3242,42 +3292,42 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 		/* Segments for another local port are not ours. */
 		if (view.dest_port != PA220_WEB_TCP_PORT)
 			return;
-		/* K8 v15: the source PORT identifies the browser
-		 * connection -- the peer IP is shared by all of them.  A
-		 * bare SYN from a different port is a NEW browser
-		 * connection.  On an idle slot it supersedes it: the
-		 * browser abandoned the keep-alive the server still
-		 * holds (the zombie ESTABLISHED slot left behind after
-		 * the upload), and feeding the SYN to a core bound to
-		 * the old four-tuple silently swallows it -- exactly
-		 * the "click produces no serial output" failure. */
+		busy = pa220_web_upload_active == 2 ||
+		       pa220_web_response_ready || pa220_web_response_closing;
+		/* K8 v15/v16: the source PORT identifies the browser
+		 * connection -- the peer IP is shared by all of them
+		 * (Chrome keeps several keep-alive connections in parallel).
+		 * A bare SYN from a different port on an idle slot is a new
+		 * connection superseding the old one; everything else from a
+		 * foreign port draws RST|ACK so the browser retires that
+		 * pooled connection at once instead of retransmitting into a
+		 * black hole (the v15 "plain text pages / dead uploads"
+		 * regression). */
 		if (view.source_port != pa220_web_connection.remote_port) {
-			if (view.flags == TCP_FLAG_SYN && !view.payload_len) {
-				if (pa220_web_upload_active == 2 ||
-				    pa220_web_response_ready ||
-				    pa220_web_response_closing) {
-					printf("[web] stray SYN port %u while "
-					       "busy -- ignored\n",
-					       (unsigned)view.source_port);
-					return;
-				}
-				printf("[web] new SYN port %u supersedes idle "
-				       "slot (port %u state %d) -- adopting\n",
+			if (view.flags == TCP_FLAG_SYN && !view.payload_len &&
+			    !busy) {
+				printf("[web] new SYN port %u supersedes slot "
+				       "(port %u state %d) -- adopting, RST to "
+				       "old port\n",
 				       (unsigned)view.source_port,
 				       (unsigned)
 				       pa220_web_connection.remote_port,
 				       (int)pa220_web_connection.state);
+				pa220_web_rst_slot(&pa220_web_connection,
+						   &pa220_web_peer);
 				pa220_web_reset_listener();
 				if (tcp_ipv4_tx_learn_peer(&pa220_web_peer,
 							   src, src_mac))
 					return;
+				/* fall through: the SYN is accepted below */
 			} else {
 				printf("[web] stray segment port %u state %d "
-				       "flags 0x%02x len %u -- dropped\n",
+				       "flags 0x%02x len %u -- RST\n",
 				       (unsigned)view.source_port,
 				       (int)pa220_web_connection.state,
 				       (unsigned)view.flags,
 				       (unsigned)view.payload_len);
+				pa220_web_rst_segment(&view, src, dst, src_mac);
 				return;
 			}
 		} else if (view.flags == TCP_FLAG_SYN &&

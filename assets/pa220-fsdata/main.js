@@ -387,6 +387,7 @@ class SidebarManager {
                     { path: "/settings.html", labelKey: "nav.settings", id: "settings" },
                     { path: "/network.html", labelKey: "nav.network", id: "network" },
                     { path: "/backup.html", labelKey: "nav.backup", id: "backup" },
+                    { path: "/env.html", labelKey: "nav.env", id: "env" },
                 ]
             }
         };
