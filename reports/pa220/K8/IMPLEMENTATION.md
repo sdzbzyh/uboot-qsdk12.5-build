@@ -232,6 +232,34 @@ upload 报 status 0/ERR_CONNECTION_RESET、uboot.html 轮询超时。v11 修复�
 窗口，不可烧）。v5-v11 设备实测烧的全部是主 annotation=product，逐一
 吻合（此前手册中"product 不可烧"的标注反了，特此更正）。
 
+**✅ RAM 引导打通 + mmc 十六进制陷阱 + 装机选项/env 页面立项（2026-12-02 设备实录）**：
+1. **RAM 引导成功（里程碑）**：`bootoctlinux 0x20000000 numcores=4
+   endbootargs mem=0` → Linux 6.12.112（OpenWrt GCC 14.3 r33311）起核成功
+   ——上传→RAM 校验→内核引导全链路实证。bootoctelf 的 32 位限制确认
+   绕开。
+2. **loadaddr 澄清**：本仓库上传缓冲 = `$loadaddr` env（缺省
+   **0x20000000**，PA220_WEB_FALLBACK_LOAD_ADDR）；上游板级 env 缺省
+   0x21000000——两者都是合法可引导地址，本次 0x20000000 引导成功即为
+   佐证。无冲突；后续 armed 行将附上传基址。
+3. **mmc 命令十六进制陷阱（实锤 @ cmd_mmc.c:352）**：
+   `blk/cnt = simple_strtoul(argv, NULL, 16)` ——**块号/长度按十六进制
+   解析**。十进制 `8007968` 被读作 0x8007968=134,248,808 → 越界
+   （max 0x3720000=57,802,752 扇区与 /sysinfo capacity 一致）。**正确命令
+   = `mmc write 0x20000000 0x7A3120 0x17138`**（0x7A3120=8007968=part3
+   起始）。此前给的十进制 LBA 命令作废。web 写入路径不受影响（LBA 来自
+   plan 的 u64，不经 CLI 解析）。
+4. **网页写入"终端无反应"**：报告出自上一构建（v12）；v13+ 的
+   recv/rejected/SYN 接管插桩未上设备——重烧 v14 后点击即有判据。
+5. **新功能立项（用户指令，K8.5 范围）**：
+   - **env 编辑页面**（参考 uBootKit failsafe/modules/env.c + env.html）：
+     GET /env/list、POST /env/set、POST /env/del、POST /env/reset，
+     set/del 后 saveenv；**严格 allowlist**（bootcmd/bootdelay/bootpart/
+     ipaddr/serverip/loadaddr 等用户键；web 恢复契约键与网络运行时键
+     禁改）。
+   - **装机选项**：repartition 与否；不重分区时用户选目标分区（part1-8）
+     与引导分区。引导分区选择落地 = 通过 env API 改 bootcmd/bootpart
+     模板（与 env 页面同一授权面）。
+
 **✅ 目标分区改为 part3 + 内存引导权威方法（用户指令 + IronDemiGod 文档，v14）**：
 1. **默认写入分区 part3**（工厂 sysroot 槽 2）：缺省 target 2→3（服务器
    单点改动；页面 continue 本就不发 target）。真机 /sysinfo：part3 起始
