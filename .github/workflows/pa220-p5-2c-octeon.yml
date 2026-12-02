@@ -28,13 +28,12 @@ on:
       - 'scripts/generate-pa220-p5-1d-patch.sh'
       - 'build-pa220.sh'
   workflow_dispatch:
+# K8: contents write lets the BIN-publish step commit the flashable
+# image back to the branch (sandbox runners cannot fetch actions
+# artifacts: the zip lives on *.blob.core.windows.net, outside the
+# egress allowlist).  git fetch from github.com works, so the branch
+# copy is the machine-reachable channel.
 permissions:
-  contents: read
-  # K8: the BIN-publish step commits the flashable image back to the
-  # branch (sandbox sandboxes cannot fetch actions artifacts: the zip
-  # lives on *.blob.core.windows.net, which is outside the egress
-  # allowlist).  git fetch from github.com works, so the branch copy is
-  # the machine-reachable channel.
   contents: write
 jobs:
   octeon-full-build:
