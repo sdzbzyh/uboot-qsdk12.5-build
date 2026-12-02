@@ -232,6 +232,25 @@ upload 报 status 0/ERR_CONNECTION_RESET、uboot.html 轮询超时。v11 修复�
 窗口，不可烧）。v5-v11 设备实测烧的全部是主 annotation=product，逐一
 吻合（此前手册中"product 不可烧"的标注反了，特此更正）。
 
+**✅ 目标分区改为 part3 + 内存引导权威方法（用户指令 + IronDemiGod 文档，v14）**：
+1. **默认写入分区 part3**（工厂 sysroot 槽 2）：缺省 target 2→3（服务器
+   单点改动；页面 continue 本就不发 target）。真机 /sysinfo：part3 起始
+   4,098,064,384B = **LBA 8007968**，容量 8000064 扇区（≥ 94520 ✓）。
+   part2 保持出厂内容（回滚友好）。测试夹具对齐 8007968 + fk 按窗口平移
+   映射 + 表单省略 target 锁定新缺省（EMMC 50/0、UPLOAD 45/0）。
+2. **内存引导权威方法（IronDemiGod/pa220-openwrt 文档+源码）**：
+   `bootoctelf` 只装 32 位 ELF（OpenWrt octeon 内核是 ELF64 → 必败）；
+   **`bootoctlinux` 才是 Linux 加载器**（64 位 ELF 支持）。权威用法 =
+   板级 `linux_ram` 环境脚本：`bootoctlinux ${loadaddr} numcores=4
+   endbootargs mem=0`，loadaddr 默认 **0x21000000**（CONFIG_EXTRA_ENV）。
+   上游 bootcmd = `ext2load mmc 0:1 0x21000000 /vmlinux.oct3-mp ||
+   …bak; bootoctlinux 0x21000000 numcores=4 endbootargs`（p1 ext3 内核 +
+   p2 root 的 pa220-install 后布局；本 K8 part3 实验在其之前的工厂表上
+   进行，持久化引导需手动 mmc read + bootoctlinux 或后续授权改 bootcmd）。
+   上游完整流程（INSTALLATION.md）：自研 u-boot `run linux_ram` →
+   OpenWrt 内 `pa220-install <tftp>` 整盘重分区（p1=256MiB ext3 内核、
+   p2=ext4 root）→ 28s 启动。
+
 **✅ 后置待修 #3 第三候选实锤 + 误判更正（v11 设备实测 2026-12-02）**：
 上传 initramfs 在 **11%** 被杀（~5.3MB ≈ 4s @ 实测 1.3MB/s）——数字自证：
 **guard 的 4s in-flight 门槛一直在杀上传**。进度追踪器只刷新于 TX 字节

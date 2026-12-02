@@ -52,7 +52,7 @@ int pa220_host_storage_scan(struct pa220_partition_table *out)
  static const struct { u32 index; u64 start, sectors; u8 type, kind; } parts[] = {
   {1, 16, 3952, 0x83, PA220_PART_PRIMARY},
   {2, 3968, 8000064, 0x83, PA220_PART_PRIMARY},
-  {3, 8004032, 8000064, 0x83, PA220_PART_PRIMARY},
+  {3, 8007968, 8000064, 0x83, PA220_PART_PRIMARY},
   {5, 16004112, 24000048, 0x83, PA220_PART_LOGICAL},
   {6, 40004176, 8000048, 0x83, PA220_PART_LOGICAL},
   {7, 48004240, 3952, 0x82, PA220_PART_LOGICAL},
@@ -359,7 +359,8 @@ int main(void)
  }
  if (up_exchange("k5-result-mainjs-default")) return 1;
  UPC(up_contains("\"status\":\"success\""));
- UPC(up_contains("\"target_partition\":2"));
+ /* K8 device session: absent target now defaults to part3. */
+ UPC(up_contains("\"target_partition\":3"));
  UPC(up_contains("\"reboot\":false"));
 
  /* K5-6: repartition mode plans against the proposed layout (plan-only). */

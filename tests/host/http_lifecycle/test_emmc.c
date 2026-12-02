@@ -48,7 +48,7 @@ int pa220_host_storage_scan(struct pa220_partition_table *out)
  static const struct { u32 index; u64 start, sectors; u8 type, kind; } parts[] = {
   {1, 16, 3952, 0x83, PA220_PART_PRIMARY},
   {2, 3968, 8000064, 0x83, PA220_PART_PRIMARY},
-  {3, 8004032, 8000064, 0x83, PA220_PART_PRIMARY},
+  {3, 8007968, 8000064, 0x83, PA220_PART_PRIMARY},
   {5, 16004112, 24000048, 0x83, PA220_PART_LOGICAL},
   {6, 40004176, 8000048, 0x83, PA220_PART_LOGICAL},
   {7, 48004240, 3952, 0x82, PA220_PART_LOGICAL},
@@ -73,22 +73,33 @@ int pa220_host_storage_scan(struct pa220_partition_table *out)
 
 /* Fake eMMC: 32 MiB ramdisk behind block_write/block_read.  Seeded with
  * 0x5A so unwritten regions are detectable. */
-#define EMMC_RAMDISK_SECTORS 65536u
+#define EMMC_RAMDISK_SECTORS 94592u
+/* K8 device session: the plan targets part3 (factory sysroot slot 2);
+ * the fake device maps that window so absolute LBAs land in the
+ * ramdisk without 3.9 GiB of host memory. */
+#define EMMC_PART3_BASE 8007968ull
+#define EMMC_PART3_WINDOW 94528u
 static u8 ramdisk[EMMC_RAMDISK_SECTORS * 512];
 static unsigned long fk_block_write(int dev, unsigned long start,
 				    lbaint_t blkcnt, const void *buffer)
 {
  (void)dev;
- if (start + blkcnt > EMMC_RAMDISK_SECTORS) return 0;
- memcpy(ramdisk + (size_t)start * 512, buffer, (size_t)blkcnt * 512);
+ if (start < EMMC_PART3_BASE ||
+     start + blkcnt > EMMC_PART3_BASE + EMMC_PART3_WINDOW)
+  return 0;
+ memcpy(ramdisk + (size_t)(start - EMMC_PART3_BASE) * 512, buffer,
+        (size_t)blkcnt * 512);
  return blkcnt;
 }
 static unsigned long fk_block_read(int dev, unsigned long start,
 				   lbaint_t blkcnt, void *buffer)
 {
  (void)dev;
- if (start + blkcnt > EMMC_RAMDISK_SECTORS) return 0;
- memcpy(buffer, ramdisk + (size_t)start * 512, (size_t)blkcnt * 512);
+ if (start < EMMC_PART3_BASE ||
+     start + blkcnt > EMMC_PART3_BASE + EMMC_PART3_WINDOW)
+  return 0;
+ memcpy(buffer, ramdisk + (size_t)(start - EMMC_PART3_BASE) * 512,
+        (size_t)blkcnt * 512);
  return blkcnt;
 }
 static struct block_dev_desc fake_desc = {
@@ -360,8 +371,6 @@ int main(void)
           "Content-Disposition: form-data; name=\"mode\"\r\n"
           "\r\nexisting\r\n"
           "--7f3b9e2a\r\n"
-          "Content-Disposition: form-data; name=\"target\"\r\n"
-          "\r\n2\r\n"
           "--7f3b9e2a--\r\n");
   sprintf(head,
           "POST /result HTTP/1.1\r\nHost: h\r\n"
@@ -375,16 +384,16 @@ int main(void)
  MCC(mc_contains("\"status\":\"success\""));
  MCC(mc_contains("\"type\":\"ELF64\""));
  MCC(mc_contains("\"mode\":\"existing\""));
- MCC(mc_contains("\"target_partition\":2"));
- MCC(mc_contains("\"target_start_lba\":3968"));
+ MCC(mc_contains("\"target_partition\":3"));
+ MCC(mc_contains("\"target_start_lba\":8007968"));
  MCC(mc_contains("\"repartition\":null"));
  /* ...and the writer armed silently (discoverable via /mmc/plan). */
  mc_set_wire("GET /mmc/plan HTTP/1.1\r\nHost: h\r\n\r\n", NULL, 0);
  if (mc_exchange("mc-plan-armed")) return 1;
  MCC(mc_contains("\"mode\":\"mmc\""));
  MCC(mc_contains("\"target_flash\":\"mmc\""));
- MCC(mc_contains("\"target_partition\":2"));
- MCC(mc_contains("\"start_lba\":3968"));
+ MCC(mc_contains("\"target_partition\":3"));
+ MCC(mc_contains("\"start_lba\":8007968"));
  MCC(mc_contains("\"payload_offset\":0"));
  MCC(mc_contains("\"payload_size\":327680"));
  MCC(mc_contains("\"chunk_bytes\":131072"));
@@ -396,7 +405,7 @@ int main(void)
   return 1;
  MCC(mc_contains("\"status\":\"fail\""));
  MCC(mc_contains("confirm_mismatch"));
- MCC(ramdisk[3968 * 512] == 0x5A);
+ MCC(ramdisk[0] == 0x5A);
 
  /* mc-5: bad offsets refuse to write. */
  if (mc_post_form("mc-bad-offset", "/mmc/apply", token, "0x201"))
@@ -413,7 +422,7 @@ int main(void)
  MCC(mc_contains("\"written\":131072"));
  MCC(mc_contains("\"next_offset\":131072"));
  MCC(mc_contains("\"done\":0"));
- MCC(memcmp(ramdisk + 3968 * 512, image, 131072) == 0);
+ MCC(memcmp(ramdisk, image, 131072) == 0);
  if (mc_post_form("mc-chunk1", "/mmc/apply", token, "0x20000")) return 1;
  MCC(mc_contains("\"written\":131072"));
  if (mc_post_form("mc-chunk2", "/mmc/apply", token, "0x40000")) return 1;
@@ -421,7 +430,7 @@ int main(void)
  MCC(mc_contains("\"written\":65536"));
  MCC(mc_contains("\"done\":1"));
  MCC(mc_contains("\"verified\":1"));
- MCC(memcmp(ramdisk + 3968 * 512, image, total) == 0);
+ MCC(memcmp(ramdisk, image, total) == 0);
 
  /* mc-7: completion disarms; a further apply is refused. */
  if (mc_post_form("mc-after-done", "/mmc/apply", token, "0x0")) return 1;
@@ -444,8 +453,6 @@ int main(void)
            "Content-Disposition: form-data; name=\"mode\"\r\n"
            "\r\nexisting\r\n"
            "--7f3b9e2a\r\n"
-           "Content-Disposition: form-data; name=\"target\"\r\n"
-           "\r\n2\r\n"
            "--7f3b9e2a--\r\n");
    sprintf(head,
            "POST /result HTTP/1.1\r\nHost: h\r\n"
@@ -465,7 +472,7 @@ int main(void)
   if (mc_post_form("mc-single", "/mmc/apply", token, "0x0")) return 1;
   MCC(mc_contains("\"done\":1"));
   MCC(mc_contains("\"verified\":1"));
-  MCC(memcmp(ramdisk + 3968 * 512, small, sizeof(small)) == 0);
+  MCC(memcmp(ramdisk, small, sizeof(small)) == 0);
  }
  (void)off;
 

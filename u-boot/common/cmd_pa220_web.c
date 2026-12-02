@@ -1278,10 +1278,12 @@ static int pa220_web_build_result_response(void)
 		target = target * 10U + (u32)(fields.target[i] - '0');
 	}
 	/* The frozen uBootKit main.js posts only auto_reboot; an absent
-	 * target selects the default firmware partition (2).  The dry-run
-	 * plan names it explicitly before any write is ever authorised. */
+	 * target selects the default firmware partition.  K8 device
+	 * session: part3 (factory sysroot slot 2) per the user's
+	 * directive -- part2 stays factory for rollback.  The dry-run
+	 * plan names it explicitly before any write is authorised. */
 	if (!target)
-		target = 2;
+		target = 3;
 	if (pa220_image_parse((const uint8_t *)pa220_web_install_base,
 			      (uint64_t)pa220_web_install_bytes, &image))
 		return pa220_web_build_fail_json("unknown",
