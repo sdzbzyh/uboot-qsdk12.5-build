@@ -108,6 +108,13 @@ struct spi_flash *pa220_host_flash_probe(void)
  return &fake_flash;
 }
 
+/* K8: the uboot apply path never touches eMMC. */
+struct block_dev_desc;
+struct block_dev_desc *pa220_host_mmc_dev(void)
+{
+ return NULL;
+}
+
 /* zlib-style crc32 (per-call xor in/out), same as pa220_image.c. */
 static u32 fk_crc32(u32 crc, const u8 *p, u32 len)
 {

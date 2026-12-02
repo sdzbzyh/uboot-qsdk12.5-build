@@ -97,10 +97,40 @@ custom 区 DIFF 按上表预期处理；custom+扩窗切片与本次烧录产物
 2. **POST /result 计划**（非破坏）：eMMC 安装计划（existing 模式，默认
    target 分区 2 = start_lba 3968）。核对 JSON 的 target_start_lba /
    required_sectors 与 fab 布局一致后才进入写入授权。
-3. **实际写入 eMMC**【破坏，逐项授权】：当前 /result 只出计划不写盘
-   （K5 设计）。写入执行器（K8 新增）按计划 chunk 化写 eMMC + 回读 CRC，
-   每块授权一次。**前置硬门**：第 0 步比对必须全 SAME + eMMC 原始分区
-   表备份导出（/backup `mmc:part*`）完成。
+3. **实际写入 eMMC**【破坏，逐项授权】：`/result` 仍只出冻结计划不写盘
+   （K5 契约不变），写入走 K8 新增执行器：
+
+   ### 2a. eMMC 写入执行器契约（已实现 + host 走查 EMMC 50/0 PASS）
+
+   - **静默武装**：POST /result（eMMC 计划 OK）后服务端记住
+     start_lba/payload_offset/payload_size/ram_crc/token，不改变 /result
+     响应。任何新上传解除武装。
+   - **GET /mmc/plan**（只读）→ `{status:success, info:{...计划字段...
+       mode:"mmc", target_flash:"mmc", target_partition, start_lba,
+       payload_offset, payload_size, chunk_bytes:131072, ram_crc,
+       applied, confirm:"APPLY-%08x"}}`。confirm 由 ram_crc 派生，
+       firmware.html 页面预填。
+   - **POST /mmc/apply**（multipart：`confirm` 必须字面等于 confirm，
+     `offset` 十六进制 `0x...` 逐块游标）→ 每调用写一个 128KiB 块：
+     RAM 重解析拒 OCTEON 头 → RAM CRC 重核 → 512B 对齐检查 →
+     整扇区直写 + 尾扇区零填充弹垫写 → 4KiB 分段回读逐字节比对 →
+     `{status:success, info:{mode:"mmc_apply", written, next_offset,
+       done, chunk_crc, verified}}`。末块自动全区域 CRC 终验并解除武装。
+   - **错误码**：not_armed / confirm_mismatch / bad_offset /
+     write_failed / verify_failed / flash_unavailable。
+   - **无擦除**：eMMC 覆写语义（与 SPI sf erase+write 不同）；405 表
+     `/mmc/apply`=POST、`/mmc/plan`=GET。
+   - **host 走查**：tests/host/http_lifecycle/test_emmc.c（伪 32MiB
+     eMMC ramdisk + block_write/read shim）场景 mc-1..8：405 门 /
+     not_armed / 320KiB 上传 /result 冻结契约+静默武装 / plan 字段 /
+     错 token 不写盘 / 坏 offset / 三块游标 walk（131072+131072+65536，
+     done:1 verified:1 + ramdisk 逐字节 memcmp）/ 完成即 disarm /
+     新上传重武装单块完成。修掉一处 LBA 双重偏移（读回把 chunk 内
+     偏移又加了一遍，chunk0 off=0 侥幸通过）——设备侧同代码不受影响。
+
+   **前置硬门**：第 0 步比对必须全 SAME（stage1/stage1.5/stage2/
+   uboot-oem 四区）+ eMMC 原始分区表备份导出（/backup `mmc:part*`）
+   完成。
 4. **initramfs 引导验证**：写入后 bootm 引导 initramfs（内存 OS，不动
    flash），确认 OpenWRT 起网。
 5. **sysupgrade**：initramfs 内通过 sysupgrade.tar 完成持久化安装
@@ -110,7 +140,9 @@ custom 区 DIFF 按上表预期处理；custom+扩窗切片与本次烧录产物
 
 ## 3. K8 关闭判据
 
-- [ ] 第 0 步比对全 SAME（A 线终端验收 + 回滚基准归档）
+- [ ] 第 0 步比对全 SAME（A 线终端验收 + 回滚基准归档 raw_spi 上传
+      reports/pa220/K8/evidence/）
+- [x] eMMC 写入执行器 host 走查（EMMC 50/0 PASS + 全回归绿 + sanitized）
 - [ ] 重启问题根因定案（a/b/c 之一）并修复入构建
 - [ ] initramfs 上传 + 计划核对（非破坏步骤）
 - [ ] eMMC 写入执行器交付（逐块授权 + 回读校验）并通过 host 回归

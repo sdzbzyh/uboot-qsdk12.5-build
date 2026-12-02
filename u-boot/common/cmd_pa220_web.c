@@ -230,6 +230,21 @@ static char pa220_web_uboot_token[24]; /* literal confirm token */
 static u32 pa220_web_uboot_payload_offset; /* OCTEON header size */
 static u32 pa220_web_uboot_payload_size;   /* dlen from the header */
 static u32 pa220_web_uboot_payload_crc;    /* dcrc from the header */
+/* K8: eMMC install writer state.  Armed silently by the frozen POST
+ * /result dry-run (the JSON contract is untouched); the page discovers
+ * the armed plan via GET /mmc/plan and drives the per-chunk, token-
+ * gated POST /mmc/apply walk (erase-free: eMMC overwrite + readback). */
+#define PA220_WEB_MMC_CHUNK_SECTORS 256u /* 128 KiB per authorised call */
+static u8 pa220_web_mmc_armed;
+static u64 pa220_web_mmc_start_lba;
+static u64 pa220_web_mmc_sectors;      /* payload sectors (ceil) */
+static u64 pa220_web_mmc_off_bytes;    /* next payload byte to write */
+static u32 pa220_web_mmc_ram_crc;      /* CRC over the written bytes */
+static u32 pa220_web_mmc_payload_off;  /* byte offset of payload in RAM */
+static u32 pa220_web_mmc_payload_size; /* bytes to write */
+static u32 pa220_web_mmc_target_index; /* plan partition index */
+static char pa220_web_mmc_token[24];
+static u8 pa220_web_mmc_done_ok;
 /* K7.5: POST /reboot arms this only after the 200 JSON response has been
  * built; the reset fires once the connection has drained (all response
  * bytes ACKed and the FIN emitted), so the browser always sees the page. */
@@ -252,8 +267,8 @@ struct pa220_web_form_fields {
 	char offset[24];
 };
 
+#include <mmc.h> /* host: shim in tests/host/http_lifecycle/include */
 #ifndef PA220_WEB_HOST_TEST
-#include <mmc.h>
 /* Same probe defaults as net/pa220_storage_uboot.c. */
 #ifndef CONFIG_SF_DEFAULT_BUS
 #define CONFIG_SF_DEFAULT_BUS 0
@@ -926,6 +941,245 @@ static int pa220_web_build_uboot_apply(void)
 						 pa220_web_json_buf, n);
 }
 
+/* ================= K8: eMMC install writer =================
+ * The /result dry-run plan stays read-only by contract; arming only
+ * records state.  Writing happens exclusively through POST /mmc/apply,
+ * one 128 KiB chunk per call, each call re-checking the literal token
+ * the plan handed out and verifying the chunk by readback; the final
+ * call CRC-checks the whole written region.  The first device-side run
+ * stays under the DECISIONS.md:274 per-item authorisation protocol. */
+#ifndef PA220_WEB_HOST_TEST
+static block_dev_desc_t *pa220_web_mmc_dev(void)
+{
+	struct mmc *m = find_mmc_device(0);
+
+	if (m && !mmc_init(m))
+		return mmc_get_dev(0);
+	return NULL;
+}
+#else
+extern struct block_dev_desc *pa220_host_mmc_dev(void);
+static struct block_dev_desc *pa220_web_mmc_dev(void)
+{
+	return pa220_host_mmc_dev();
+}
+#endif
+
+/* Arm the writer from a successful eMMC plan (state only). */
+static void pa220_web_mmc_arm(const struct pa220_image_info *image,
+			      const struct pa220_install_plan *plan,
+			      u32 payload_off, u32 payload_size)
+{
+	(void)image; /* the RAM bytes are re-validated at every apply call */
+	pa220_web_mmc_armed = 1;
+	pa220_web_mmc_payload_off = payload_off;
+	pa220_web_mmc_payload_size = payload_size;
+	pa220_web_mmc_start_lba = plan->items[0].target_start_lba;
+	pa220_web_mmc_target_index = plan->items[0].partition_index;
+	pa220_web_mmc_sectors = ((u64)payload_size + 511ULL) / 512ULL;
+	pa220_web_mmc_off_bytes = 0;
+	pa220_web_mmc_done_ok = 0;
+	pa220_web_mmc_ram_crc =
+		pa220_web_crc32(0,
+				(const u8 *)pa220_web_install_base +
+				payload_off, payload_size);
+	sprintf(pa220_web_mmc_token, "APPLY-%08x", pa220_web_mmc_ram_crc);
+}
+
+/* Shared armed-plan emitter for GET /mmc/plan. */
+static int pa220_web_build_mmc_plan_response(void)
+{
+	u32 n = 0;
+
+	if (!pa220_web_mmc_armed || !pa220_web_install_valid ||
+	    !pa220_web_install_base)
+		return pa220_web_build_fail_json(
+			"not_armed", "no armed eMMC install plan");
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  "{\"status\":\"success\",\"info\":{\"name\":");
+	n = pa220_web_json_string(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  pa220_web_install_name[0] ?
+				  pa220_web_install_name : "firmware.bin");
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  ",\"size\":%u,\"reboot\":false,"
+				  "\"install\":{\"manifest\":\"%s\","
+				  "\"mode\":\"mmc\",\"target_flash\":\"mmc\","
+				  "\"target_partition\":%u,\"start_lba\":%llu,"
+				  "\"payload_offset\":%u,\"payload_size\":%u,"
+				  "\"chunk_bytes\":%u,\"ram_crc\":\"%08x\","
+				  "\"applied\":%llu,\"confirm\":\"%s\"}}",
+				  pa220_web_install_bytes,
+				  pa220_web_manifest.manifest_id,
+				  pa220_web_mmc_target_index,
+				  (unsigned long long)pa220_web_mmc_start_lba,
+				  pa220_web_mmc_payload_off,
+				  pa220_web_mmc_payload_size,
+				  PA220_WEB_MMC_CHUNK_SECTORS * 512u,
+				  pa220_web_mmc_ram_crc,
+				  (unsigned long long)pa220_web_mmc_off_bytes,
+				  pa220_web_mmc_token);
+	if (!n)
+		return pa220_web_build_error_response();
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 pa220_web_json_buf, n);
+}
+
+/* POST /mmc/apply: write one chunk from the validated RAM image to the
+ * planned eMMC range, read it back, and report. */
+static u8 pa220_web_mmc_sector[512];
+static u8 pa220_web_mmc_verify[4096];
+static int pa220_web_build_mmc_apply(void)
+{
+	struct pa220_web_form_fields fields;
+	struct pa220_image_info image;
+	struct block_dev_desc *d;
+	u64 off, lba, voff;
+	u32 chunk, n, crc, got, take;
+	const u8 *base;
+	int final;
+
+	pa220_web_parse_form_fields(pa220_web_result_capture,
+				    pa220_web_upload_received, &fields);
+	if (!pa220_web_install_valid || !pa220_web_install_base ||
+	    !pa220_web_install_bytes)
+		return pa220_web_build_fail_json(
+			"not_armed", "no validated image in RAM");
+	if (!pa220_web_mmc_armed)
+		return pa220_web_build_fail_json(
+			"not_armed", "no armed eMMC install plan");
+	if (strcmp(fields.confirm, pa220_web_mmc_token))
+		return pa220_web_build_fail_json(
+			"confirm_mismatch",
+			"type the confirm token exactly as shown");
+	if (pa220_image_parse((const uint8_t *)pa220_web_install_base,
+			      (uint64_t)pa220_web_install_bytes, &image) ||
+	    image.format == PA220_IMAGE_OCTEON_BOOTLOADER)
+		return pa220_web_build_fail_json(
+			"unknown", "RAM image does not match the armed plan");
+	base = (const u8 *)pa220_web_install_base +
+	       pa220_web_mmc_payload_off;
+	if (pa220_web_crc32(0, base, pa220_web_mmc_payload_size) !=
+	    pa220_web_mmc_ram_crc)
+		return pa220_web_build_fail_json(
+			"unknown", "RAM image changed since arming");
+	if (pa220_web_backup_parse_u64(fields.offset, &off) ||
+	    off % 512ULL || off >= pa220_web_mmc_payload_size)
+		return pa220_web_build_fail_json(
+			"bad_offset",
+			"offset must be 512-aligned inside the payload");
+	chunk = pa220_web_mmc_payload_size - (u32)off;
+	if (chunk > PA220_WEB_MMC_CHUNK_SECTORS * 512u)
+		chunk = PA220_WEB_MMC_CHUNK_SECTORS * 512u;
+	d = pa220_web_mmc_dev();
+	if (!d || !d->block_write || !d->block_read || d->blksz != 512)
+		return pa220_web_build_fail_json(
+			"flash_unavailable", "eMMC device not available");
+	/* Whole sectors except a short tail: pad the tail sector with
+	 * zeros in a bounce buffer, then compare only the payload bytes.
+	 * lba already includes the payload offset (off/512); the readback
+	 * below must add only the intra-chunk sector index. */
+	lba = pa220_web_mmc_start_lba + off / 512ULL;
+	{
+		u64 chunk_sectors = ((u64)chunk + 511ULL) / 512ULL;
+
+		if (chunk % 512u) {
+			u32 tail = chunk % 512u;
+
+			memset(pa220_web_mmc_sector, 0, 512);
+			memcpy(pa220_web_mmc_sector,
+			       base + off + (u32)(chunk - tail), tail);
+			if (d->block_write(d->dev,
+					   (lbaint_t)(lba + chunk / 512u),
+					   1, pa220_web_mmc_sector) != 1)
+				return pa220_web_build_fail_json(
+					"write_failed", "tail write failed");
+			chunk_sectors--;
+		}
+		if (chunk_sectors &&
+		    d->block_write(d->dev, (lbaint_t)lba,
+				   (lbaint_t)chunk_sectors,
+				   base + off) != (unsigned long)chunk_sectors)
+			return pa220_web_build_fail_json(
+				"write_failed", "chunk write failed");
+	}
+	/* Chunk readback: byte-compare against the RAM source. */
+	for (voff = 0; voff < chunk; voff += sizeof(pa220_web_mmc_verify)) {
+		got = chunk - (u32)voff > sizeof(pa220_web_mmc_verify) ?
+		      (u32)sizeof(pa220_web_mmc_verify) :
+		      chunk - (u32)voff;
+		take = ((voff + got + 511ULL) / 512ULL) * 512ULL -
+		       (u32)voff;
+		if (take > sizeof(pa220_web_mmc_verify))
+			take = sizeof(pa220_web_mmc_verify);
+		if (d->block_read(d->dev,
+				  (lbaint_t)(lba + voff / 512ULL),
+				  (lbaint_t)((take + 511ULL) / 512ULL),
+				  pa220_web_mmc_verify) !=
+		    (lbaint_t)((take + 511ULL) / 512ULL))
+			return pa220_web_build_fail_json(
+				"verify_failed", "chunk readback failed");
+		if (memcmp(pa220_web_mmc_verify, base + off + voff, got))
+			return pa220_web_build_fail_json(
+				"verify_failed",
+				"chunk readback differs from RAM image");
+	}
+	crc = pa220_web_crc32(0, base + off, chunk);
+	final = (off + chunk >= pa220_web_mmc_payload_size);
+	if (final) {
+		u32 total_crc = 0;
+
+		for (voff = 0; voff < pa220_web_mmc_payload_size;
+		     voff += sizeof(pa220_web_mmc_verify)) {
+			got = pa220_web_mmc_payload_size - (u32)voff >
+			      sizeof(pa220_web_mmc_verify) ?
+			      (u32)sizeof(pa220_web_mmc_verify) :
+			      pa220_web_mmc_payload_size - (u32)voff;
+			take = ((voff + got + 511ULL) / 512ULL) * 512ULL -
+			       (u32)voff;
+			if (take > sizeof(pa220_web_mmc_verify))
+				take = sizeof(pa220_web_mmc_verify);
+			if (d->block_read(d->dev,
+					  (lbaint_t)(pa220_web_mmc_start_lba +
+						     voff / 512ULL),
+					  (lbaint_t)((take + 511ULL) / 512ULL),
+					  pa220_web_mmc_verify) !=
+			    (lbaint_t)((take + 511ULL) / 512ULL))
+				return pa220_web_build_fail_json(
+					"verify_failed",
+					"final readback failed");
+			total_crc = pa220_web_crc32(total_crc,
+						    pa220_web_mmc_verify, got);
+		}
+		if (total_crc != pa220_web_mmc_ram_crc)
+			return pa220_web_build_fail_json(
+				"verify_failed",
+				"region CRC differs from RAM image");
+		pa220_web_mmc_done_ok = 1;
+		pa220_web_mmc_armed = 0; /* one armed plan, one region */
+	}
+	pa220_web_mmc_off_bytes = off + chunk;
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), 0,
+				  "{\"status\":\"success\",\"info\":{"
+				  "\"mode\":\"mmc_apply\",\"written\":%u,"
+				  "\"offset\":%llu,\"next_offset\":%llu,"
+				  "\"done\":%u,\"chunk_crc\":\"%08x\","
+				  "\"ram_crc\":\"%08x\",\"verified\":%u}}",
+				  chunk, (unsigned long long)off,
+				  (unsigned long long)pa220_web_mmc_off_bytes,
+				  final ? 1 : 0, crc,
+				  pa220_web_mmc_ram_crc, final ? 1 : 0);
+	if (!n)
+		return pa220_web_build_error_response();
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 pa220_web_json_buf, n);
+}
+
 /* POST /reboot: answer first, reset when the connection has drained. */
 static int pa220_web_build_reboot_response(void)
 {
@@ -1027,6 +1281,10 @@ static int pa220_web_build_result_response(void)
 	if (status != PA220_PLAN_OK)
 		return pa220_web_build_fail_json("unknown",
 						 pa220_plan_status_name(status));
+	/* K8: arm the chunked eMMC writer (state only -- the /result JSON
+	 * below stays byte-identical to the frozen contract). */
+	pa220_web_mmc_arm(&image, &plan, (u32)comp.source_offset,
+			  (u32)comp.size_bytes);
 
 	n = pa220_web_json_append(pa220_web_json_buf,
 				  sizeof(pa220_web_json_buf), n,
@@ -1778,6 +2036,7 @@ static void pa220_web_upload_finish(void)
 	 * separate POST /result exchange can plan against it. */
 	pa220_web_install_valid = 1;
 	pa220_web_uboot_armed = 0; /* a new image invalidates an armed plan */
+	pa220_web_mmc_armed = 0;
 	pa220_web_install_base = pa220_web_upload_base;
 	pa220_web_install_bytes = file_size;
 	pa220_web_install_image = elf;
@@ -1834,6 +2093,19 @@ static int pa220_web_upload_begin(const struct http_request *q)
 	 * (confirm/offset); the gated chunk write runs after the drain. */
 	if (pa220_web_request_uri_len(q) == 12 &&
 	    !memcmp(q->uri, "/uboot/apply", 12)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4])
+			return 0; /* the dispatcher answers 405 */
+		pa220_web_upload_active = 2;
+		pa220_web_upload_extract_boundary(q);
+		if (cl > PA220_WEB_RESULT_CAPTURE_MAX)
+			return -1; /* 413: form capture overflow */
+		pa220_web_upload_base = pa220_web_result_capture;
+		return 0;
+	}
+
+	/* K8: POST /mmc/apply carries the same small confirm form. */
+	if (pa220_web_request_uri_len(q) == 10 &&
+	    !memcmp(q->uri, "/mmc/apply", 10)) {
 		if (memcmp(q->method, "POST", 4) || q->method[4])
 			return 0; /* the dispatcher answers 405 */
 		pa220_web_upload_active = 2;
@@ -2010,6 +2282,25 @@ static int pa220_web_build_request_response(void)
 			return pa220_web_build_method_error(q, 405);
 		}
 		if (pa220_web_build_reboot_response())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	/* K8: armed eMMC plan inspection for the firmware page. */
+	if (uri_len == 9 && !memcmp(q->uri, "/mmc/plan", 9)) {
+		if (memcmp(q->method, "GET", 3) || q->method[3]) {
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_mmc_plan_response())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	if (uri_len == 10 && !memcmp(q->uri, "/mmc/apply", 10)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_mmc_apply())
 			return pa220_web_build_error_response();
 		return 0;
 	}

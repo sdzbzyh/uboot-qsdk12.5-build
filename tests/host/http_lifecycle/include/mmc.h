@@ -24,6 +24,9 @@ struct block_dev_desc {
 	lbaint_t lba;
 	unsigned long (*block_read)(int dev, unsigned long start,
 				    lbaint_t blkcnt, void *buffer);
+	/* K8: the eMMC install writer needs the write op on host builds. */
+	unsigned long (*block_write)(int dev, unsigned long start,
+				     lbaint_t blkcnt, const void *buffer);
 };
 typedef struct block_dev_desc block_dev_desc_t;
 

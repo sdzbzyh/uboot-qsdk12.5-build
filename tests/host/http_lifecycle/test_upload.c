@@ -32,6 +32,13 @@ struct spi_flash *pa220_host_flash_probe(void)
  return NULL;
 }
 
+/* K8: these tests never drive the eMMC apply path. */
+struct block_dev_desc;
+struct block_dev_desc *pa220_host_mmc_dev(void)
+{
+ return NULL;
+}
+
 int pa220_host_upload_reserve(u32 bytes, u8 **base)
 {
  if (bytes > sizeof(upload_sink)) return -1;

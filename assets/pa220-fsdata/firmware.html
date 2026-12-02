@@ -66,6 +66,30 @@
 							<div id="result-success-info" class="result-info"></div>
 						</div>
 
+						<!-- K8: gated chunked eMMC install panel.  Appears
+						     only while the server reports an armed plan; the
+						     write starts only when the typed token matches. -->
+						<div id="mmcApply" style="display: none;">
+							<div id="mmcPlanInfo" class="result-info"></div>
+							<div class="form-row form-row-2">
+								<div class="field">
+									<label for="mmcConfirm" data-i18n="uboot.apply.token"></label>
+									<input id="mmcConfirm" class="field-control" type="text" autocomplete="off" spellcheck="false">
+								</div>
+								<div class="field">
+									<label for="mmcApplyBtn">&nbsp;</label>
+									<button type="button" id="mmcApplyBtn" class="button" data-i18n="uboot.apply.start"></button>
+								</div>
+							</div>
+							<div class="backup-progress-bar-wrapper">
+								<div class="backup-progress-bar-track">
+									<div class="backup-progress-bar-fill" id="mmcBarFill" style="width: 0%;"></div>
+								</div>
+								<span class="backup-progress-bar-text" id="mmcBarText">0%</span>
+							</div>
+							<div id="mmcStatus" class="result-info"></div>
+						</div>
+
 							<div id="loadingSpinner" style="display: none;">
 								<div class="spinner"></div>
 							</div>
@@ -81,6 +105,119 @@
 			<div id="version"></div>
 		</div>
 	</div>
+
+<script>
+(function () {
+    var applyState = { armed: false, token: "", payloadSize: 0, busy: false,
+                       finished: false };
+
+    function $(id) { return document.getElementById(id); }
+    function hex(v) { return "0x" + v.toString(16); }
+
+    function setStatus(key, extra) {
+        var el = $("mmcStatus");
+        if (el) el.textContent = t(key) + (extra ? " " + extra : "");
+    }
+
+    function showPanel(info) {
+        var panel = $("mmcApply");
+        if (!panel) return;
+        applyState.armed = true;
+        applyState.token = info.install.confirm;
+        applyState.payloadSize = info.install.payload_size;
+        $("mmcPlanInfo").textContent =
+            t("uboot.apply.ready") + " [eMMC p" +
+            info.install.target_partition + " lba " +
+            info.install.start_lba + "] RAM CRC " +
+            info.install.ram_crc;
+        panel.style.display = "block";
+    }
+
+    function pollPlan() {
+        if (applyState.busy) return;
+        fetch("/mmc/plan", { cache: "no-store" }).then(function (r) {
+            return r.ok ? r.json() : null;
+        }).then(function (j) {
+            if (j && j.status === "success" && j.info && j.info.install &&
+                j.info.install.confirm) {
+                if (!applyState.armed) showPanel(j.info);
+            } else if (!applyState.busy) {
+                applyState.armed = false;
+                var panel = $("mmcApply");
+                if (panel && !$("mmcConfirm").value) {
+                    if (!applyState.finished) panel.style.display = "none";
+                }
+            }
+        }).catch(function () {});
+    }
+
+    function applyChunks() {
+        var offset = 0, tries = 0;
+
+        applyState.busy = true;
+        function step() {
+            var fd = new FormData();
+            fd.append("confirm", applyState.token);
+            fd.append("offset", hex(offset));
+            fetch("/mmc/apply", { method: "POST", body: fd })
+                .then(function (r) { return r.json(); })
+                .then(function (j) {
+                    tries = 0;
+                    if (!j || j.status !== "success") {
+                        var why = j && j.info ?
+                            (j.info.type + ": " + j.info.message) : "unknown";
+                        setStatus("uboot.apply.fail", why);
+                        applyState.busy = false;
+                        return;
+                    }
+                    var pct = Math.min(100,
+                        Math.round(j.info.next_offset * 100 /
+                                   applyState.payloadSize));
+                    $("mmcBarFill").style.width = pct + "%";
+                    $("mmcBarText").textContent = pct + "%";
+                    if (j.info.done) {
+                        applyState.finished = true;
+                        setStatus("uboot.apply.done",
+                                  j.info.verified ? "" : "?");
+                        applyState.busy = false;
+                        return;
+                    }
+                    offset = j.info.next_offset;
+                    step();
+                })
+                .catch(function (e) {
+                    /* Retry the same idempotent chunk after a hiccup. */
+                    tries++;
+                    if (tries <= 3) {
+                        setStatus("uboot.apply.retry", String(tries));
+                        setTimeout(step, 1500);
+                        return;
+                    }
+                    setStatus("uboot.apply.fail", String(e));
+                    applyState.busy = false;
+                });
+        }
+        step();
+    }
+
+    window.addEventListener("load", function () {
+        var btn = $("mmcApplyBtn");
+        if (btn) {
+            btn.addEventListener("click", function () {
+                if (applyState.busy || !applyState.armed) return;
+                if ($("mmcConfirm").value.trim() !== applyState.token) {
+                    setStatus("uboot.apply.fail",
+                              t("uboot.apply.confirm_mismatch"));
+                    return;
+                }
+                applyState.finished = false;
+                applyChunks();
+            });
+        }
+        setInterval(pollPlan, 1000);
+    });
+})();
+</script>
 </body>
 
 </html>
