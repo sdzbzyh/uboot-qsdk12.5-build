@@ -139,6 +139,19 @@ do_reset 路径从未被走到。v6 兜底强制复位仍然有效（若真有 P
 （`[web] /reboot rejected: method not POST`，兼容旧缓存页取证）。
 fsdata 表 sha256=9cac5affa88b2c46…。
 
+**后置待修 #3 页面层候选根因（v8 修复）**：走查 uboot.html 实锤——页面
+要求输入确认令牌，但**从未显示令牌**（只显示 RAM CRC），APPLY-<ram_crc>
+格式无任何交代 ⇒ 走查从未开始 ⇒ "页面升级无效"。v8：令牌显示在计划行 +
+预填输入框（仍可改写验证）。页面 apply 主流程本身（fetch 显式 POST、
+逐块 offset、重试 ≤3）走查无其它缺陷。页面升级实测在 v8 上进行：
+串口应有 `[web] uboot plan armed total=… confirm=…` →
+逐块 `[web] uboot apply off=… chunk=…` → `[web] uboot window verified
+crc=…`；成功后 `sf read 0x20010000 0x250000 <len>` + `crc32` 对整文件值
+对账。
+
+**v8 谱系**：ee68e779，主 annotation 0c84ad1f…/1,527,208B=**0x174DA8**
+（可烧）；product 209eb549…/0x174148 不可烧。
+
 **v7 设备验收脚本**：点侧边栏 Reboot → 串口应依次出现
 `[web] reboot armed; reset follows once the response drains` →
 （正常）`[web] response drained, resetting` 或（5s 兜底）
