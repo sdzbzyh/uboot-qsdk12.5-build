@@ -1563,6 +1563,12 @@ static int pa220_web_build_error_response(void)
 			       sizeof(pa220_web_response),
 			       &pa220_web_response_len))
 		return -1;
+	printf("[web] request rejected: %s, rx=%u head=\"%.*s\"\n",
+	       http_request_error_string(pa220_web_parser.error),
+	       (unsigned)pa220_web_parser.rx_len,
+	       (int)(pa220_web_parser.rx_len < 32 ? pa220_web_parser.rx_len :
+						     32),
+	       (const char *)pa220_web_parser.rx);
 	pa220_web_log_request(NULL, 400);
 	pa220_web_response_off = 0;
 	pa220_web_response_ready = 1;
@@ -2922,6 +2928,23 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 		if (!tcp_ipv4_tx_peer_matches(&pa220_web_peer, src, src_mac)) {
 			pa220_web_reset_listener();
 			return;
+		}
+		/* K8: a bare SYN while the slot is in a terminal state is
+		 * a NEW browser connection superseding the dead slot.
+		 * Without this, the SYN reaches a core that must drop it
+		 * and the browser waits for SYN retries that only succeed
+		 * when a poll tick happens to recycle the listener. */
+		if (view.flags == TCP_FLAG_SYN && !view.payload_len &&
+		    (pa220_web_connection.state == TCP_CORE_FIN_WAIT_1 ||
+		     pa220_web_connection.state == TCP_CORE_FIN_WAIT_2 ||
+		     pa220_web_connection.state == TCP_CORE_CLOSE_WAIT ||
+		     pa220_web_connection.state == TCP_CORE_CLOSING ||
+		     pa220_web_connection.state == TCP_CORE_LAST_ACK ||
+		     pa220_web_connection.state == TCP_CORE_TIME_WAIT)) {
+			printf("[web] new SYN adopts terminal slot "
+			       "(state=%d) -- re-listening\n",
+			       (int)pa220_web_connection.state);
+			pa220_web_reset_listener();
 		}
 	}
 
