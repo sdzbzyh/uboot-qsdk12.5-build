@@ -76,6 +76,15 @@ sha256 `bf69d8b58a811279b94446bb90a16ee6c8dc570cff48a79f14ba41d8dc3034df`）。
 ⇒ **custom 区 = v5（a2de3e7b 构建）已在设备上运行**；本 dump 即 K8 全部
 eMMC/SPI 写入操作的回滚基准（stage1/stage1.5/stage2/uboot-oem 四区 + custom
 v5 镜像 + env 快照），后续任何导出按此表比对。
+
+**✅ 基线更新（2026-12-02，commit 0d4bb9e7）**：v7 烧录后第二次导出已归档
+`raw_spi_00000000_01000000_V7.bin`（sha256
+`f5741eae4109c8c73e13daae9de00a770262fb288dd5c17871993fc4b5c592cd`）。
+与上一份 dump 逐区比对：stage1/stage1.5/stage2/uboot-oem **四区 SAME**
+（指纹不变：9939aed2/b481d9fb/42958212/37f606a8）、env **SAME**
+（395fce1b，期间无出厂重置）、custom **DIFF=预期**且切片 [0x174d48]
+sha16=**a893dfbfc07263ca** == v7 主 annotation 逐字节一致、尾隙 45,752B
+全 FF。⇒ **当前回滚基准 = V7 dump**（设备运行 v7/ea2e99a1）。
 **谱系规则（教训入库）**：可烧 BIN = CI 主 annotation（pa220-p5-2c-octeon
 工件/RAM-test 行），product annotation 是第二个、**不可烧**；v5=0x174928
 由设备侧 dump 反向实证。
@@ -137,6 +146,12 @@ fsdata 表 sha256=9cac5affa88b2c46…。
 另：tftpboot 拒裸 BIN 为已知设计（PA220 tftp 校验 OCTEON 头），
 页面上传 + RAM 写入即正确替代路径。
 
+**✅ 设备验收通过（2026-12-02 用户串口实录）**：v7 点侧边栏 Reboot →
+`[web] reboot armed; reset follows once the response drains` →
+`[web] response drained, resetting` → 设备复位。走的是**正常排空路径**
+（5s 兜底未启用）。后置待修 #2 **CLOSED**：根因=页面 GET/POST 选择缺陷
+（v7 已修），设备 TCP/do_reset 链路本身健康。
+
 ## 2. eMMC 安装实测主流程（逐项授权）
 
 材料：artifacts/pa220/os-images/
@@ -185,8 +200,9 @@ fsdata 表 sha256=9cac5affa88b2c46…。
      偏移又加了一遍，chunk0 off=0 侥幸通过）——设备侧同代码不受影响。
 
    **前置硬门**：~~第 0 步比对必须全 SAME~~ ✅ 已按归档制达成（见 §0，
-   2026-12-02 dump 归档 + custom=v5 实证）。eMMC 原始分区表备份导出
-   （/backup `mmc:part*`）仍建议在首次 apply 前做一次。
+   V7 dump 归档 + 四区 SAME + custom=v7 实证）。分区表备份改用 **/sysinfo
+   JSON 留档**（bulk p2 导出 = 4GB 级、 impractical；eMMC 写入为覆写语义，
+   中途失败回滚 = 重跑写入；SPI 侧回滚资产 = V7 dump 已完备）。
 
    **插桩契约（v6）**：每步设备操作都会在串口留痕——armed 时
    `[web] mmc plan armed lba=… sectors=… confirm=…`；每个 apply 调用
