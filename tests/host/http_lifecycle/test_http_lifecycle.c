@@ -129,15 +129,21 @@ static void test_08_write_and_pending(void)
  connected(&c,&w);
  CHECK(tcp_core_write(&c,p,5,30,emit,&w)==5);
  CHECK(c.pending && c.snd_nxt==1006);
- CHECK(tcp_core_write(&c,p,5,31,emit,&w)<0);
+ /* K8 burst: further writes fill more slots; the ring caps at
+  * TCP_CORE_INFLIGHT_MAX segments and a full ring returns 0. */
+ CHECK(tcp_core_write(&c,p,5,31,emit,&w)==5);
+ CHECK(c.snd_nxt==1011 && c.inflight_count==2);
 }
 static void test_09_partial_ack(void)
 {
  struct tcp_core_connection c; struct wire w={0}; const u8 p[]="0123456789";
  connected(&c,&w); CHECK(tcp_core_write(&c,p,10,30,emit,&w)==10);
  CHECK(input(&c,&w,5001,1006,TCP_FLAG_ACK,4096,NULL,0,40)==0);
- CHECK(c.pending && c.retry_len==5 && c.retry_seq==1006);
- CHECK(!memcmp(c.retry_data,"56789",5));
+ CHECK(c.pending);
+ /* K8 burst: the partially-ACKed head slot shrinks in the ring. */
+ CHECK(c.inflight_count==1 && c.inflight_len[c.inflight_head]==5 &&
+       c.inflight_seq[c.inflight_head]==1006);
+ CHECK(!memcmp(c.inflight_data[c.inflight_head],"56789",5));
 }
 static void test_10_full_ack(void)
 {
@@ -154,9 +160,15 @@ static void test_11_zero_window(void)
 }
 static void test_12_write_mss_limit(void)
 {
- struct tcp_core_connection c; struct wire w={0}; u8 p[TCP_CORE_TX_CAPACITY+1];
+ struct tcp_core_connection c; struct wire w={0};
+ static u8 p[TCP_CORE_INFLIGHT_MAX * TCP_CORE_MAX_MSS + 1];
  connected(&c,&w); memset(p,0,sizeof(p));
- CHECK(tcp_core_write(&c,p,sizeof(p),30,emit,&w)<0);
+ /* K8 burst: a write larger than the ring is partially accepted up
+  * to the peer window (8 slots x MSS 536 = 4288 >= window 4096). */
+ CHECK(tcp_core_write(&c,p,sizeof(p),30,emit,&w)==4096);
+ CHECK(c.inflight_count==TCP_CORE_INFLIGHT_MAX);
+ /* A full ring reports no budget (0) instead of erroring. */
+ CHECK(tcp_core_write(&c,p,TCP_CORE_TX_CAPACITY+1,31,emit,&w)==0);
 }
 static void test_13_close_established(void)
 {

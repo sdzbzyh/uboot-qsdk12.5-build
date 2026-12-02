@@ -240,12 +240,21 @@ static int tcp_emit(struct tcp_core_connection *c, u8 flags, u32 seq,
 	return emit(arg, c->local_ip, c->remote_ip, p, total);
 }
 
-static void tcp_clear_pending(struct tcp_core_connection *c)
+/* Effective sequence bytes a slot occupies (SYN and FIN consume one). */
+static u32 tcp_slot_span(const struct tcp_core_connection *c, u8 idx)
 {
-	c->pending = 0;
-	c->pending_flags = 0;
-	c->retry_len = 0;
-	c->retries = 0;
+	u32 span = c->inflight_len[idx];
+
+	if (c->inflight_flags[idx] & (TCP_FLAG_SYN | TCP_FLAG_FIN))
+		span += 1;
+	return span;
+}
+
+u32 tcp_core_inflight_bytes(const struct tcp_core_connection *conn)
+{
+	if (!conn)
+		return 0;
+	return conn->snd_nxt - conn->snd_una;
 }
 
 static void tcp_abort_connection(struct tcp_core_connection *c)
@@ -266,21 +275,33 @@ static void tcp_abort_connection(struct tcp_core_connection *c)
 	c->state = port ? TCP_CORE_LISTEN : TCP_CORE_CLOSED;
 }
 
-/* Save exactly one outstanding SYN, FIN or data range for bounded retry. */
+/*
+ * K8 transport: queue one outstanding SYN, FIN or data segment (<= MSS)
+ * in the burst ring and emit it.  The ring holds up to
+ * TCP_CORE_INFLIGHT_MAX slots; the cumulative-ACK release path keeps the
+ * wire identical to the previous single-slot engine whenever callers
+ * pace one segment at a time.
+ */
 static int tcp_send_reliable(struct tcp_core_connection *c, u8 flags,
 			     u32 seq, const u8 *data, u16 len, u32 now,
 			     int syn_options, tcp_core_emit_fn emit, void *arg)
 {
-	if (c->pending || len > TCP_CORE_TX_CAPACITY)
+	u8 slot;
+
+	if (c->inflight_count >= TCP_CORE_INFLIGHT_MAX ||
+	    len > TCP_CORE_TX_CAPACITY)
 		return -1;
 	if (tcp_emit(c, flags, seq, c->rcv_nxt, data, len,
 		     syn_options, emit, arg))
 		return -1;
+	slot = c->inflight_tail;
+	c->inflight_seq[slot] = seq;
+	c->inflight_flags[slot] = flags;
+	c->inflight_len[slot] = (u8)len;
 	if (len)
-		memcpy(c->retry_data, data, len);
-	c->retry_len = len;
-	c->retry_flags = flags;
-	c->retry_seq = seq;
+		memcpy(c->inflight_data[slot], data, len);
+	c->inflight_tail = (u8)((slot + 1) % TCP_CORE_INFLIGHT_MAX);
+	c->inflight_count++;
 	c->pending_flags = flags;
 	c->pending = 1;
 	c->retries = 0;
@@ -304,22 +325,34 @@ static void tcp_ack_pending(struct tcp_core_connection *c, u32 ack)
 	if (tcp_seq_after(ack, c->snd_nxt))
 		return;
 	advance = ack - c->snd_una;
-	if (c->retry_flags & TCP_FLAG_SYN) {
-		if (advance >= 1)
-			tcp_clear_pending(c);
-	} else if (c->retry_flags & TCP_FLAG_FIN) {
-		if (advance >= 1)
-			tcp_clear_pending(c);
-	} else {
-		if (advance >= c->retry_len) {
-			tcp_clear_pending(c);
-		} else if (advance) {
-			memmove(c->retry_data, c->retry_data + advance,
-				c->retry_len - advance);
-			c->retry_len -= (u16)advance;
-			c->retry_seq = ack;
+	/* Release fully-ACKed head slots, then shrink a partially-ACKed
+	 * head (the retransmit still covers its remaining bytes). */
+	while (c->inflight_count && advance >= tcp_slot_span(c, c->inflight_head)) {
+		advance -= tcp_slot_span(c, c->inflight_head);
+		c->inflight_head = (u8)((c->inflight_head + 1) %
+					TCP_CORE_INFLIGHT_MAX);
+		c->inflight_count--;
+		c->retries = 0;
+	}
+	if (c->inflight_count && advance) {
+		u8 head = c->inflight_head;
+
+		if (!(c->inflight_flags[head] &
+		      (TCP_FLAG_SYN | TCP_FLAG_FIN))) {
+			memmove(c->inflight_data[head],
+				c->inflight_data[head] + advance,
+				c->inflight_len[head] - advance);
+			c->inflight_len[head] = (u8)(c->inflight_len[head] -
+						     advance);
+			c->inflight_seq[head] = ack;
 			c->retries = 0;
 		}
+	}
+	if (!c->inflight_count) {
+		c->inflight_head = 0;
+		c->inflight_tail = 0;
+		c->pending = 0;
+		c->pending_flags = 0;
 	}
 	c->snd_una = ack;
 }
@@ -427,10 +460,22 @@ int tcp_core_input(struct tcp_core_connection *c,
 	}
 	if (c->state == TCP_CORE_SYN_RECEIVED) {
 		if ((v.flags & TCP_FLAG_SYN) && v.sequence == c->irs) {
-			if (c->pending &&
-			    tcp_emit(c, c->retry_flags, c->retry_seq,
-				     c->rcv_nxt, NULL, 0, 1, emit, arg))
-				return -1;
+			u8 i;
+
+			for (i = 0; i < c->inflight_count; i++) {
+				u8 slot = (u8)((c->inflight_head + i) %
+					       TCP_CORE_INFLIGHT_MAX);
+
+				if (c->inflight_flags[slot] & TCP_FLAG_SYN) {
+					if (tcp_emit(c,
+						     c->inflight_flags[slot],
+						     c->inflight_seq[slot],
+						     c->rcv_nxt, NULL, 0, 1,
+						     emit, arg))
+						return -1;
+					break;
+				}
+			}
 			return 1;
 		}
 		if (!(v.flags & TCP_FLAG_ACK) ||
@@ -522,6 +567,8 @@ int tcp_core_input(struct tcp_core_connection *c,
 int tcp_core_poll(struct tcp_core_connection *c, u32 now,
 		  tcp_core_emit_fn emit, void *arg)
 {
+	u8 i;
+
 	if (!c)
 		return -1;
 	if (c->state == TCP_CORE_CLOSED || c->state == TCP_CORE_LISTEN)
@@ -535,22 +582,32 @@ int tcp_core_poll(struct tcp_core_connection *c, u32 now,
 		tcp_abort_connection(c);
 		return 1;
 	}
-	if (!c->pending || !tcp_time_reached(now, c->retry_deadline))
+	if (!c->inflight_count ||
+	    !tcp_time_reached(now, c->retry_deadline))
 		return 0;
 	if (c->retries >= TCP_CORE_MAX_RETRIES) {
 		tcp_abort_connection(c);
 		return 1;
 	}
-	if (tcp_emit(c, c->retry_flags, c->retry_seq, c->rcv_nxt,
-		     c->retry_len ? c->retry_data : NULL, c->retry_len,
-		     !!(c->retry_flags & TCP_FLAG_SYN), emit, arg)) {
-		c->retries++;
-		if (c->retries >= TCP_CORE_MAX_RETRIES) {
-			tcp_abort_connection(c);
-			return 1;
+	/* K8 transport: re-emit the whole burst window in order (the peer
+	 * deduplicates; the oldest segment is what the retransmit clock
+	 * actually measured). */
+	for (i = 0; i < c->inflight_count; i++) {
+		u8 slot = (u8)((c->inflight_head + i) % TCP_CORE_INFLIGHT_MAX);
+		u8 flags = c->inflight_flags[slot];
+		u16 len = c->inflight_len[slot];
+
+		if (tcp_emit(c, flags, c->inflight_seq[slot], c->rcv_nxt,
+			     len ? c->inflight_data[slot] : NULL, len,
+			     !!(flags & TCP_FLAG_SYN), emit, arg)) {
+			c->retries++;
+			if (c->retries >= TCP_CORE_MAX_RETRIES) {
+				tcp_abort_connection(c);
+				return 1;
+			}
+			c->retry_deadline = now + TCP_CORE_RETRANSMIT_MS;
+			return -1;
 		}
-		c->retry_deadline = now + TCP_CORE_RETRANSMIT_MS;
-		return -1;
 	}
 	c->retries++;
 	c->retry_deadline = now + TCP_CORE_RETRANSMIT_MS;
@@ -572,31 +629,47 @@ int tcp_core_read(struct tcp_core_connection *c, u8 *dst, u16 capacity)
 	return count;
 }
 
+/*
+ * K8 transport burst write: split the buffer into <=peer_mss segments
+ * and queue up to TCP_CORE_INFLIGHT_MAX of them, emitting each.  Returns
+ * the accepted byte count (0 when the peer window or the ring is full --
+ * callers keep their offsets and retry on the next service tick).
+ */
 int tcp_core_write(struct tcp_core_connection *c, const u8 *data,
 		   u16 length, u32 now, tcp_core_emit_fn emit, void *arg)
 {
-	u16 limit;
+	u16 seg;
+	u32 accepted = 0, room;
+	u16 offset = 0;
 
 	if (!c || !data || !length ||
 	    (c->state != TCP_CORE_ESTABLISHED &&
-	     c->state != TCP_CORE_CLOSE_WAIT) ||
-	    c->pending)
+	     c->state != TCP_CORE_CLOSE_WAIT))
 		return -1;
-	limit = c->peer_mss;
-	if (limit > TCP_CORE_TX_CAPACITY)
-		limit = TCP_CORE_TX_CAPACITY;
-	if (length > limit)
-		return -1;
-	if (!c->peer_window || length > c->peer_window)
+	if (!c->peer_window)
 		return 0;
-	memcpy(c->tx_data, data, length);
-	if (tcp_send_reliable(c, TCP_FLAG_ACK | TCP_FLAG_PSH,
-			      c->snd_nxt, c->tx_data, length, now, 0,
-			      emit, arg))
-		return -1;
-	c->snd_nxt += length;
-	c->tx_len = length;
-	return length;
+	/* Peer window budget beyond the bytes already outstanding. */
+	room = (u32)c->peer_window - tcp_core_inflight_bytes(c);
+	if (room > (u32)length)
+		room = length;
+	while (accepted < room &&
+	       c->inflight_count < TCP_CORE_INFLIGHT_MAX) {
+		seg = (u16)(room - accepted);
+		if (seg > c->peer_mss)
+			seg = c->peer_mss;
+		if (seg > TCP_CORE_TX_CAPACITY)
+			seg = TCP_CORE_TX_CAPACITY;
+		memcpy(c->tx_data, data + offset, seg);
+		if (tcp_send_reliable(c, TCP_FLAG_ACK | TCP_FLAG_PSH,
+				      c->snd_nxt, c->tx_data, seg, now, 0,
+				      emit, arg))
+			return -1;
+		c->snd_nxt += seg;
+		c->tx_len = seg;
+		offset = (u16)(offset + seg);
+		accepted += seg;
+	}
+	return (int)accepted;
 }
 
 int tcp_core_close(struct tcp_core_connection *c, u32 now,

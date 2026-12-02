@@ -2287,18 +2287,26 @@ static void pa220_web_service_tx(u32 now)
 		return;
 
 	if (pa220_web_response_off < pa220_web_response_len) {
+		u32 inflight, budget;
+
 		remaining = pa220_web_response_len - pa220_web_response_off;
 		limit = pa220_web_connection.peer_mss;
 		if (!limit || limit > TCP_CORE_MAX_MSS)
 			limit = TCP_CORE_MAX_MSS;
 		if (limit > TCP_CORE_TX_CAPACITY)
 			limit = TCP_CORE_TX_CAPACITY;
-		if (limit > pa220_web_connection.peer_window)
-			limit = pa220_web_connection.peer_window;
-		if (!limit)
+		/* K8 transport burst: keep the window in flight; the core
+		 * splits by MSS and 0 budget means nothing to send now. */
+		inflight = tcp_core_inflight_bytes(&pa220_web_connection);
+		budget = pa220_web_connection.peer_window > inflight ?
+			 pa220_web_connection.peer_window - inflight : 0;
+		budget *= (u32)TCP_CORE_INFLIGHT_MAX;
+		if (budget > (u32)(TCP_CORE_INFLIGHT_MAX * limit))
+			budget = (u32)(TCP_CORE_INFLIGHT_MAX * limit);
+		if (!budget)
 			return; /* Zero window: preserve the exact response offset. */
-		if (remaining > limit)
-			remaining = limit;
+		if (remaining > budget)
+			remaining = (u16)budget;
 
 		accepted = tcp_core_write(&pa220_web_connection,
 					  pa220_web_response +
@@ -2350,6 +2358,7 @@ static void pa220_web_service_tx(u32 now)
 	 * capped by MSS and the peer window exactly like the header. */
 	if (pa220_web_body_data && pa220_web_body_off < pa220_web_body_len) {
 		u32 body_remaining = pa220_web_body_len - pa220_web_body_off;
+		u32 inflight, budget;
 		u16 body_chunk;
 
 		limit = pa220_web_connection.peer_mss;
@@ -2357,12 +2366,19 @@ static void pa220_web_service_tx(u32 now)
 			limit = TCP_CORE_MAX_MSS;
 		if (limit > TCP_CORE_TX_CAPACITY)
 			limit = TCP_CORE_TX_CAPACITY;
-		if (limit > pa220_web_connection.peer_window)
-			limit = pa220_web_connection.peer_window;
-		if (!limit)
+		/* K8 transport burst: same budget rule as the header phase.
+		 * write() copies each accepted segment into the core ring,
+		 * so the bounce buffer is free at acceptance time. */
+		inflight = tcp_core_inflight_bytes(&pa220_web_connection);
+		budget = pa220_web_connection.peer_window > inflight ?
+			 pa220_web_connection.peer_window - inflight : 0;
+		budget *= (u32)TCP_CORE_INFLIGHT_MAX;
+		if (budget > (u32)(TCP_CORE_INFLIGHT_MAX * limit))
+			budget = (u32)(TCP_CORE_INFLIGHT_MAX * limit);
+		if (!budget)
 			return; /* Zero window: preserve the exact body offset. */
-		body_chunk = body_remaining > (u32)limit ?
-				     limit : (u16)body_remaining;
+		body_chunk = body_remaining > budget ?
+			     (u16)budget : (u16)body_remaining;
 
 		accepted = tcp_core_write(&pa220_web_connection,
 						  pa220_web_body_data +

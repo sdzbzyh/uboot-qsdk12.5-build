@@ -12,7 +12,15 @@
 
 #include <linux/types.h>
 
-#define TCP_CORE_MAX_MSS          536
+/* K8 transport: the wire cap follows the segment capacity so browser
+ * peers (MSS 1460) fill full segments; host tests still offer MSS 536
+ * and keep their pacing. */
+#define TCP_CORE_MAX_MSS          1460
+/* K8 transport: burst window -- reliable slots outstanding between ACKs.
+ * One slot per <=MSS segment (plus SYN/FIN flags slots).  8 x 1460 = 11.7
+ * KiB of send state per connection; defeats the browser delayed-ACK
+ * floor that capped device->browser transfers at ~13 KiB/s. */
+#define TCP_CORE_INFLIGHT_MAX     8
 #define TCP_CORE_RX_CAPACITY      4096
 #define TCP_CORE_TX_CAPACITY      1460
 #define TCP_CORE_MAX_RETRIES      5
@@ -95,10 +103,16 @@ struct tcp_core_connection {
 	u32 last_activity;
 	u32 time_wait_deadline;
 	u8 tx_wire[TCP_CORE_WIRE_MAX];
-	u8 retry_data[TCP_CORE_TX_CAPACITY];
-	u16 retry_len;
-	u8 retry_flags;
-	u32 retry_seq;
+	/* K8 transport: reliable-send ring (burst window).  pending stays
+	 * 1 while any slot is outstanding, preserving the single-connection
+	 * close/retransmit semantics the upper layers rely on. */
+	u8 inflight_len[TCP_CORE_INFLIGHT_MAX];
+	u8 inflight_flags[TCP_CORE_INFLIGHT_MAX];
+	u32 inflight_seq[TCP_CORE_INFLIGHT_MAX];
+	u8 inflight_data[TCP_CORE_INFLIGHT_MAX][TCP_CORE_TX_CAPACITY];
+	u8 inflight_head; /* oldest outstanding slot */
+	u8 inflight_count;
+	u8 inflight_tail; /* next free slot */
 };
 
 int tcp_segment_parse(const u8 *segment, u16 segment_len,
@@ -126,6 +140,8 @@ int tcp_core_write(struct tcp_core_connection *conn, const u8 *data,
 		   void *emit_arg);
 int tcp_core_close(struct tcp_core_connection *conn, u32 now_ms,
 		   tcp_core_emit_fn emit, void *emit_arg);
+/* K8 transport: bytes queued but not yet cumulatively ACKed (<= window). */
+u32 tcp_core_inflight_bytes(const struct tcp_core_connection *conn);
 
 /* Referenced by the native U-Boot network dispatcher to retain the API table. */
 const void *tcp_core_link_anchor(void);

@@ -219,6 +219,8 @@ static void inject(u32 seq,u32 ack,u8 flags,const u8 *payload,u16 payload_len)
  rx_handler(segment,len,ip_value(peer_ip),ip_value(local_ip),peer_mac);
 }
 
+static u32 server_ack_base;
+
 void eth_rx(void)
 {
  u32 ack;
@@ -229,15 +231,19 @@ void eth_rx(void)
   inject(5001,ack,TCP_FLAG_ACK,NULL,0);
  } else if(rx_events==2) {
   ack=last_server_end();
+  /* K8 burst accounting: the ACK we inject is cumulative, so the
+   * acked byte count comes from the ack value itself, not from the
+   * last emitted segment's payload (a service tick can emit a burst). */
+  server_ack_base=ack;
   inject(5001,ack,TCP_FLAG_ACK|TCP_FLAG_PSH|TCP_FLAG_FIN,
          (const u8 *)request_text_ptr,
          (u16)strlen(request_text_ptr));
  } else {
   u8 flags=last_output_len>=20?last_output[13]:0;
-  u16 hlen=last_output_len>=20?(u16)((last_output[12]>>4)*4):20;
-  u16 payload=last_output_len>=hlen?(u16)(last_output_len-hlen):0;
   ack=last_server_end();
-  if(flags&TCP_FLAG_PSH) response_bytes_acked+=payload;
+  if(flags&TCP_FLAG_PSH)
+   response_bytes_acked=ack-server_ack_base-
+                        ((flags&TCP_FLAG_FIN)?1u:0u);
   if(flags&TCP_FLAG_FIN) fin_acked=1;
   inject(5001+(u32)strlen(request_text_ptr)+1,ack,
          TCP_FLAG_ACK,NULL,0);
