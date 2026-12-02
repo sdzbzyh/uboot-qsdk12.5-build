@@ -23,6 +23,7 @@
 			 */
 			ajax({
 				url: '/reboot',
+				method: 'POST',
 				done: function (response) {
 					/* server may already be rebooting; keep the page as-is */
 				},

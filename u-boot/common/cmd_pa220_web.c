@@ -2308,6 +2308,7 @@ static int pa220_web_build_request_response(void)
 	 * before the reset fires (see pa220_web_reboot_pending). */
 	if (uri_len == 7 && !memcmp(q->uri, "/reboot", 7)) {
 		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /reboot rejected: method not POST\n");
 			pa220_web_log_request(q, 405);
 			return pa220_web_build_method_error(q, 405);
 		}

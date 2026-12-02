@@ -257,8 +257,9 @@ function ajax(options) {
         xhr.timeout = options.timeout;
     }
 
-    // 发送请求
-    const method = options.data ? "POST" : "GET";
+    // 发送请求（K8: 显式 method 优先——reboot 页必须 POST /reboot，
+    // 服务端 405 门只放行 POST）
+    const method = options.method || (options.data ? "POST" : "GET");
     xhr.open(method, options.url);
     xhr.send(options.data);
 }
