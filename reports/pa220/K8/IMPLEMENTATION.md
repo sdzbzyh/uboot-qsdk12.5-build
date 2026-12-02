@@ -152,6 +152,23 @@ crc=…`；成功后 `sf read 0x20010000 0x250000 <len>` + `crc32` 对整文件�
 **v8 谱系**：ee68e779，主 annotation 0c84ad1f…/1,527,208B=**0x174DA8**
 （可烧）；product 209eb549…/0x174148 不可烧。
 
+**会话 C 首轮 eMMC/页面升级实测（v8，2026-12-02）**：两处 armed 行均出现
+（mmc lba=3968 sectors=94520 APPLY-5b58e78e ✓；uboot total=1527208
+APPLY-6a1c8dd7 ✓）⇒ 上传/武装链路设备实证正常。但零 apply 行；
+`mmc read 0x20000000 3968 0x17138` + `crc32` = 2b323bc8 ≠ 5b58e78e 且
+`bootoctelf` 报 No elf image ⇒ **两条走查都未启动**（无 POST 到达写入器；
+part2 区域内容未变=出厂内容）。判读要点：apply 走查需要**web 服务保持
+运行 + 停留在已武装的页面上点"开始写入"**——控制台命令（mmc read 等）
+必须等走查完成并 verified 后才做（foreground 服务占用控制台，停止服务
+即断开页面轮询）。v9 加固：firmware.html 面板补齐令牌显示+预填
+（uboot.html v8 同款）；两 apply builder 入口加 recv 行（门检查之前打印
+confirm/offset）+ /uboot/plan /mmc/plan /mmc/apply 405 行——下一轮
+"点击后串口是否有 recv 行"即决胜判据：有 recv+failed=请求到达被拒；
+完全无声=走查根本没开始。
+
+**v9 谱系**：782b1205，主 annotation fc25f5fe…/1,527,720B=**0x174FA8**
+（可烧）；product f919ab2c…/0x174328 不可烧。
+
 **v7 设备验收脚本**：点侧边栏 Reboot → 串口应依次出现
 `[web] reboot armed; reset follows once the response drains` →
 （正常）`[web] response drained, resetting` 或（5s 兜底）
