@@ -183,6 +183,18 @@ armed reboot 遇静默对端 → guard 直接强制复位（不吞复位）。�
 **v10 谱系**：eaa2aca3，主 annotation a05b1c49…/1,528,040B=**0x1750E8**
 （可烧）；product fd4d549b…/0x174488 不可烧。
 
+**会话 C 第二轮（v10 设备实测）**：guard 按设计触发
+（`state=3 closing=0 ready=0`）但**静默恢复**——浏览器继续复用半开套接字：
+upload 报 status 0/ERR_CONNECTION_RESET、uboot.html 轮询超时。v11 修复三件：
+① tcp core 新增 `tcp_core_send_rst()`——guard 恢复前发 RST|ACK，浏览器
+立即废弃旧套接字（串口留痕 `listener guard: RST sent after <ms> idle`）；
+② 门限分级：空闲 keep-alive（ESTABLISHED 且无请求在途/无收尾）30s 才收，
+在途卡死维持 4s；③ main.js /upload 网络死亡（status 0）干净重试一次
+（2s 后新套接字）。单测 ub-15 锁定（UBOOT 72/0 + sanitized 全绿）。
+
+**v11 谱系**：0f46b8fa，主 annotation 94e0ec12…/1,528,648B=**0x175348**
+（可烧）；product 72980f82…/0x1746C8 不可烧。
+
 **v7 设备验收脚本**：点侧边栏 Reboot → 串口应依次出现
 `[web] reboot armed; reset follows once the response drains` →
 （正常）`[web] response drained, resetting` 或（5s 兜底）
