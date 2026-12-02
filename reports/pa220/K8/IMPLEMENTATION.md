@@ -118,6 +118,25 @@ do_reset 真被调用，u-boot 会打印 resetting...）。代码走查证实整
 3. host 单测 ub-13（UBOOT 65/0）：锁 5s 截止不误触发；超期强制触发并
    清状态。正常排空路径由 ub-12 原样覆盖。
 
+**✅ 真根因定案（v6 设备实测 + 代码走查，2026-12-02）**：v6 的 armed
+插桩在侧边栏点击后同样零输出 ⇒ 请求根本没以 POST 到达服务端。走查
+reboot.html/main.js 实锤：ajax() 按 `options.data ? "POST" : "GET"` 选
+方法，reboot 页没传 data ⇒ **一直发的是 GET /reboot** ⇒ POST-only 门
+静默 405（仅 syslog，无串口）⇒ xhr.status≠200 ⇒ done 不触发 ⇒ 转圈
+到永远。K7.5 以来"POST /reboot 无反应"是**页面层缺陷**，设备 TCP/
+do_reset 路径从未被走到。v6 兜底强制复位仍然有效（若真有 POST 到达而
+排空卡死）。v7 修复：main.js ajax 支持显式 `method`；reboot.html 传
+`method:'POST'`；服务端对 /reboot 的非 POST 打一行串口
+（`[web] /reboot rejected: method not POST`，兼容旧缓存页取证）。
+fsdata 表 sha256=9cac5affa88b2c46…。
+
+**v7 设备验收脚本**：点侧边栏 Reboot → 串口应依次出现
+`[web] reboot armed; reset follows once the response drains` →
+（正常）`[web] response drained, resetting` 或（5s 兜底）
+`[web] reboot forced after drain stall: …` → 设备复位。
+另：tftpboot 拒裸 BIN 为已知设计（PA220 tftp 校验 OCTEON 头），
+页面上传 + RAM 写入即正确替代路径。
+
 ## 2. eMMC 安装实测主流程（逐项授权）
 
 材料：artifacts/pa220/os-images/
