@@ -220,7 +220,10 @@ jobs:
           # The flashable image is the PRODUCT build (autoboot window);
           # pa220-output holds the smaller RAM-test BIN (no window).
           SRC="$RUNNER_TEMP/pa220-output-product/u-boot-octeon_pa220.bin"
-          test -s "$SRC"
+          if [ ! -s "$SRC" ]; then
+            echo "::error title=BIN PUBLISH::product BIN missing: $SRC"
+            exit 1
+          fi
           cp -f "$SRC" artifacts/pa220/builds/latest/u-boot-octeon_pa220.bin
           sha256sum artifacts/pa220/builds/latest/u-boot-octeon_pa220.bin \
             > artifacts/pa220/builds/latest/u-boot-octeon_pa220.bin.sha256
@@ -228,7 +231,11 @@ jobs:
           git config user.email "ci@users.noreply.github.com"
           git add artifacts/pa220/builds/latest
           if git commit -m "CI: publish flashable BIN $(cut -c1-16 artifacts/pa220/builds/latest/u-boot-octeon_pa220.bin.sha256) [skip ci]"; then
-            git push origin HEAD:"$GITHUB_REF"
+            if ! git push origin HEAD:"$GITHUB_REF" 2>push.err; then
+              echo "::error title=BIN PUBLISH::push failed"
+              echo "::error::PUSHERR| $(head -c 400 push.err | tr -d '\r')"
+              exit 1
+            fi
           else
             echo "BIN identical to previous build; nothing to publish"
           fi
