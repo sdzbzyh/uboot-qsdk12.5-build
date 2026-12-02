@@ -59,6 +59,27 @@ custom 区 DIFF 按上表预期处理；custom+扩窗切片与本次烧录产物
 （这是"导出=当前固件"的自洽校验）。导出文件即归档为 K8 回滚基准
 （evidence/，命名 raw_spi_…_v4.bin + sha256）。
 
+**✅ 门已达成并归档（2026-12-02，commit 7bf45760）**：用户已上传
+`reports/pa220/K8/evidence/raw_spi_00000000_01000000.bin`（16,777,216B，
+sha256 `bf69d8b58a811279b94446bb90a16ee6c8dc570cff48a79f14ba41d8dc3034df`）。
+云端核验（离线逐字节）：
+
+| 区域 @0x+0x | sha16 | 结论 |
+|---|---|---|
+| stage1 @0+0x1d80 | 9939aed2d5769838 | 基准（本 dump 即回滚基准） |
+| stage1.5 @0x1d80+0xe280 | b481d9fbddd2e85f | 基准 |
+| stage2 @0x10000+0x5f428 | 4295821202174945 | 基准 |
+| uboot-oem @0x100000+0x1400c8 | 37f606a8be36a21c | 基准 |
+| custom @0x250000+0x180000 | 4884842cefda9952 | **切片 [0x174928] == v5 产物 6945d76f… 逐字节一致**；尾隙 46,808B 全 FF |
+| env @0xe00000+0x2000 | 395fce1bca8838fa | DIFF=出厂重置语义，符合预期 |
+
+⇒ **custom 区 = v5（a2de3e7b 构建）已在设备上运行**；本 dump 即 K8 全部
+eMMC/SPI 写入操作的回滚基准（stage1/stage1.5/stage2/uboot-oem 四区 + custom
+v5 镜像 + env 快照），后续任何导出按此表比对。
+**谱系规则（教训入库）**：可烧 BIN = CI 主 annotation（pa220-p5-2c-octeon
+工件/RAM-test 行），product annotation 是第二个、**不可烧**；v5=0x174928
+由设备侧 dump 反向实证。
+
 附：`smem:stage1/stage1.5/stage2/uboot-oem/custom/env` 六个分区导出各点一次，
 顺带验收分区目标导出（文件名含基址/长度十六进制）。
 
@@ -80,6 +101,22 @@ custom 区 DIFF 按上表预期处理；custom+扩窗切片与本次烧录产物
   跳过 disable 或改异步。
 
 取证结果回填本节后实施修复，进下一构建回归。
+
+**✅ 取证结果（2026-12-02 用户回报）+ 修复已落地**：串口**无任何输出**、
+设备不复位 → **b 支实锤**（触发条件未满足即静默取消；a/c 排除——若
+do_reset 真被调用，u-boot 会打印 resetting...）。代码走查证实整条链
+零 puts：do_reset 仅在"全部响应字节 ACK + tcp_core_close 入环成功"后
+触发，浏览器离开/设备侧 FIN 环卡死则永远不触发。
+
+修复（v6 构建）：
+1. **强制兜底**：armed 后首个 service tick 锁定 5s 截止（
+   PA220_WEB_REBOOT_FORCE_MS）；到期未排空 → 打印
+   `[web] reboot forced after drain stall: inflight=%u win=%u state=%d`
+   并强制 do_reset。浏览器契约不受影响（200 JSON 早已上线）。
+2. **插桩**：armed 时 `[web] reboot armed...`；正常排空时
+   `[web] response drained, resetting`。设备一次复现即可定位卡点。
+3. host 单测 ub-13（UBOOT 65/0）：锁 5s 截止不误触发；超期强制触发并
+   清状态。正常排空路径由 ub-12 原样覆盖。
 
 ## 2. eMMC 安装实测主流程（逐项授权）
 
@@ -128,9 +165,17 @@ custom 区 DIFF 按上表预期处理；custom+扩窗切片与本次烧录产物
      新上传重武装单块完成。修掉一处 LBA 双重偏移（读回把 chunk 内
      偏移又加了一遍，chunk0 off=0 侥幸通过）——设备侧同代码不受影响。
 
-   **前置硬门**：第 0 步比对必须全 SAME（stage1/stage1.5/stage2/
-   uboot-oem 四区）+ eMMC 原始分区表备份导出（/backup `mmc:part*`）
-   完成。
+   **前置硬门**：~~第 0 步比对必须全 SAME~~ ✅ 已按归档制达成（见 §0，
+   2026-12-02 dump 归档 + custom=v5 实证）。eMMC 原始分区表备份导出
+   （/backup `mmc:part*`）仍建议在首次 apply 前做一次。
+
+   **插桩契约（v6）**：每步设备操作都会在串口留痕——armed 时
+   `[web] mmc plan armed lba=… sectors=… confirm=…`；每个 apply 调用
+   `[web] mmc apply off=… chunk=… lba=…[ final]`；任何失败
+   `[web] mmc apply failed: <code> (<msg>)`；终验成功
+   `[web] mmc region verified crc=…`。uBoot SPI 升级链（/uboot/apply）
+   同款插桩（`uboot plan armed` / `uboot apply off=… chunk=…` /
+   `uboot window verified`）——页面升级"串口无输出"的取证盲区就此消除。
 4. **initramfs 引导验证**：写入后 bootm 引导 initramfs（内存 OS，不动
    flash），确认 OpenWRT 起网。
 5. **sysupgrade**：initramfs 内通过 sysupgrade.tar 完成持久化安装

@@ -26,6 +26,7 @@ DECLARE_GLOBAL_DATA_PTR;
 
 #define PA220_WEB_TCP_PORT             80
 #define PA220_WEB_CLOSE_RETRY_MS       1000U
+#define PA220_WEB_REBOOT_FORCE_MS      5000U
 #define PA220_WEB_WRITE_RETRY_MS       100U
 #define PA220_WEB_REQUEST_TIMEOUT_MS  10000U
 #define PA220_WEB_RX_CHUNK              TCP_CORE_MAX_MSS
@@ -249,6 +250,11 @@ static u8 pa220_web_mmc_done_ok;
  * built; the reset fires once the connection has drained (all response
  * bytes ACKed and the FIN emitted), so the browser always sees the page. */
 static u8 pa220_web_reboot_pending;
+/* K8: the drain path needs the peer to ACK every response byte and the
+ * FIN slot to be accepted; a browser that walks away or a device TCP
+ * corner that never drains would silently swallow the reset.  The
+ * service loop latches a bounded deadline and forces do_reset. */
+static u32 pa220_web_reboot_deadline;
 static char pa220_web_json_buf[4096];
 
 static const char *pa220_web_ci_find(const char *hay, u16 hay_len,
@@ -628,6 +634,15 @@ static int pa220_web_build_fail_json(const char *type, const char *message)
 						 pa220_web_json_buf, n);
 }
 
+/* K8: every device-side apply failure must leave exactly one serial line;
+ * the JSON-only contract otherwise fails invisibly on the console. */
+static int pa220_web_apply_fail(const char *kind, const char *code,
+				const char *msg)
+{
+	printf("[web] %s apply failed: %s (%s)\n", kind, code, msg);
+	return pa220_web_build_fail_json(code, msg);
+}
+
 /* GET /api/storage: live read-only partition inventory for the install
  * options UI. */
 static int pa220_web_build_storage_response(void)
@@ -728,6 +743,8 @@ static void pa220_web_uboot_arm(const struct pa220_image_info *image)
 		pa220_web_crc32(0, (const u8 *)pa220_web_install_base,
 				(u32)pa220_web_uboot_total);
 	sprintf(pa220_web_uboot_token, "APPLY-%08x", pa220_web_uboot_ram_crc);
+	printf("[web] uboot plan armed total=%u confirm=%s\n",
+	       (u32)pa220_web_uboot_total, pa220_web_uboot_token);
 }
 
 /* Shared install-object emitter for POST /result and GET /uboot/plan. */
@@ -844,28 +861,28 @@ static int pa220_web_build_uboot_apply(void)
 				    pa220_web_upload_received, &fields);
 	if (!pa220_web_install_valid || !pa220_web_install_base ||
 	    !pa220_web_install_bytes)
-		return pa220_web_build_fail_json(
+		return pa220_web_apply_fail("uboot",
 			"not_armed", "no validated image in RAM");
 	if (!pa220_web_uboot_armed)
-		return pa220_web_build_fail_json(
+		return pa220_web_apply_fail("uboot",
 			"not_armed", "no armed U-Boot upgrade plan");
 	if (strcmp(fields.confirm, pa220_web_uboot_token))
-		return pa220_web_build_fail_json(
+		return pa220_web_apply_fail("uboot",
 			"confirm_mismatch",
 			"type the confirm token exactly as shown");
 	if (pa220_image_parse((const uint8_t *)pa220_web_install_base,
 			      (uint64_t)pa220_web_install_bytes, &image) ||
 	    image.format != PA220_IMAGE_OCTEON_BOOTLOADER)
-		return pa220_web_build_fail_json(
+		return pa220_web_apply_fail("uboot",
 			"unknown", "RAM image is not an OCTEON bootloader");
 	base = (const u8 *)pa220_web_install_base;
 	if (pa220_web_crc32(0, base, (u32)pa220_web_uboot_total) !=
 	    pa220_web_uboot_ram_crc)
-		return pa220_web_build_fail_json(
+		return pa220_web_apply_fail("uboot",
 			"unknown", "RAM image changed since arming");
 	if (pa220_web_backup_parse_u64(fields.offset, &off) ||
 	    off % PA220_WEB_UBOOT_CHUNK || off >= pa220_web_uboot_total)
-		return pa220_web_build_fail_json(
+		return pa220_web_apply_fail("uboot",
 			"bad_offset",
 			"offset must be 64KiB-aligned inside the window");
 	chunk = (u32)(pa220_web_uboot_total - off);
@@ -873,15 +890,17 @@ static int pa220_web_build_uboot_apply(void)
 		chunk = PA220_WEB_UBOOT_CHUNK;
 	sf = pa220_web_uboot_flash();
 	if (!sf || !sf->erase || !sf->write || !sf->read)
-		return pa220_web_build_fail_json(
+		return pa220_web_apply_fail("uboot",
 			"flash_unavailable", "SPI flash probe failed");
+	printf("[web] uboot apply off=%u chunk=%u%s\n", (unsigned)off,
+	       chunk, final ? " final" : "");
 	if (sf->erase(sf, (u32)(PA220_WEB_UBOOT_BASE + off),
 		      PA220_WEB_UBOOT_CHUNK))
-		return pa220_web_build_fail_json(
+		return pa220_web_apply_fail("uboot",
 			"erase_failed", "block erase failed");
 	if (sf->write(sf, (u32)(PA220_WEB_UBOOT_BASE + off), chunk,
 		      base + off))
-		return pa220_web_build_fail_json(
+		return pa220_web_apply_fail("uboot",
 			"write_failed", "chunk write failed");
 	/* Chunk readback: byte-compare against the RAM source. */
 	for (voff = 0; voff < chunk; voff += sizeof(pa220_web_uboot_verify)) {
@@ -891,7 +910,7 @@ static int pa220_web_build_uboot_apply(void)
 		if (sf->read(sf, (u32)(PA220_WEB_UBOOT_BASE + off + voff),
 			     got, pa220_web_uboot_verify) ||
 		    memcmp(pa220_web_uboot_verify, base + off + voff, got))
-			return pa220_web_build_fail_json(
+			return pa220_web_apply_fail("uboot",
 				"verify_failed",
 				"chunk readback differs from RAM image");
 	}
@@ -908,7 +927,7 @@ static int pa220_web_build_uboot_apply(void)
 			      (u32)(pa220_web_uboot_total - voff);
 			if (sf->read(sf, (u32)(PA220_WEB_UBOOT_BASE + voff),
 				     got, pa220_web_uboot_verify))
-				return pa220_web_build_fail_json(
+				return pa220_web_apply_fail("uboot",
 					"verify_failed",
 					"final readback failed");
 			total_crc = pa220_web_crc32(total_crc,
@@ -916,11 +935,12 @@ static int pa220_web_build_uboot_apply(void)
 						    got);
 		}
 		if (total_crc != pa220_web_uboot_ram_crc)
-			return pa220_web_build_fail_json(
+			return pa220_web_apply_fail("uboot",
 				"verify_failed",
 				"window CRC differs from RAM image");
 		pa220_web_uboot_done_ok = 1;
 		pa220_web_uboot_armed = 0; /* one armed plan, one window */
+		printf("[web] uboot window verified crc=%08x\n", total_crc);
 	}
 	pa220_web_uboot_off = off + chunk;
 	n = pa220_web_json_append(pa220_web_json_buf,
@@ -984,6 +1004,9 @@ static void pa220_web_mmc_arm(const struct pa220_image_info *image,
 				(const u8 *)pa220_web_install_base +
 				payload_off, payload_size);
 	sprintf(pa220_web_mmc_token, "APPLY-%08x", pa220_web_mmc_ram_crc);
+	printf("[web] mmc plan armed lba=%llu sectors=%u confirm=%s\n",
+	       (unsigned long long)pa220_web_mmc_start_lba,
+	       (u32)pa220_web_mmc_sectors, pa220_web_mmc_token);
 }
 
 /* Shared armed-plan emitter for GET /mmc/plan. */
@@ -1046,29 +1069,29 @@ static int pa220_web_build_mmc_apply(void)
 				    pa220_web_upload_received, &fields);
 	if (!pa220_web_install_valid || !pa220_web_install_base ||
 	    !pa220_web_install_bytes)
-		return pa220_web_build_fail_json(
+		return pa220_web_apply_fail("mmc",
 			"not_armed", "no validated image in RAM");
 	if (!pa220_web_mmc_armed)
-		return pa220_web_build_fail_json(
+		return pa220_web_apply_fail("mmc",
 			"not_armed", "no armed eMMC install plan");
 	if (strcmp(fields.confirm, pa220_web_mmc_token))
-		return pa220_web_build_fail_json(
+		return pa220_web_apply_fail("mmc",
 			"confirm_mismatch",
 			"type the confirm token exactly as shown");
 	if (pa220_image_parse((const uint8_t *)pa220_web_install_base,
 			      (uint64_t)pa220_web_install_bytes, &image) ||
 	    image.format == PA220_IMAGE_OCTEON_BOOTLOADER)
-		return pa220_web_build_fail_json(
+		return pa220_web_apply_fail("mmc",
 			"unknown", "RAM image does not match the armed plan");
 	base = (const u8 *)pa220_web_install_base +
 	       pa220_web_mmc_payload_off;
 	if (pa220_web_crc32(0, base, pa220_web_mmc_payload_size) !=
 	    pa220_web_mmc_ram_crc)
-		return pa220_web_build_fail_json(
+		return pa220_web_apply_fail("mmc",
 			"unknown", "RAM image changed since arming");
 	if (pa220_web_backup_parse_u64(fields.offset, &off) ||
 	    off % 512ULL || off >= pa220_web_mmc_payload_size)
-		return pa220_web_build_fail_json(
+		return pa220_web_apply_fail("mmc",
 			"bad_offset",
 			"offset must be 512-aligned inside the payload");
 	chunk = pa220_web_mmc_payload_size - (u32)off;
@@ -1076,13 +1099,16 @@ static int pa220_web_build_mmc_apply(void)
 		chunk = PA220_WEB_MMC_CHUNK_SECTORS * 512u;
 	d = pa220_web_mmc_dev();
 	if (!d || !d->block_write || !d->block_read || d->blksz != 512)
-		return pa220_web_build_fail_json(
+		return pa220_web_apply_fail("mmc",
 			"flash_unavailable", "eMMC device not available");
 	/* Whole sectors except a short tail: pad the tail sector with
 	 * zeros in a bounce buffer, then compare only the payload bytes.
 	 * lba already includes the payload offset (off/512); the readback
 	 * below must add only the intra-chunk sector index. */
 	lba = pa220_web_mmc_start_lba + off / 512ULL;
+	printf("[web] mmc apply off=%llu chunk=%u lba=%llu%s\n",
+	       (unsigned long long)off, chunk, (unsigned long long)lba,
+	       final ? " final" : "");
 	{
 		u64 chunk_sectors = ((u64)chunk + 511ULL) / 512ULL;
 
@@ -1095,7 +1121,7 @@ static int pa220_web_build_mmc_apply(void)
 			if (d->block_write(d->dev,
 					   (lbaint_t)(lba + chunk / 512u),
 					   1, pa220_web_mmc_sector) != 1)
-				return pa220_web_build_fail_json(
+				return pa220_web_apply_fail("mmc",
 					"write_failed", "tail write failed");
 			chunk_sectors--;
 		}
@@ -1103,7 +1129,7 @@ static int pa220_web_build_mmc_apply(void)
 		    d->block_write(d->dev, (lbaint_t)lba,
 				   (lbaint_t)chunk_sectors,
 				   base + off) != (unsigned long)chunk_sectors)
-			return pa220_web_build_fail_json(
+			return pa220_web_apply_fail("mmc",
 				"write_failed", "chunk write failed");
 	}
 	/* Chunk readback: byte-compare against the RAM source. */
@@ -1120,10 +1146,10 @@ static int pa220_web_build_mmc_apply(void)
 				  (lbaint_t)((take + 511ULL) / 512ULL),
 				  pa220_web_mmc_verify) !=
 		    (lbaint_t)((take + 511ULL) / 512ULL))
-			return pa220_web_build_fail_json(
+			return pa220_web_apply_fail("mmc",
 				"verify_failed", "chunk readback failed");
 		if (memcmp(pa220_web_mmc_verify, base + off + voff, got))
-			return pa220_web_build_fail_json(
+			return pa220_web_apply_fail("mmc",
 				"verify_failed",
 				"chunk readback differs from RAM image");
 	}
@@ -1148,18 +1174,19 @@ static int pa220_web_build_mmc_apply(void)
 					  (lbaint_t)((take + 511ULL) / 512ULL),
 					  pa220_web_mmc_verify) !=
 			    (lbaint_t)((take + 511ULL) / 512ULL))
-				return pa220_web_build_fail_json(
+				return pa220_web_apply_fail("mmc",
 					"verify_failed",
 					"final readback failed");
 			total_crc = pa220_web_crc32(total_crc,
 						    pa220_web_mmc_verify, got);
 		}
 		if (total_crc != pa220_web_mmc_ram_crc)
-			return pa220_web_build_fail_json(
+			return pa220_web_apply_fail("mmc",
 				"verify_failed",
 				"region CRC differs from RAM image");
 		pa220_web_mmc_done_ok = 1;
 		pa220_web_mmc_armed = 0; /* one armed plan, one region */
+		printf("[web] mmc region verified crc=%08x\n", total_crc);
 	}
 	pa220_web_mmc_off_bytes = off + chunk;
 	n = pa220_web_json_append(pa220_web_json_buf,
@@ -1196,6 +1223,8 @@ static int pa220_web_build_reboot_response(void)
 					      pa220_web_json_buf, n))
 		return -1;
 	pa220_web_reboot_pending = 1;
+	pa220_web_reboot_deadline = 0; /* latched on the first service tick */
+	puts("[web] reboot armed; reset follows once the response drains\n");
 	return 0;
 }
 
@@ -1451,6 +1480,7 @@ static void pa220_web_http_reset(void)
 	pa220_web_body_off = 0;
 	pa220_web_backup_streaming = 0;
 	pa220_web_reboot_pending = 0;
+	pa220_web_reboot_deadline = 0;
 	pa220_web_request_started = 0;
 	pa220_web_response_ready = 0;
 	pa220_web_response_closing = 0;
@@ -2704,6 +2734,8 @@ static void pa220_web_service_tx(u32 now)
 			 * reboot JSON and the page; reset now. */
 			if (pa220_web_reboot_pending) {
 				pa220_web_reboot_pending = 0;
+				pa220_web_reboot_deadline = 0;
+				puts("[web] response drained, resetting\n");
 				(void)do_reset(NULL, 0, 0, NULL);
 			}
 		} else {
@@ -2715,6 +2747,26 @@ static void pa220_web_service_tx(u32 now)
 
 static void pa220_web_service(u32 now)
 {
+	/* K8: a stalled drain must not swallow the user-visible reboot.
+	 * The 200 JSON is on the wire long before this fires, so forcing
+	 * keeps the browser contract and the serial line explains why. */
+	if (pa220_web_reboot_pending) {
+		if (!pa220_web_reboot_deadline)
+			pa220_web_reboot_deadline =
+				now + PA220_WEB_REBOOT_FORCE_MS;
+		if (pa220_web_time_reached(now,
+					   pa220_web_reboot_deadline)) {
+			printf("[web] reboot forced after drain stall: "
+			       "inflight=%u win=%u state=%d\n",
+			       tcp_core_inflight_bytes(&pa220_web_connection),
+			       pa220_web_connection.peer_window,
+			       (int)pa220_web_connection.state);
+			pa220_web_reboot_pending = 0;
+			pa220_web_reboot_deadline = 0;
+			(void)do_reset(NULL, 0, 0, NULL);
+			return;
+		}
+	}
 	if (pa220_web_connection.state == TCP_CORE_LISTEN) {
 		if (pa220_web_peer.valid)
 			tcp_ipv4_tx_clear(&pa220_web_peer);
@@ -3131,9 +3183,8 @@ static int pa220_web_start(int dhcpd_mode)
 		pa220_web_previous_udp_handler = net_get_udp_handler();
 		net_set_udp_handler(pa220_web_dhcpd_udp_rx);
 		pa220_web_dhcpd_enabled = 1;
-		puts("pa220 web: RAM-only DHCP server enabled on MGT octrgmii0\n");
-		puts("Pool: subnet .100-.107, lease 3600s; use a direct cable or "
-		     "isolated VLAN\n");
+		/* K8: the two-line serial banner is gone (user decision A);
+		 * the pool facts remain in the syslog event below. */
 		http_handler_syslog_event(
 			"pa220 web: RAM-only DHCP server enabled (pool .100-.107, lease 3600s)\n",
 			sizeof("pa220 web: RAM-only DHCP server enabled (pool .100-.107, lease 3600s)\n") - 1);

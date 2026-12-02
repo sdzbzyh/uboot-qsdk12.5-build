@@ -495,6 +495,24 @@ int main(void)
   UBC(do_reset_stub_count == resets_before + 1);
  }
 
+ /* ub-13: forced reset — a drain that never completes must still reset
+  * once the bounded deadline passes (device-side silent-stall guard). */
+ {
+  int resets_before = do_reset_stub_count;
+
+  pa220_web_reboot_pending = 1;
+  pa220_web_reboot_deadline = 0;
+  /* First tick latches the deadline and must not fire. */
+  pa220_web_service(1000000);
+  UBC(do_reset_stub_count == resets_before);
+  UBC(pa220_web_reboot_pending == 1);
+  /* Past the 5s force deadline the reset fires and clears state. */
+  pa220_web_service(1000000 + 6000);
+  UBC(do_reset_stub_count == resets_before + 1);
+  UBC(pa220_web_reboot_pending == 0);
+  UBC(pa220_web_reboot_deadline == 0);
+ }
+
  fprintf(stderr, "UBOOT HOST: checks=%u failures=%u\n", ub_checks,
          ub_failures);
  if (ub_failures) return 1;
