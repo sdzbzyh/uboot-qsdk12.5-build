@@ -169,6 +169,20 @@ confirm/offset）+ /uboot/plan /mmc/plan /mmc/apply 405 行——下一轮
 **v9 谱系**：782b1205，主 annotation fc25f5fe…/1,527,720B=**0x174FA8**
 （可烧）；product f919ab2c…/0x174328 不可烧。
 
+**✅ 后置待修 #3 第二候选实锤（v9 设备实测 2026-12-02）**：用户控制台
+实录——GET /mmc/plan 与 /uboot/plan 轮询全部 `ERR_CONNECTION_TIMED_OUT`
+（SYN 无应答），而上传本身成功 ⇒ **大上传 + /result 后 TCP 监听槽卡死在
+非 LISTEN 状态且无恢复路径**（回 LISTEN 仅靠 TIME_WAIT retire；静默对端
+把整个 web 服务拖死，面板自然永不出现）。v10 修复 = **listener guard**：
+跟踪前进量（响应字节/体字节被接受、TCP 状态迁移），非 LISTEN 且 4s 零
+前进 → `pa220_web_reset_listener()` 恢复监听（串口留痕
+`[web] listener guard: no progress 4000ms state=… -- recovering`）；
+armed reboot 遇静默对端 → guard 直接强制复位（不吞复位）。单测 ub-13/14
+锁定（UBOOT 69/0）。
+
+**v10 谱系**：eaa2aca3，主 annotation a05b1c49…/1,528,040B=**0x1750E8**
+（可烧）；product fd4d549b…/0x174488 不可烧。
+
 **v7 设备验收脚本**：点侧边栏 Reboot → 串口应依次出现
 `[web] reboot armed; reset follows once the response drains` →
 （正常）`[web] response drained, resetting` 或（5s 兜底）
