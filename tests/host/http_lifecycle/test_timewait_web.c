@@ -141,6 +141,38 @@ int main(void)
  tw_inject(49152, 8000, 0, TCP_FLAG_SYN, peer_mac);
  TWC(!pa220_web_timewait[0].valid);
  TWC(pa220_web_connection.state == TCP_CORE_SYN_RECEIVED);
+ /* K8 v15: a bare SYN from a NEW browser port supersedes an idle
+  * zombie ESTABLISHED slot (the "click produces no serial output"
+  * fix): adopt, complete the handshake on the new port and accept
+  * data -- the whole click path. */
+ tcp_ipv4_tx_clear(&pa220_web_peer);
+ TWC(tcp_core_listen(&pa220_web_connection, local_ip, 80, 5000) == 0);
+ tw_inject(49160, 6000, 0, TCP_FLAG_SYN, peer_mac);
+ TWC(pa220_web_connection.state == TCP_CORE_SYN_RECEIVED);
+ tw_inject(49160, 6001, 5001, TCP_FLAG_ACK, peer_mac);
+ TWC(pa220_web_connection.state == TCP_CORE_ESTABLISHED);
+ /* Idle zombie: adoption must switch to port 49161 (new ISS =
+  * 5000+0x10001, so the ACK acks 5000+0x10001+1). */
+ tw_inject(49161, 6100, 0, TCP_FLAG_SYN, peer_mac);
+ TWC(pa220_web_connection.state == TCP_CORE_SYN_RECEIVED);
+ TWC(pa220_web_connection.remote_port == 49161);
+ tw_inject(49161, 6101, 5000 + 0x10001 + 1, TCP_FLAG_ACK, peer_mac);
+ TWC(pa220_web_connection.state == TCP_CORE_ESTABLISHED &&
+     pa220_web_connection.remote_port == 49161);
+ /* A transfer owning the slot protects it: stray SYN is ignored. */
+ pa220_web_upload_active = 2;
+ tw_inject(49162, 6200, 0, TCP_FLAG_SYN, peer_mac);
+ TWC(pa220_web_connection.state == TCP_CORE_ESTABLISHED &&
+     pa220_web_connection.remote_port == 49161);
+ pa220_web_upload_active = 0;
+ /* Data on a never-established port is dropped, not fed to the core. */
+ tw_inject_payload(peer_ip, 49163, 7000, 6102, TCP_FLAG_ACK | TCP_FLAG_PSH,
+                   peer_mac, (const u8 *)"GET / HTTP/1.1\r\n\r\n", 16);
+ TWC(pa220_web_connection.state == TCP_CORE_ESTABLISHED &&
+     pa220_web_connection.remote_port == 49161);
+ tw_inject(49161, 6102, 5000 + 0x10001 + 2, TCP_FLAG_ACK | TCP_FLAG_PSH,
+           peer_mac);
+
  printf("WEB TIME_WAIT quarantine: %u checks, %u failures\n", tw_checks, tw_failures);
  return tw_failures ? 1 : 0;
 }

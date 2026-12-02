@@ -69,7 +69,11 @@ static void test_fsdata_table(void)
  a = find_str("/reboot.html");
  CHECK(a && (a->flags & PA220_FSDATA_FLAG_GZIP));
  CHECK(a && a->data[0] == 0x1f && a->data[1] == 0x8b);
- CHECK(find_str("/env.html") == NULL);
+ /* K8.5: env page served again -- the /env backend now exists. */
+ CHECK(find_str("/env.html") != NULL);
+ a = find_str("/env.html");
+ CHECK(a && (a->flags & PA220_FSDATA_FLAG_GZIP));
+ CHECK(a && a->data[0] == 0x1f && a->data[1] == 0x8b);
  CHECK(find_str("/webterm.html") == NULL);
  /* exact-match semantics: no prefix, suffix, or case tolerance */
  CHECK(find_str("/style") == NULL);

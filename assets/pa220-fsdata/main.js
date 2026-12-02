@@ -1999,6 +1999,11 @@ class FileUploadComponent {
 
         const formData = new FormData();
         formData.append('auto_reboot', autoRebootAfterSuccess ? 'true' : 'false');
+        // K8.5 installer options: the firmware page's target selector
+        // (absent/empty = the server default partition).
+        const installTargetEl = document.getElementById('installTarget');
+        if (installTargetEl && installTargetEl.value)
+            formData.append('target', installTargetEl.value);
 
         const xhr = new XMLHttpRequest();
 

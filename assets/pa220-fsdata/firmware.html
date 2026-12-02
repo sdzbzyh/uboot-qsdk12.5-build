@@ -42,6 +42,7 @@
 								</div>
 								<input type="file" id="fileInput" class="file-input">
 								<div class="upload-actions">
+									<select id="installTarget" class="file-input" style="max-width: 260px; height: auto; padding: 8px;"></select>
 									<button type="button" id="uploadBtn" class="button" data-i18n="common.upload"></button>
 								</div>
 							</div>
@@ -206,6 +207,22 @@
     }
 
     window.addEventListener("load", function () {
+        /* K8.5 installer options: populate the target partition selector
+         * from the live inventory.  Empty selection = the server default
+         * (part3, factory sysroot slot 2); part2 stays factory. */
+        fetch("/api/storage", { cache: "no-store" }).then(function (r) {
+            return r.ok ? r.json() : null;
+        }).then(function (j) {
+            var sel = $("installTarget");
+            if (!sel || !j || j.status !== "success") return;
+            (j.info.partitions || []).forEach(function (p) {
+                var o = document.createElement("option");
+                o.value = String(p.index);
+                o.textContent = "part" + p.index + " · LBA " + p.start_lba +
+                                " · " + p.mb + " MB";
+                sel.appendChild(o);
+            });
+        }).catch(function () {});
         var btn = $("mmcApplyBtn");
         if (btn) {
             btn.addEventListener("click", function () {

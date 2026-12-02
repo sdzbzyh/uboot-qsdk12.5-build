@@ -36,6 +36,7 @@ ASSET_MAP = {
     "backup.html": ("/backup.html", "text/html; charset=utf-8", True),
     "uboot.html": ("/uboot.html", "text/html; charset=utf-8", True),
     "reboot.html": ("/reboot.html", "text/html; charset=utf-8", True),
+    "env.html": ("/env.html", "text/html; charset=utf-8", True),
     "404.html": ("/404.html", "text/html; charset=utf-8", True),
     "style.css": ("/style.css", "text/css; charset=utf-8", True),
     "main.js": ("/main.js", "application/javascript", True),

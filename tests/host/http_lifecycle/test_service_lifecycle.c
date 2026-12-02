@@ -84,6 +84,9 @@ int pa220_host_setenv(const char *name, const char *value)
  strcpy(e->value,value); e->present=1;
  return 0;
 }
+int pa220_host_saveenv(void) { return 0; }
+char *pa220_host_getenv_default(const char *name)
+{ (void)name; return NULL; }
 static void set_initial(const char *name,const char *value)
 {
  struct env_entry *e=entry(name);

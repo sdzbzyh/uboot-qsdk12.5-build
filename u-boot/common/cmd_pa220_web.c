@@ -282,6 +282,10 @@ struct pa220_web_form_fields {
 	/* K7.5(C): /uboot/apply gated write fields. */
 	char confirm[40];
 	char offset[24];
+	/* K8.5: /env/set|unset|reset fields. */
+	char ename[32];
+	char evalue[256];
+	char envfile[2048];
 };
 
 #include <mmc.h> /* host: shim in tests/host/http_lifecycle/include */
@@ -579,6 +583,15 @@ static void pa220_web_parse_form_fields(const u8 *body, u32 len,
 		} else if (!memcmp(fn, "offset", 6) && fn[6] == '"') {
 			dest = f->offset;
 			dest_cap = sizeof(f->offset);
+		} else if (!memcmp(fn, "name", 4) && fn[4] == '"') {
+			dest = f->ename;
+			dest_cap = sizeof(f->ename);
+		} else if (!memcmp(fn, "value", 5) && fn[5] == '"') {
+			dest = f->evalue;
+			dest_cap = sizeof(f->evalue);
+		} else if (!memcmp(fn, "envfile", 7) && fn[7] == '"') {
+			dest = f->envfile;
+			dest_cap = sizeof(f->envfile);
 		}
 		/* value runs to the next CRLF--boundary */
 		vstart = hdr_end;
@@ -2144,6 +2157,20 @@ static int pa220_web_upload_begin(const struct http_request *q)
 		return 0;
 	}
 
+	/* K8.5: POST /env/set|del|reset capture their small form the
+	 * same way /result does; the operation runs after the drain. */
+	if (pa220_web_request_uri_len(q) >= 5 &&
+	    !memcmp(q->uri, "/env/", 5)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4])
+			return 0; /* the dispatcher answers 405 */
+		pa220_web_upload_active = 2;
+		pa220_web_upload_extract_boundary(q);
+		if (cl > PA220_WEB_RESULT_CAPTURE_MAX)
+			return -1; /* 413: form capture overflow */
+		pa220_web_upload_base = pa220_web_result_capture;
+		return 0;
+	}
+
 	/* K7.5(C): POST /uboot/apply carries the small confirm form
 	 * (confirm/offset); the gated chunk write runs after the drain. */
 	if (pa220_web_request_uri_len(q) == 12 &&
@@ -2280,6 +2307,224 @@ static int pa220_web_build_asset_response(
 	return 0;
 }
 
+/* K8.5: user-editable environment keys.  Default-deny: any name outside
+ * this list is rejected so the web recovery contract, network runtime
+ * keys and everything u-boot internals rely on stay untouched. */
+static const char *const pa220_web_env_allowlist[] = {
+	"bootcmd", "bootdelay", "bootpart", "loadaddr", "ramimage",
+	"ipaddr", "serverip", "netmask", "gatewayip", "dnsip",
+	"autoload", "ethact", "ethprime",
+};
+
+static int pa220_web_env_allowed(const char *name)
+{
+	unsigned i;
+
+	if (!name || !name[0] || strlen(name) >= 32)
+		return 0;
+	for (i = 0;
+	     i < sizeof(pa220_web_env_allowlist) /
+		 sizeof(pa220_web_env_allowlist[0]);
+	     i++)
+		if (!strcmp(name, pa220_web_env_allowlist[i]))
+			return 1;
+	return 0;
+}
+
+/* GET /env/list: printenv-style lines over the editable set -- the
+ * frozen uBootKit main.js parses exactly this shape. */
+static int pa220_web_build_env_list(void)
+{
+	static char body[1600];
+	u32 n = 0;
+	int i, count = (int)(sizeof(pa220_web_env_allowlist) /
+			     sizeof(pa220_web_env_allowlist[0]));
+
+	for (i = 0; i < count; i++) {
+		const char *v = getenv(pa220_web_env_allowlist[i]);
+
+		if (v && *v)
+			n += (u32)snprintf(body + n, sizeof(body) - n,
+					   "%s=%s\n",
+					   pa220_web_env_allowlist[i], v);
+		else
+			n += (u32)snprintf(body + n, sizeof(body) - n,
+					   "%s=\n", pa220_web_env_allowlist[i]);
+	}
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "text/plain",
+						 body, n);
+}
+
+static int pa220_web_build_env_ok(void)
+{
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "text/plain", "ok", 2);
+}
+
+static int pa220_web_build_env_fail(const char *msg)
+{
+	printf("[web] env rejected: %s\n", msg);
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 400, "text/plain",
+						 msg, (u32)strlen(msg));
+}
+
+/* POST /env/set|unset|reset/single: one serial line per operation,
+ * default-deny on the name, saveenv() before the response is built. */
+static int pa220_web_build_env_op(const char *op)
+{
+	struct pa220_web_form_fields fields;
+	const char *dflt;
+
+	pa220_web_parse_form_fields(pa220_web_result_capture,
+				    pa220_web_upload_received, &fields);
+	if (!pa220_web_env_allowed(fields.ename)) {
+		printf("[web] env %s rejected: \"%s\" is not editable\n",
+		       op, fields.ename[0] ? fields.ename : "<empty>");
+		return pa220_web_build_env_fail(
+			"name is not in the editable set");
+	}
+	if (!strcmp(op, "set")) {
+		if (setenv(fields.ename, fields.evalue)) {
+			printf("[web] env set %s: setenv failed\n",
+			       fields.ename);
+			return pa220_web_build_env_fail(
+				"setenv rejected the value");
+		}
+	} else if (!strcmp(op, "unset")) {
+		if (!getenv(fields.ename)) {
+			printf("[web] env unset %s: not present\n",
+			       fields.ename);
+			return pa220_web_build_env_fail(
+				"variable is not set");
+		}
+		if (setenv(fields.ename, NULL)) {
+			printf("[web] env unset %s: setenv failed\n",
+			       fields.ename);
+			return pa220_web_build_env_fail(
+				"setenv rejected the delete");
+		}
+	} else { /* reset/single */
+		dflt = getenv_default(fields.ename);
+		if (!dflt) {
+			printf("[web] env reset %s: no default\n",
+			       fields.ename);
+			return pa220_web_build_env_fail(
+				"variable has no default");
+		}
+		if (setenv(fields.ename, dflt)) {
+			printf("[web] env reset %s: setenv failed\n",
+			       fields.ename);
+			return pa220_web_build_env_fail(
+				"setenv rejected the value");
+		}
+	}
+	if (saveenv()) {
+		printf("[web] env %s %s: saveenv failed\n", op,
+		       fields.ename);
+		return pa220_web_build_env_fail(
+			"environment could not be saved");
+	}
+	printf("[web] env %s %s=%s saved\n", op, fields.ename,
+	       getenv(fields.ename) ? getenv(fields.ename) : "");
+	return pa220_web_build_env_ok();
+}
+
+/* POST /env/reset/all: reset every editable variable that has a
+ * factory default; variables without one are left untouched. */
+static int pa220_web_build_env_reset_all(void)
+{
+	int i, count = (int)(sizeof(pa220_web_env_allowlist) /
+			     sizeof(pa220_web_env_allowlist[0]));
+
+	for (i = 0; i < count; i++) {
+		const char *dflt = getenv_default(pa220_web_env_allowlist[i]);
+
+		if (dflt && strcmp(dflt, getenv(pa220_web_env_allowlist[i]) ?
+				   getenv(pa220_web_env_allowlist[i]) : ""))
+			if (setenv(pa220_web_env_allowlist[i], dflt)) {
+				printf("[web] env reset-all %s: setenv "
+				       "failed\n",
+				       pa220_web_env_allowlist[i]);
+				return pa220_web_build_env_fail(
+					"setenv rejected the value");
+			}
+	}
+	if (saveenv()) {
+		printf("[web] env reset-all: saveenv failed\n");
+		return pa220_web_build_env_fail(
+			"environment could not be saved");
+	}
+	printf("[web] env reset-all saved\n");
+	return pa220_web_build_env_ok();
+}
+
+/* POST /env/restore: import a printenv-style dump; lines naming
+ * variables outside the editable set are skipped, so a full factory
+ * dump restores the user keys without touching the contract keys. */
+static int pa220_web_build_env_restore(void)
+{
+	struct pa220_web_form_fields fields;
+	const char *p;
+	int applied = 0;
+
+	pa220_web_parse_form_fields(pa220_web_result_capture,
+				    pa220_web_upload_received, &fields);
+	for (p = fields.envfile; *p; ) {
+		const char *eol = strchr(p, '\n');
+		const char *eq = strchr(p, '=');
+		size_t line_len = eol ? (size_t)(eol - p) : strlen(p);
+		char name[32];
+		size_t name_len;
+
+		if (!eq || eq >= p + line_len) {
+			if (!eol)
+				break;
+			p = eol + 1;
+			continue;
+		}
+		name_len = (size_t)(eq - p);
+		if (name_len >= sizeof(name)) {
+			if (!eol)
+				break;
+			p = eol + 1;
+			continue;
+		}
+		memcpy(name, p, name_len);
+		name[name_len] = '\0';
+		if (pa220_web_env_allowed(name)) {
+			char value[256];
+			size_t value_len = line_len - name_len - 1;
+
+			if (value_len >= sizeof(value))
+				value_len = sizeof(value) - 1;
+			memcpy(value, eq + 1, value_len);
+			value[value_len] = '\0';
+			if (!setenv(name, value)) {
+				printf("[web] env restore %s=%s\n", name,
+				       value);
+				applied++;
+			}
+		}
+		if (!eol)
+			break;
+		p = eol + 1;
+	}
+	if (!applied) {
+		printf("[web] env restore: nothing editable imported\n");
+		return pa220_web_build_env_fail(
+			"no editable variables imported");
+	}
+	if (saveenv()) {
+		printf("[web] env restore: saveenv failed\n");
+		return pa220_web_build_env_fail(
+			"environment could not be saved");
+	}
+	printf("[web] env restore saved: %d variables\n", applied);
+	return pa220_web_build_env_ok();
+}
+
 static int pa220_web_build_request_response(void)
 {
 	const struct pa220_fsdata_asset *asset;
@@ -2360,6 +2605,69 @@ static int pa220_web_build_request_response(void)
 			return pa220_web_build_method_error(q, 405);
 		}
 		if (pa220_web_build_mmc_apply())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	/* K8.5: uBootKit-style user environment editing. */
+	if (uri_len == 9 && !memcmp(q->uri, "/env/list", 9)) {
+		if (memcmp(q->method, "GET", 3) || q->method[3]) {
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_env_list())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	if (uri_len == 8 && !memcmp(q->uri, "/env/set", 8)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /env/set rejected: method not POST\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_env_op("set"))
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	if (uri_len == 10 && !memcmp(q->uri, "/env/unset", 10)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /env/unset rejected: method not POST\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_env_op("unset"))
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	if (uri_len == 17 && !memcmp(q->uri, "/env/reset/single", 17)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /env/reset/single rejected: "
+			       "method not POST\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_env_op("reset/single"))
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	if (uri_len == 14 && !memcmp(q->uri, "/env/reset/all", 14)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /env/reset/all rejected: "
+			       "method not POST\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_env_reset_all())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	if (uri_len == 12 && !memcmp(q->uri, "/env/restore", 12)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /env/restore rejected: "
+			       "method not POST\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_env_restore())
 			return pa220_web_build_error_response();
 		return 0;
 	}
@@ -2931,22 +3239,72 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 			pa220_web_reset_listener();
 			return;
 		}
-		/* K8: a bare SYN while the slot is in a terminal state is
-		 * a NEW browser connection superseding the dead slot.
-		 * Without this, the SYN reaches a core that must drop it
-		 * and the browser waits for SYN retries that only succeed
-		 * when a poll tick happens to recycle the listener. */
-		if (view.flags == TCP_FLAG_SYN && !view.payload_len &&
-		    (pa220_web_connection.state == TCP_CORE_FIN_WAIT_1 ||
-		     pa220_web_connection.state == TCP_CORE_FIN_WAIT_2 ||
-		     pa220_web_connection.state == TCP_CORE_CLOSE_WAIT ||
-		     pa220_web_connection.state == TCP_CORE_CLOSING ||
-		     pa220_web_connection.state == TCP_CORE_LAST_ACK ||
-		     pa220_web_connection.state == TCP_CORE_TIME_WAIT)) {
+		/* Segments for another local port are not ours. */
+		if (view.dest_port != PA220_WEB_TCP_PORT)
+			return;
+		/* K8 v15: the source PORT identifies the browser
+		 * connection -- the peer IP is shared by all of them.  A
+		 * bare SYN from a different port is a NEW browser
+		 * connection.  On an idle slot it supersedes it: the
+		 * browser abandoned the keep-alive the server still
+		 * holds (the zombie ESTABLISHED slot left behind after
+		 * the upload), and feeding the SYN to a core bound to
+		 * the old four-tuple silently swallows it -- exactly
+		 * the "click produces no serial output" failure. */
+		if (view.source_port != pa220_web_connection.remote_port) {
+			if (view.flags == TCP_FLAG_SYN && !view.payload_len) {
+				if (pa220_web_upload_active == 2 ||
+				    pa220_web_response_ready ||
+				    pa220_web_response_closing) {
+					printf("[web] stray SYN port %u while "
+					       "busy -- ignored\n",
+					       (unsigned)view.source_port);
+					return;
+				}
+				printf("[web] new SYN port %u supersedes idle "
+				       "slot (port %u state %d) -- adopting\n",
+				       (unsigned)view.source_port,
+				       (unsigned)
+				       pa220_web_connection.remote_port,
+				       (int)pa220_web_connection.state);
+				pa220_web_reset_listener();
+				if (tcp_ipv4_tx_learn_peer(&pa220_web_peer,
+							   src, src_mac))
+					return;
+			} else {
+				printf("[web] stray segment port %u state %d "
+				       "flags 0x%02x len %u -- dropped\n",
+				       (unsigned)view.source_port,
+				       (int)pa220_web_connection.state,
+				       (unsigned)view.flags,
+				       (unsigned)view.payload_len);
+				return;
+			}
+		} else if (view.flags == TCP_FLAG_SYN &&
+			   !view.payload_len &&
+			   (pa220_web_connection.state ==
+			    TCP_CORE_FIN_WAIT_1 ||
+			    pa220_web_connection.state ==
+			    TCP_CORE_FIN_WAIT_2 ||
+			    pa220_web_connection.state ==
+			    TCP_CORE_CLOSE_WAIT ||
+			    pa220_web_connection.state ==
+			    TCP_CORE_CLOSING ||
+			    pa220_web_connection.state ==
+			    TCP_CORE_LAST_ACK ||
+			    pa220_web_connection.state ==
+			    TCP_CORE_TIME_WAIT)) {
+			/* K8: a bare SYN on the same port while the slot is
+			 * in a terminal state is a new connection too.
+			 * reset_listener clears the L2 peer, so it must be
+			 * re-learned or the SYN-ACK cannot be emitted. */
 			printf("[web] new SYN adopts terminal slot "
 			       "(state=%d) -- re-listening\n",
 			       (int)pa220_web_connection.state);
 			pa220_web_reset_listener();
+			if (tcp_ipv4_tx_learn_peer(&pa220_web_peer, src,
+						   src_mac))
+				return;
 		}
 	}
 

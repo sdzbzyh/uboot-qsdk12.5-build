@@ -232,6 +232,40 @@ upload 报 status 0/ERR_CONNECTION_RESET、uboot.html 轮询超时。v11 修复�
 窗口，不可烧）。v5-v11 设备实测烧的全部是主 annotation=product，逐一
 吻合（此前手册中"product 不可烧"的标注反了，特此更正）。
 
+**✅ v15：点击无反应根因修复 + env 页面上线（K8.5）**：
+1. **v14 点击无反应根因（代码级实锤）**：浏览器轮询用连接 A；上传结束后
+   浏览器侧关闭 A，服务器槽仍持 ESTABLISHED 僵尸；点击时浏览器开**新连接
+   B**（不同源端口），rx else 分支只校验**源 IP**（不查端口）→ B 的 SYN 落进
+   4 元组不匹配的核心被静默吞掉 → 串口零输出、fetch 干等超时。v13 的终端态
+   接管不覆盖 ESTABLISHED，且其同端口路径在 reset_listener 清 peer 后未重新
+   learn（SYN-ACK 发不出，一并修复）。
+2. **v15 rx 策略**：源端口 = 连接身份。非 LISTEN 态收到**其他端口的裸 SYN**：
+   槽空闲（非 upload_active==2/response_ready/response_closing）→ 接管
+   （re-listen + 重学 L2 peer + 放行 SYN，日志 `new SYN port %u supersedes
+   idle slot`）；槽忙 → 忽略+日志。其他端口的非 SYN 段 → 丢弃+日志。
+   同端口终端态 SYN 接管保留（v13 语义 + peer 重学修复）。
+3. **env API（uBootKit text/plain 契约，冻结 main.js 即客户端）**：
+   GET /env/list = printenv 行格式（可编辑集）；POST /env/set|unset|
+   reset/single|reset/all|restore = 成功 200 "ok"，失败 400 text。
+   **allowlist 13 键默认拒绝**：bootcmd bootdelay bootpart loadaddr
+   ramimage ipaddr serverip netmask gatewayip dnsip autoload ethact
+   ethprime；restore 按 allowlist 过滤整份 printenv dump（契约键永不动）。
+   saveenv() 在应答前落盘。表单捕获复用 result_capture 管线（envfile
+   字段上限 2048）。
+4. **页面**：env.html = uBootKit 原版字节级拷贝（4064B）；firmware.html 新增
+   installTarget 分区选择器（/api/storage 填充，空=服务器缺省 part3）；
+   main.js continue() 追加 target 字段。fsdata 重生成（12 资产，sha
+   108d3635…）。boot 分区引导 = env 页改 bootcmd（模板：
+   `mmc read 0x21000000 0x<lba_hex> 0x18000 && bootoctlinux 0x21000000
+   numcores=4 endbootargs mem=0`，part3=0x7A3120）。
+5. **测试**：新增 test_webenv.c（9 场景 58 检查：list/set/default-deny/
+   unset/reset-single/no-default/405/restore 过滤/reset-all，全走真实
+   dispatcher）；timewait 套件 +30 检查（空闲僵尸接管/忙保护/杂段丢弃）；
+   全套件绿（WEBENV 58/0、UBOOT 74/0、EMMC 50/0、UPLOAD 45/0、BACKUP 40/0、
+   FSDATA 68/0、FOREGROUND 165/0、TIME_WAIT 106/0）+ 双 sanitized 绿。
+   harness：environment.h 增加 saveenv/getenv_default shim；foreground
+   存根升级为表存储。
+
 **✅ RAM 引导打通 + mmc 十六进制陷阱 + 装机选项/env 页面立项（2026-12-02 设备实录）**：
 1. **RAM 引导成功（里程碑）**：`bootoctlinux 0x20000000 numcores=4
    endbootargs mem=0` → Linux 6.12.112（OpenWrt GCC 14.3 r33311）起核成功

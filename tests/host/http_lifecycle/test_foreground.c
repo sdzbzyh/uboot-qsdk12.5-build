@@ -174,9 +174,47 @@ int tcp_ipv4_tx_emit(void *arg,const u8 src[4],const u8 dst[4],
 }
 
 void pa220_host_watchdog_reset(void) { watchdog_resets++; }
-char *pa220_host_getenv(const char *name) { (void)name; return NULL; }
+#define PA220_HOST_ENV_MAX 16
+static char pa220_host_env_names[PA220_HOST_ENV_MAX][32];
+static char pa220_host_env_vals[PA220_HOST_ENV_MAX][256];
+static unsigned pa220_host_env_count;
+char *pa220_host_getenv(const char *name)
+{
+ unsigned i;
+ if (!name) return NULL;
+ for (i = 0; i < pa220_host_env_count; i++)
+  if (!strcmp(pa220_host_env_names[i], name))
+   return pa220_host_env_vals[i];
+ return NULL;
+}
 int pa220_host_setenv(const char *name, const char *value)
-{ (void)name; (void)value; return 0; }
+{
+ unsigned i;
+ if (!name || !name[0] || strlen(name) >= 32) return 1;
+ for (i = 0; i < pa220_host_env_count; i++)
+  if (!strcmp(pa220_host_env_names[i], name)) break;
+ if (i == pa220_host_env_count) {
+  if (i >= PA220_HOST_ENV_MAX) return 1;
+  strcpy(pa220_host_env_names[i], name);
+  pa220_host_env_count++;
+ }
+ if (!value) {
+  if (i + 1 < pa220_host_env_count) {
+   memmove(pa220_host_env_names[i], pa220_host_env_names[i + 1],
+    (pa220_host_env_count - i - 1) * sizeof(pa220_host_env_names[0]));
+   memmove(pa220_host_env_vals[i], pa220_host_env_vals[i + 1],
+    (pa220_host_env_count - i - 1) * sizeof(pa220_host_env_vals[0]));
+  }
+  pa220_host_env_count--;
+  return 0;
+ }
+ if (strlen(value) >= 256) return 1;
+ strcpy(pa220_host_env_vals[i], value);
+ return 0;
+}
+int pa220_host_saveenv(void) { return 0; }
+char *pa220_host_getenv_default(const char *name)
+{ return name && !strcmp(name, "bootdelay") ? "2" : NULL; }
 void net_init(void) { }
 int net_pa220_callbacks_idle(void) { return 1; }
 int pa220_octeon_mgt_rx(void) { return 0; }
