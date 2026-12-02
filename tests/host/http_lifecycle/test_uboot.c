@@ -502,6 +502,8 @@ int main(void)
 
   pa220_web_reboot_pending = 1;
   pa220_web_reboot_deadline = 0;
+  /* Progress is fresh: the guard must stay out of the force path. */
+  pa220_web_progress_ms = 1000000;
   /* First tick latches the deadline and must not fire. */
   pa220_web_service(1000000);
   UBC(do_reset_stub_count == resets_before);
@@ -511,6 +513,27 @@ int main(void)
   UBC(do_reset_stub_count == resets_before + 1);
   UBC(pa220_web_reboot_pending == 0);
   UBC(pa220_web_reboot_deadline == 0);
+ }
+
+ /* ub-14: listener guard — a silent non-LISTEN slot (stalled drain /
+  * dead peer) recovers to LISTEN; device evidence: after a 48 MiB
+  * upload the /mmc/plan polls timed out with zero responses because
+  * the slot never returned to LISTEN. */
+ {
+  int resets_before = do_reset_stub_count;
+
+  pa220_web_connection.state = TCP_CORE_FIN_WAIT_2;
+  pa220_web_progress_ms = 2000000;
+  pa220_web_service(2000000 + 4500);
+  UBC(pa220_web_connection.state == TCP_CORE_LISTEN);
+  UBC(do_reset_stub_count == resets_before);
+  /* An armed reboot is forced instead of swallowed by the recovery. */
+  pa220_web_connection.state = TCP_CORE_FIN_WAIT_2;
+  pa220_web_reboot_pending = 1;
+  pa220_web_progress_ms = 3000000;
+  pa220_web_service(3000000 + 4500);
+  UBC(do_reset_stub_count == resets_before + 1);
+  UBC(pa220_web_reboot_pending == 0);
  }
 
  fprintf(stderr, "UBOOT HOST: checks=%u failures=%u\n", ub_checks,

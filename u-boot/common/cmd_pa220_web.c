@@ -27,6 +27,10 @@ DECLARE_GLOBAL_DATA_PTR;
 #define PA220_WEB_TCP_PORT             80
 #define PA220_WEB_CLOSE_RETRY_MS       1000U
 #define PA220_WEB_REBOOT_FORCE_MS      5000U
+/* K8: a non-LISTEN slot with no forward progress for this long is dead
+ * (silent peer, stalled drain); the listener guard forces it back to
+ * LISTEN so new connections are served again. */
+#define PA220_WEB_LISTEN_GUARD_MS      4000U
 #define PA220_WEB_WRITE_RETRY_MS       100U
 #define PA220_WEB_REQUEST_TIMEOUT_MS  10000U
 #define PA220_WEB_RX_CHUNK              TCP_CORE_MAX_MSS
@@ -255,6 +259,9 @@ static u8 pa220_web_reboot_pending;
  * corner that never drains would silently swallow the reset.  The
  * service loop latches a bounded deadline and forces do_reset. */
 static u32 pa220_web_reboot_deadline;
+/* K8: last forward progress instant (bytes moved or a TCP state
+ * transition).  The listener guard resets a slot that sits still. */
+static u32 pa220_web_progress_ms;
 static char pa220_web_json_buf[4096];
 
 static const char *pa220_web_ci_find(const char *hay, u16 hay_len,
@@ -2652,6 +2659,7 @@ static void pa220_web_service_tx(u32 now)
 			}
 			pa220_web_response_off += (u16)accepted;
 			pa220_web_write_retry_deadline = 0;
+			pa220_web_progress_ms = now;
 		} else if (accepted < 0) {
 			pa220_web_write_retry_deadline =
 				now + PA220_WEB_WRITE_RETRY_MS;
@@ -2723,6 +2731,7 @@ static void pa220_web_service_tx(u32 now)
 			}
 			pa220_web_body_off += (u32)accepted;
 			pa220_web_write_retry_deadline = 0;
+			pa220_web_progress_ms = now;
 		} else if (accepted < 0) {
 			pa220_web_write_retry_deadline =
 				now + PA220_WEB_WRITE_RETRY_MS;
@@ -2776,6 +2785,34 @@ static void pa220_web_service(u32 now)
 			(void)do_reset(NULL, 0, 0, NULL);
 			return;
 		}
+	}
+	/* K8 listener guard: a slot that is neither listening nor moving
+	 * bytes (silent peer, stalled FIN/drain loop) would otherwise
+	 * swallow every new connection forever -- device evidence:
+	 * after a large upload the polls timed out with zero responses. */
+	if (pa220_web_connection.state != TCP_CORE_LISTEN &&
+	    pa220_web_progress_ms &&
+	    pa220_web_time_reached(now, pa220_web_progress_ms +
+					   PA220_WEB_LISTEN_GUARD_MS)) {
+		if (pa220_web_reboot_pending) {
+			/* A silent peer must not eat an armed reboot:
+			 * force it here, before the recovery would
+			 * clear the pending flag. */
+			pa220_web_reboot_pending = 0;
+			pa220_web_reboot_deadline = 0;
+			printf("[web] listener guard: armed reboot with "
+			       "silent peer -- forcing reset\n");
+			(void)do_reset(NULL, 0, 0, NULL);
+			return;
+		}
+		printf("[web] listener guard: no progress %ums state=%d "
+		       "closing=%u ready=%u -- recovering\n",
+		       PA220_WEB_LISTEN_GUARD_MS,
+		       (int)pa220_web_connection.state,
+		       (unsigned)pa220_web_response_closing,
+		       (unsigned)pa220_web_response_ready);
+		pa220_web_reset_listener();
+		return;
 	}
 	if (pa220_web_connection.state == TCP_CORE_LISTEN) {
 		if (pa220_web_peer.valid)
@@ -2867,9 +2904,15 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 		}
 	}
 
-	(void)tcp_core_input(&pa220_web_connection, src, dst, segment,
-			     (u16)len, now, tcp_ipv4_tx_emit,
-			     &pa220_web_peer);
+	{
+		u8 pre_state = pa220_web_connection.state;
+
+		(void)tcp_core_input(&pa220_web_connection, src, dst, segment,
+				     (u16)len, now, tcp_ipv4_tx_emit,
+				     &pa220_web_peer);
+		if (pa220_web_connection.state != pre_state)
+			pa220_web_progress_ms = now;
+	}
 	pa220_web_timewait_retire(now);
 
 	/* Process buffered payload after TCP has recorded any FIN in this segment. */
