@@ -523,6 +523,11 @@ int main(void)
   int resets_before = do_reset_stub_count;
 
   pa220_web_connection.state = TCP_CORE_FIN_WAIT_2;
+  pa220_web_reboot_pending = 0;
+  pa220_web_reboot_deadline = 0;
+  pa220_web_response_ready = 0;
+  pa220_web_response_closing = 1; /* we owe the FIN: 4s drain-stall class */
+  pa220_web_request_started = 0;
   pa220_web_progress_ms = 2000000;
   pa220_web_service(2000000 + 4500);
   UBC(pa220_web_connection.state == TCP_CORE_LISTEN);
@@ -530,10 +535,15 @@ int main(void)
   /* An armed reboot is forced instead of swallowed by the recovery. */
   pa220_web_connection.state = TCP_CORE_FIN_WAIT_2;
   pa220_web_reboot_pending = 1;
+  pa220_web_reboot_deadline = 0;
+  pa220_web_response_closing = 1;
   pa220_web_progress_ms = 3000000;
   pa220_web_service(3000000 + 4500);
   UBC(do_reset_stub_count == resets_before + 1);
   UBC(pa220_web_reboot_pending == 0);
+  pa220_web_reboot_pending = 0;
+  pa220_web_reboot_deadline = 0;
+  pa220_web_response_closing = 0;
  }
 
  /* ub-15: idle keep-alive is spared at the 4s in-flight deadline, and
@@ -548,6 +558,8 @@ int main(void)
   /* A retired exchange clears the L2 peer; a real stuck slot always
    * has one, so re-arm it for the RST emit. */
   pa220_web_peer.valid = 1;
+  pa220_web_reboot_pending = 0;
+  pa220_web_reboot_deadline = 0;
   pa220_web_response_ready = 0;
   pa220_web_response_closing = 0;
   pa220_web_request_started = 0;
@@ -557,6 +569,27 @@ int main(void)
   pa220_web_service(2000000 + 31000);
   UBC(pa220_web_connection.state == TCP_CORE_LISTEN);
   UBC(last_output_len >= 20 && (last_output[13] & TCP_FLAG_RST) != 0);
+ }
+
+ /* ub-16: an upload in progress is NOT an in-flight stall -- the
+  * 4s deadline applies only when the server owes bytes.  Device
+  * evidence: the guard killed a 48 MiB upload at ~11% (4s at the
+  * measured ~1.3 MB/s); the RX refresh + idle classification fix it. */
+ {
+  pa220_web_connection.state = TCP_CORE_ESTABLISHED;
+  memcpy(pa220_web_connection.local_ip, local_ip, 4);
+  memcpy(pa220_web_connection.remote_ip, pa220_web_peer.ip, 4);
+  pa220_web_connection.remote_port = 5000;
+  pa220_web_response_ready = 0;
+  pa220_web_response_closing = 0;
+  pa220_web_request_started = 1; /* mid-upload */
+  pa220_web_progress_ms = 5000000;
+  /* Far past the old 4s deadline: an upload survives. */
+  pa220_web_service(5000000 + 10000);
+  UBC(pa220_web_connection.state == TCP_CORE_ESTABLISHED);
+  /* A truly silent upload stall is reaped at the idle window. */
+  pa220_web_service(5000000 + 35000);
+  UBC(pa220_web_connection.state == TCP_CORE_LISTEN);
  }
 
  fprintf(stderr, "UBOOT HOST: checks=%u failures=%u\n", ub_checks,

@@ -232,6 +232,18 @@ upload 报 status 0/ERR_CONNECTION_RESET、uboot.html 轮询超时。v11 修复�
 窗口，不可烧）。v5-v11 设备实测烧的全部是主 annotation=product，逐一
 吻合（此前手册中"product 不可烧"的标注反了，特此更正）。
 
+**✅ 后置待修 #3 第三候选实锤 + 误判更正（v11 设备实测 2026-12-02）**：
+上传 initramfs 在 **11%** 被杀（~5.3MB ≈ 4s @ 实测 1.3MB/s）——数字自证：
+**guard 的 4s in-flight 门槛一直在杀上传**。进度追踪器只刷新于 TX 字节
+被接受与 TCP 状态迁移，而上传 = 纯 RX（无迁移、无响应）→ 进度计停在
+连接建立时刻 → 4s 到 → 杀。v10 轮的 `state=3 closing=0 ready=0` 实为
+被杀的上传连接（当时误读为空闲 keep-alive，特此更正）。v12 修复：
+① RX 侧刷新——任何 peer 流量都证明槽活着（tcp_core_input 后无条件刷新
+progress_ms）；② 4s 门槛只用于**排空停摆**（server 欠字节：
+response_ready||response_closing），其余（空闲 + 长上传）一律 30s 窗口；
+③ ub-16 锁定上传场景（10s 存活、真停摆 35s 收回）；ub-14/15 显式化
+标志隔离（UBOOT 74/0）。
+
 **Q1 修正（artifact egress）已验证生效**：CI 工作流新增"Publish
 flashable BIN"步骤（commit 回推分支 artifacts/pa220/builds/latest/）；
 首版误发 RAM-test BIN（0x1746C8），已改发 pa220-output-product（product

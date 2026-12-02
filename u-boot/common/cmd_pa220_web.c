@@ -2798,10 +2798,10 @@ static void pa220_web_service(u32 now)
 	    pa220_web_progress_ms) {
 		u32 guard_ms = PA220_WEB_LISTEN_GUARD_MS;
 
-		if (pa220_web_connection.state == TCP_CORE_ESTABLISHED &&
-		    !pa220_web_response_ready &&
-		    !pa220_web_response_closing &&
-		    !pa220_web_request_started)
+		/* The 4s deadline guards a stalled DRAIN (we owe bytes
+		 * nobody takes).  Everything else -- idle keep-alive AND
+		 * a long RX upload -- gets the idle window. */
+		if (!pa220_web_response_ready && !pa220_web_response_closing)
 			guard_ms = PA220_WEB_IDLE_GUARD_MS;
 		if (pa220_web_time_reached(now, pa220_web_progress_ms +
 					   guard_ms)) {
@@ -2925,15 +2925,14 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 		}
 	}
 
-	{
-		u8 pre_state = pa220_web_connection.state;
-
-		(void)tcp_core_input(&pa220_web_connection, src, dst, segment,
-				     (u16)len, now, tcp_ipv4_tx_emit,
-				     &pa220_web_peer);
-		if (pa220_web_connection.state != pre_state)
-			pa220_web_progress_ms = now;
-	}
+	(void)tcp_core_input(&pa220_web_connection, src, dst, segment,
+			     (u16)len, now, tcp_ipv4_tx_emit,
+			     &pa220_web_peer);
+	/* K8: ANY peer traffic proves the slot is alive -- a 48 MiB
+	 * upload streams for minutes as pure RX with no TCP state
+	 * transitions and nothing to send, so the tracker must watch
+	 * the receive side too or the guard kills healthy uploads. */
+	pa220_web_progress_ms = now;
 	pa220_web_timewait_retire(now);
 
 	/* Process buffered payload after TCP has recorded any FIN in this segment. */
