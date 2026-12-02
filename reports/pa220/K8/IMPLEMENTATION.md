@@ -236,7 +236,10 @@ upload 报 status 0/ERR_CONNECTION_RESET、uboot.html 轮询超时。v11 修复�
 flashable BIN"步骤（commit 回推分支 artifacts/pa220/builds/latest/）；
 首版误发 RAM-test BIN（0x1746C8），已改发 pa220-output-product（product
 构建）。自此可烧 BIN 从 git 直接拉取（github.com 在沙箱白名单内），
-无需人工上传。
+无需人工上传。**首条发布已验证**：CI 46842108300 GREEN，发布 commit
+55a95c2f，BIN=f4c8e52b…/1,528,648B=**0x175348**（bb673cec 源 = v11 谱系
++ workflow 变更，sha256 见 .sha256 sidecar）。首版曾误发 RAM-test BIN 与
+一次瞬时 push 失败（已加 stderr annotation 自诊断，复跑即过）。
 
 **v7 设备验收脚本**：点侧边栏 Reboot → 串口应依次出现
 `[web] reboot armed; reset follows once the response drains` →
