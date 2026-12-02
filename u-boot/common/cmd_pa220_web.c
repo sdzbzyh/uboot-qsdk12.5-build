@@ -859,6 +859,9 @@ static int pa220_web_build_uboot_apply(void)
 
 	pa220_web_parse_form_fields(pa220_web_result_capture,
 				    pa220_web_upload_received, &fields);
+	printf("[web] uboot apply: recv confirm=%s offset=%s\n",
+	       fields.confirm[0] ? fields.confirm : "<empty>",
+	       fields.offset[0] ? fields.offset : "<empty>");
 	if (!pa220_web_install_valid || !pa220_web_install_base ||
 	    !pa220_web_install_bytes)
 		return pa220_web_apply_fail("uboot",
@@ -1067,6 +1070,9 @@ static int pa220_web_build_mmc_apply(void)
 
 	pa220_web_parse_form_fields(pa220_web_result_capture,
 				    pa220_web_upload_received, &fields);
+	printf("[web] mmc apply: recv confirm=%s offset=%s\n",
+	       fields.confirm[0] ? fields.confirm : "<empty>",
+	       fields.offset[0] ? fields.offset : "<empty>");
 	if (!pa220_web_install_valid || !pa220_web_install_base ||
 	    !pa220_web_install_bytes)
 		return pa220_web_apply_fail("mmc",
@@ -2288,6 +2294,7 @@ static int pa220_web_build_request_response(void)
 	/* K7.5(C): armed-plan inspection for the U-Boot upgrade page. */
 	if (uri_len == 11 && !memcmp(q->uri, "/uboot/plan", 11)) {
 		if (memcmp(q->method, "GET", 3) || q->method[3]) {
+			printf("[web] /uboot/plan rejected: method not GET\n");
 			pa220_web_log_request(q, 405);
 			return pa220_web_build_method_error(q, 405);
 		}
@@ -2319,6 +2326,7 @@ static int pa220_web_build_request_response(void)
 	/* K8: armed eMMC plan inspection for the firmware page. */
 	if (uri_len == 9 && !memcmp(q->uri, "/mmc/plan", 9)) {
 		if (memcmp(q->method, "GET", 3) || q->method[3]) {
+			printf("[web] /mmc/plan rejected: method not GET\n");
 			pa220_web_log_request(q, 405);
 			return pa220_web_build_method_error(q, 405);
 		}
@@ -2328,6 +2336,7 @@ static int pa220_web_build_request_response(void)
 	}
 	if (uri_len == 10 && !memcmp(q->uri, "/mmc/apply", 10)) {
 		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /mmc/apply rejected: method not POST\n");
 			pa220_web_log_request(q, 405);
 			return pa220_web_build_method_error(q, 405);
 		}

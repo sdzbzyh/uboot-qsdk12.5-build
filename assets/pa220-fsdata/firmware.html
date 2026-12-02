@@ -129,7 +129,12 @@
             t("uboot.apply.ready") + " [eMMC p" +
             info.install.target_partition + " lba " +
             info.install.start_lba + "] RAM CRC " +
-            info.install.ram_crc;
+            info.install.ram_crc +
+            " · " + t("uboot.apply.token") + " " + info.install.confirm;
+        /* K8: pre-fill the typed gate — the token comes from the armed
+         * plan, so retyping it by hand adds only typos. */
+        var ci = $("mmcConfirm");
+        if (ci && !ci.value) ci.value = info.install.confirm;
         panel.style.display = "block";
     }
 
