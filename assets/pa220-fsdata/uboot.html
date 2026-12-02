@@ -129,7 +129,12 @@
         $("ubootPlanInfo").textContent =
             t("uboot.apply.ready") + " [" +
             hex(info.install.window_base) + " +" + hex(info.install.window_size) +
-            "] RAM CRC " + info.install.ram_crc;
+            "] RAM CRC " + info.install.ram_crc +
+            " · " + t("uboot.apply.token") + " " + info.install.confirm;
+        /* K8: pre-fill the typed gate — the token is derived from the
+         * armed plan, so making the user transcribe it adds only typos. */
+        var ci = $("ubootConfirm");
+        if (ci && !ci.value) ci.value = info.install.confirm;
         panel.style.display = "block";
     }
 
