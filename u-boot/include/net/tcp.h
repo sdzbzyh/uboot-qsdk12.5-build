@@ -143,6 +143,11 @@ int tcp_core_close(struct tcp_core_connection *conn, u32 now_ms,
 /* K8 transport: bytes queued but not yet cumulatively ACKed (<= window). */
 u32 tcp_core_inflight_bytes(const struct tcp_core_connection *conn);
 
+/* K8: emit a RST|ACK for a live slot so the peer tears its socket down
+ * immediately (listener guard recovery); the caller then re-listens. */
+int tcp_core_send_rst(struct tcp_core_connection *conn,
+		      tcp_core_emit_fn emit, void *arg);
+
 /* Referenced by the native U-Boot network dispatcher to retain the API table. */
 const void *tcp_core_link_anchor(void);
 

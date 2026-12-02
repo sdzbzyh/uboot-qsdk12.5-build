@@ -240,6 +240,15 @@ static int tcp_emit(struct tcp_core_connection *c, u8 flags, u32 seq,
 	return emit(arg, c->local_ip, c->remote_ip, p, total);
 }
 
+int tcp_core_send_rst(struct tcp_core_connection *c,
+		      tcp_core_emit_fn emit, void *arg)
+{
+	if (!c || !emit || c->state == TCP_CORE_LISTEN || !c->remote_port)
+		return -1;
+	return tcp_emit(c, TCP_FLAG_RST | TCP_FLAG_ACK, c->snd_nxt,
+			c->rcv_nxt, NULL, 0, 0, emit, arg);
+}
+
 /* Effective sequence bytes a slot occupies (SYN and FIN consume one). */
 static u32 tcp_slot_span(const struct tcp_core_connection *c, u8 idx)
 {

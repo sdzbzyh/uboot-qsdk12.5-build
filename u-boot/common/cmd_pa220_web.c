@@ -31,6 +31,10 @@ DECLARE_GLOBAL_DATA_PTR;
  * (silent peer, stalled drain); the listener guard forces it back to
  * LISTEN so new connections are served again. */
 #define PA220_WEB_LISTEN_GUARD_MS      4000U
+/* Idle keep-alive (no request in flight) is normal browser behaviour;
+ * only kill it after a long silence, and always with a RST so the
+ * browser opens a fresh socket instead of reusing the dead one. */
+#define PA220_WEB_IDLE_GUARD_MS        30000U
 #define PA220_WEB_WRITE_RETRY_MS       100U
 #define PA220_WEB_REQUEST_TIMEOUT_MS  10000U
 #define PA220_WEB_RX_CHUNK              TCP_CORE_MAX_MSS
@@ -2791,28 +2795,45 @@ static void pa220_web_service(u32 now)
 	 * swallow every new connection forever -- device evidence:
 	 * after a large upload the polls timed out with zero responses. */
 	if (pa220_web_connection.state != TCP_CORE_LISTEN &&
-	    pa220_web_progress_ms &&
-	    pa220_web_time_reached(now, pa220_web_progress_ms +
-					   PA220_WEB_LISTEN_GUARD_MS)) {
-		if (pa220_web_reboot_pending) {
-			/* A silent peer must not eat an armed reboot:
-			 * force it here, before the recovery would
-			 * clear the pending flag. */
-			pa220_web_reboot_pending = 0;
-			pa220_web_reboot_deadline = 0;
-			printf("[web] listener guard: armed reboot with "
-			       "silent peer -- forcing reset\n");
-			(void)do_reset(NULL, 0, 0, NULL);
+	    pa220_web_progress_ms) {
+		u32 guard_ms = PA220_WEB_LISTEN_GUARD_MS;
+
+		if (pa220_web_connection.state == TCP_CORE_ESTABLISHED &&
+		    !pa220_web_response_ready &&
+		    !pa220_web_response_closing &&
+		    !pa220_web_request_started)
+			guard_ms = PA220_WEB_IDLE_GUARD_MS;
+		if (pa220_web_time_reached(now, pa220_web_progress_ms +
+					   guard_ms)) {
+			if (pa220_web_reboot_pending) {
+				/* A silent peer must not eat an armed
+				 * reboot: force it here, before the
+				 * recovery would clear the flag. */
+				pa220_web_reboot_pending = 0;
+				pa220_web_reboot_deadline = 0;
+				printf("[web] listener guard: armed reboot "
+				       "with silent peer -- forcing reset\n");
+				(void)do_reset(NULL, 0, 0, NULL);
+				return;
+			}
+			if (pa220_web_peer.valid &&
+			    tcp_core_send_rst(&pa220_web_connection,
+					      tcp_ipv4_tx_emit,
+					      &pa220_web_peer) == 0)
+				printf("[web] listener guard: RST sent after "
+				       "%ums idle, state=%d -- recovering\n",
+				       guard_ms,
+				       (int)pa220_web_connection.state);
+			else
+				printf("[web] listener guard: no progress "
+				       "%ums state=%d closing=%u ready=%u "
+				       "-- recovering\n", guard_ms,
+				       (int)pa220_web_connection.state,
+				       (unsigned)pa220_web_response_closing,
+				       (unsigned)pa220_web_response_ready);
+			pa220_web_reset_listener();
 			return;
 		}
-		printf("[web] listener guard: no progress %ums state=%d "
-		       "closing=%u ready=%u -- recovering\n",
-		       PA220_WEB_LISTEN_GUARD_MS,
-		       (int)pa220_web_connection.state,
-		       (unsigned)pa220_web_response_closing,
-		       (unsigned)pa220_web_response_ready);
-		pa220_web_reset_listener();
-		return;
 	}
 	if (pa220_web_connection.state == TCP_CORE_LISTEN) {
 		if (pa220_web_peer.valid)

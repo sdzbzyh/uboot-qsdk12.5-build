@@ -1913,9 +1913,17 @@ class FileUploadComponent {
         }
 
         this.isUploading = true;
+        this.uploadRetries = 0;
         this.showProgress();
         this.updateProgress(0);
+        this.uploadOnce();
+    }
 
+    /**
+     * 单次上传尝试（K8: 网络层死亡 status 0 时干净重试一次——
+     * listener guard 发 RST 后浏览器旧套接字会立刻报错，新套接字重试即可）
+     */
+    uploadOnce() {
         const formData = new FormData();
         formData.append(this.options.formDataKey, this.selectedFile);
 
@@ -1949,6 +1957,11 @@ class FileUploadComponent {
                         default:
                             this.showError('upload', { type: 'unknown_status', message: xhr.responseText });
                     }
+                } else if (xhr.status === 0 && this.uploadRetries < 1) {
+                    /* Half-open socket (guard RST): retry once on a
+                     * fresh connection before surfacing the error. */
+                    this.uploadRetries++;
+                    setTimeout(() => this.uploadOnce(), 2000);
                 } else {
                     this.showError('upload', { type: 'http_error', message: `HTTP ${xhr.status}` });
                 }

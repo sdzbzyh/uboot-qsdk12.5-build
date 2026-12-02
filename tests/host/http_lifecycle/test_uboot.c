@@ -536,6 +536,29 @@ int main(void)
   UBC(pa220_web_reboot_pending == 0);
  }
 
+ /* ub-15: idle keep-alive is spared at the 4s in-flight deadline, and
+  * the recovery emits a RST so the browser drops the half-open socket
+  * immediately (device evidence: a silent recovery left the browser
+  * reusing dead pooled sockets - RESET/TIMED_OUT storms). */
+ {
+  pa220_web_connection.state = TCP_CORE_ESTABLISHED;
+  memcpy(pa220_web_connection.local_ip, local_ip, 4);
+  memcpy(pa220_web_connection.remote_ip, pa220_web_peer.ip, 4);
+  pa220_web_connection.remote_port = 5000;
+  /* A retired exchange clears the L2 peer; a real stuck slot always
+   * has one, so re-arm it for the RST emit. */
+  pa220_web_peer.valid = 1;
+  pa220_web_response_ready = 0;
+  pa220_web_response_closing = 0;
+  pa220_web_request_started = 0;
+  pa220_web_progress_ms = 2000000;
+  pa220_web_service(2000000 + 5000);
+  UBC(pa220_web_connection.state == TCP_CORE_ESTABLISHED);
+  pa220_web_service(2000000 + 31000);
+  UBC(pa220_web_connection.state == TCP_CORE_LISTEN);
+  UBC(last_output_len >= 20 && (last_output[13] & TCP_FLAG_RST) != 0);
+ }
+
  fprintf(stderr, "UBOOT HOST: checks=%u failures=%u\n", ub_checks,
          ub_failures);
  if (ub_failures) return 1;
