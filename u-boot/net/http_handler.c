@@ -719,9 +719,9 @@ int http_handler_build_header_ex(const struct http_request *request,
  if(header_cstr(header,&n,"\r\nConnection: close\r\n"))
   return -1;
  if(status==HTTP_STATUS_405) {
-  /* Per-URI method surface: upload/result/backup/uboot-apply are
-   * POST-only, /api/storage and /uboot/plan are GET-only; every other
-   * route takes GET/HEAD. */
+  /* Per-URI method surface: upload/result/backup/uboot-apply/reboot
+   * are POST-only, /api/storage and /uboot/plan are GET-only; every
+   * other route takes GET/HEAD. */
   const char *allow="Allow: GET, HEAD\r\n";
   u16 alen=bounded_length(request?request->uri:NULL,HTTP_REQ_URI_MAX);
   if(request&&alen==7&&!memcmp(request->uri,"/upload",7))
@@ -731,6 +731,8 @@ int http_handler_build_header_ex(const struct http_request *request,
   else if(request&&alen==7&&!memcmp(request->uri,"/backup",7))
    allow="Allow: POST\r\n";
   else if(request&&alen==12&&!memcmp(request->uri,"/uboot/apply",12))
+   allow="Allow: POST\r\n";
+  else if(request&&alen==7&&!memcmp(request->uri,"/reboot",7))
    allow="Allow: POST\r\n";
   else if(request&&alen==11&&!memcmp(request->uri,"/uboot/plan",11))
    allow="Allow: GET\r\n";

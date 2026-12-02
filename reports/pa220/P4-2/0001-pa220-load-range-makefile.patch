@@ -1,0 +1,12 @@
+diff --git a/u-boot/arch/mips/cpu/octeon/Makefile b/u-boot/arch/mips/cpu/octeon/Makefile
+index f7455b5..2417357 100644
+--- a/u-boot/arch/mips/cpu/octeon/Makefile
++++ b/u-boot/arch/mips/cpu/octeon/Makefile
+@@ -44,6 +44,7 @@ COBJS-y	= 	cpu.o dfm.o interrupts.o lib_octeon.o lib_octeon_shared.o \
+ 		octeon_console.o \
+ 		octeon_crc32.o octeon_dram.o octeon_env.o octeon_errata.o \
+ 		octeon_exec.o timer.o
++COBJS-y += octeon_load_range.o
+ 
+ COBJS-$(CONFIG_OF_LIBFDT)		+= octeon_fdt.o
+ COBJS-$(CONFIG_OCTEON_PCI)		+= octeon_pci.o octeon_pcie.o

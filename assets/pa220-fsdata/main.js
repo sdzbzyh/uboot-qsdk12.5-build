@@ -349,9 +349,16 @@ class SidebarManager {
      * 重启功能配置（独立一级菜单）
      */
     getRebootConfig() {
-        // PA-220 adaptation: no reboot endpoint in this phase; the sidebar
-        // skips the item via the guarded createRebootSection() call.
-        return null;
+        // K7.5: POST /reboot backend exists; the sidebar reboot button is
+        // back (confirm dialog, then the reboot page fires the request).
+        return {
+            titleKey: "nav.reboot",
+            id: "reboot",
+            path: "/reboot.html",
+            onClick: () => {
+                return confirm(t("reboot.confirm"));
+            }
+        };
     }
 
     /**
@@ -7389,6 +7396,7 @@ const I18N = (() => {
             "uboot.apply.ready": "Plan armed — window",
             "uboot.apply.done": "U-Boot written and verified. Reboot to load it.",
             "uboot.apply.fail": "Apply failed:",
+            "uboot.apply.retry": "Connection hiccup — retrying:",
             "uboot.apply.confirm_mismatch": "token does not match the plan",
             "art.title": "ART UPDATE",
             "art.hint": t.en.updateHint("ART (Atheros Radio Test)"),
@@ -7735,6 +7743,7 @@ const I18N = (() => {
             "uboot.apply.ready": "计划已就绪 —— 写入窗口",
             "uboot.apply.done": "U-Boot 已写入并校验通过，重启后生效。",
             "uboot.apply.fail": "写入失败：",
+            "uboot.apply.retry": "连接中断——正在重试：",
             "uboot.apply.confirm_mismatch": "令牌与计划不一致",
             "art.title": "ART 更新",
             "art.hint": t["zh-cn"].updateHint("无线芯片频率校准数据 ART (Atheros Radio Test)"),

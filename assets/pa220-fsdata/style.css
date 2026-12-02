@@ -487,7 +487,8 @@ html[data-theme="dark"] .sidebar-toggle {
     left: 0;
     right: 0;
     height: 75px; /* 背景区域高度 */
-    background: linear-gradient(135deg, var(--primary) 0%, var(--primary-2) 100%);
+    /* K7.5: solid chassis blue (user-requested; the teal gradient is gone). */
+    background: #2e7299;
     z-index: 1;
 }
 

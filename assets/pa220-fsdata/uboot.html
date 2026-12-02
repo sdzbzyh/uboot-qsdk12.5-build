@@ -154,7 +154,7 @@
     }
 
     function applyChunks() {
-        var offset = 0;
+        var offset = 0, tries = 0;
 
         applyState.busy = true;
         function step() {
@@ -164,6 +164,7 @@
             fetch("/uboot/apply", { method: "POST", body: fd })
                 .then(function (r) { return r.json(); })
                 .then(function (j) {
+                    tries = 0;
                     if (!j || j.status !== "success") {
                         var why = j && j.info ?
                             (j.info.type + ": " + j.info.message) : "unknown";
@@ -187,6 +188,15 @@
                     step();
                 })
                 .catch(function (e) {
+                    /* A dropped connection mid-walk is recoverable: the
+                     * chunk offset is idempotent (erase+write+verify per
+                     * call), so retry the same offset before giving up. */
+                    tries++;
+                    if (tries <= 3) {
+                        setStatus("uboot.apply.retry", String(tries));
+                        setTimeout(step, 1500);
+                        return;
+                    }
                     setStatus("uboot.apply.fail", String(e));
                     applyState.busy = false;
                 });

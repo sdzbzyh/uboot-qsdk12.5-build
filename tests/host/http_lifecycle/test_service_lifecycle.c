@@ -1,5 +1,15 @@
 /* Exercise the actual, still foreground-only lifecycle with controlled mocks. */
 #include "../../../u-boot/common/cmd_pa220_web.c"
+
+/* K7.5: host stub for the POST /reboot reset path (this harness includes
+ * cmd_pa220_web.c directly, so it cannot share the foreground stub). */
+int do_reset_stub_count;
+int do_reset(cmd_tbl_t *cmdtp, int flag, int argc, char * const argv[])
+{
+ (void)cmdtp; (void)flag; (void)argc; (void)argv;
+ do_reset_stub_count++;
+ return 0;
+}
 #include <stdio.h>
 
 static unsigned checks, failures;

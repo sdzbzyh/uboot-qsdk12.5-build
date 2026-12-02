@@ -1,0 +1,20 @@
+diff --git a/u-boot/common/cmd_net.c b/u-boot/common/cmd_net.c
+index dbb4597..1174c39 100644
+--- a/u-boot/common/cmd_net.c
++++ b/u-boot/common/cmd_net.c
+@@ -25,12 +25,15 @@ U_BOOT_CMD(
+ 	"[loadAddress] [[hostIPaddr:]bootfilename]"
+ );
+ 
++extern void TftpGetAbort(void);
++
+ int do_tftpb(cmd_tbl_t *cmdtp, int flag, int argc, char * const argv[])
+ {
+ 	int ret;
+ 
+ 	bootstage_mark_name(BOOTSTAGE_KERNELREAD_START, "tftp_start");
+ 	ret = netboot_common(TFTPGET, cmdtp, argc, argv);
++	TftpGetAbort();
+ 	bootstage_mark_name(BOOTSTAGE_KERNELREAD_STOP, "tftp_done");
+ 	return ret;
+ }

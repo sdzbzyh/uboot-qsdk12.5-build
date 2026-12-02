@@ -225,6 +225,10 @@ static char pa220_web_uboot_token[24]; /* literal confirm token */
 static u32 pa220_web_uboot_payload_offset; /* OCTEON header size */
 static u32 pa220_web_uboot_payload_size;   /* dlen from the header */
 static u32 pa220_web_uboot_payload_crc;    /* dcrc from the header */
+/* K7.5: POST /reboot arms this only after the 200 JSON response has been
+ * built; the reset fires once the connection has drained (all response
+ * bytes ACKed and the FIN emitted), so the browser always sees the page. */
+static u8 pa220_web_reboot_pending;
 static char pa220_web_json_buf[4096];
 
 static const char *pa220_web_ci_find(const char *hay, u16 hay_len,
@@ -917,6 +921,25 @@ static int pa220_web_build_uboot_apply(void)
 						 pa220_web_json_buf, n);
 }
 
+/* POST /reboot: answer first, reset when the connection has drained. */
+static int pa220_web_build_reboot_response(void)
+{
+	u32 n = 0;
+
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), 0,
+				  "{\"status\":\"success\",\"info\":{"
+				  "\"mode\":\"reboot\"}}");
+	if (!n)
+		return pa220_web_build_error_response();
+	if (pa220_web_build_buffered_response(&pa220_web_parser.request,
+					      200, "application/json",
+					      pa220_web_json_buf, n))
+		return -1;
+	pa220_web_reboot_pending = 1;
+	return 0;
+}
+
 /* POST /result: uBootKit continue-step contract carrying the PA-220 dry-run
  * install plan.  Parses the captured form fields, re-validates the uploaded
  * image, scans the live inventory (or builds the proposed repartition
@@ -1164,6 +1187,7 @@ static void pa220_web_http_reset(void)
 	pa220_web_body_len = 0;
 	pa220_web_body_off = 0;
 	pa220_web_backup_streaming = 0;
+	pa220_web_reboot_pending = 0;
 	pa220_web_request_started = 0;
 	pa220_web_response_ready = 0;
 	pa220_web_response_closing = 0;
@@ -1973,6 +1997,17 @@ static int pa220_web_build_request_response(void)
 			return pa220_web_build_error_response();
 		return 0;
 	}
+	/* K7.5: uBootKit reboot contract.  POST-only; the response is sent
+	 * before the reset fires (see pa220_web_reboot_pending). */
+	if (uri_len == 7 && !memcmp(q->uri, "/reboot", 7)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_reboot_response())
+			return pa220_web_build_error_response();
+		return 0;
+	}
 	if (uri_len == 12 && !memcmp(q->uri, "/api/storage", 12)) {
 		if (memcmp(q->method, "GET", 3) || q->method[3]) {
 			pa220_web_log_request(q, 405);
@@ -2352,6 +2387,13 @@ static void pa220_web_service_tx(u32 now)
 				    tcp_ipv4_tx_emit, &pa220_web_peer)) {
 			pa220_web_response_closing = 1;
 			pa220_web_close_retry_deadline = 0;
+			/* K7.5: every response byte was ACKed and the FIN
+			 * just went out, so the browser already has the
+			 * reboot JSON and the page; reset now. */
+			if (pa220_web_reboot_pending) {
+				pa220_web_reboot_pending = 0;
+				(void)do_reset(NULL, 0, 0, NULL);
+			}
 		} else {
 			pa220_web_close_retry_deadline =
 				now + PA220_WEB_CLOSE_RETRY_MS;

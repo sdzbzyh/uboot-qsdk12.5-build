@@ -26,6 +26,15 @@ IPaddr_t NetOurIP;
 IPaddr_t NetOurSubnetMask;
 /* /version source banner (http_handler_uboot.c reads this). */
 const char version_string[] = "U-Boot 2016.11-pa220 (host fixture)";
+/* K7.5: host stub for the POST /reboot reset path; the tests assert the
+ * reset fires only after the response was drained. */
+int do_reset_stub_count;
+int do_reset(cmd_tbl_t *cmdtp, int flag, int argc, char * const argv[])
+{
+ (void)cmdtp; (void)flag; (void)argc; (void)argv;
+ do_reset_stub_count++;
+ return 0;
+}
 /* K7.5(B): host fixture keeps the legacy /sysinfo schema (no storage
  * snapshot).  Device builds get the real one from net/pa220_storage_uboot.c. */
 void http_handler_storage_fill(struct http_handler_storage *storage)

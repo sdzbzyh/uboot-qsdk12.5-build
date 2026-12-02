@@ -64,8 +64,12 @@ static void test_fsdata_table(void)
  a = find_str("/uboot.html");
  CHECK(a && (a->flags & PA220_FSDATA_FLAG_GZIP));
  CHECK(a && a->data[0] == 0x1f && a->data[1] == 0x8b);
+ /* K7.5: reboot page — POST /reboot answers first, resets after. */
+ CHECK(find_str("/reboot.html") != NULL);
+ a = find_str("/reboot.html");
+ CHECK(a && (a->flags & PA220_FSDATA_FLAG_GZIP));
+ CHECK(a && a->data[0] == 0x1f && a->data[1] == 0x8b);
  CHECK(find_str("/env.html") == NULL);
- CHECK(find_str("/reboot.html") == NULL);
  CHECK(find_str("/webterm.html") == NULL);
  /* exact-match semantics: no prefix, suffix, or case tolerance */
  CHECK(find_str("/style") == NULL);

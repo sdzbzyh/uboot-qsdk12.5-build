@@ -471,6 +471,23 @@ int main(void)
   UBC(memcmp(flash_image + 0x250000, small, total) == 0);
  }
 
+ /* ub-12: reboot contract — GET is 405, POST answers 200 and fires the
+  * reset stub only after the response was fully drained. */
+ {
+  int resets_before = do_reset_stub_count;
+
+  ub_set_wire("GET /reboot HTTP/1.1\r\nHost: h\r\n\r\n", NULL, 0);
+  if (ub_exchange("ub-get-reboot-405")) return 1;
+  UBC(ub_contains("HTTP/1.1 405 Method Not Allowed"));
+  UBC(ub_contains("Allow: POST"));
+  UBC(do_reset_stub_count == resets_before);
+  ub_set_wire("POST /reboot HTTP/1.1\r\nHost: h\r\n\r\n", NULL, 0);
+  if (ub_exchange("ub-post-reboot")) return 1;
+  UBC(ub_contains("HTTP/1.1 200 OK"));
+  UBC(ub_contains("\"mode\":\"reboot\""));
+  UBC(do_reset_stub_count == resets_before + 1);
+ }
+
  fprintf(stderr, "UBOOT HOST: checks=%u failures=%u\n", ub_checks,
          ub_failures);
  if (ub_failures) return 1;
