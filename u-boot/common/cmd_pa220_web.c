@@ -201,6 +201,11 @@ static char pa220_web_install_name[HTTP_HANDLER_TEXT_MAX];
 #include <pa220_install_plan.h>
 #include <spi_flash.h> /* host: shim in tests/host/http_lifecycle/include */
 
+/* Host fixtures provide the stub (GCC14 rejects implicit declarations);
+ * device builds already declare this in command.h -- a duplicate
+ * compatible prototype is legal. */
+int do_reset(cmd_tbl_t *cmdtp, int flag, int argc, char * const argv[]);
+
 #define PA220_WEB_RESULT_CAPTURE_MAX 4096
 static u8 pa220_web_result_capture[PA220_WEB_RESULT_CAPTURE_MAX];
 
