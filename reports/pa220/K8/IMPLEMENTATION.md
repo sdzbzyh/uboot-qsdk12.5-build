@@ -195,6 +195,49 @@ upload 报 status 0/ERR_CONNECTION_RESET、uboot.html 轮询超时。v11 修复�
 **v11 谱系**：0f46b8fa，主 annotation 94e0ec12…/1,528,648B=**0x175348**
 （可烧）；product 72980f82…/0x1746C8 不可烧。
 
+## 2b. 参考源地图（uBootKit 来源澄清 + 修正，2026-12-02 用户指正）
+
+**uBootKit 真源 = chenxin527/uboot-qsdk12.5-build**（IPQ 平台 u-boot-2016
+树；此前误追 IronDemiGod/sdzbzyh 的 pa220-openwrt = PA-220 kernel/SDK 仓库，
+与 uBootKit 无关）。其文档（README.md / doc/RELEASE.md）引用的外部仓库：
+
+| 仓库 | 角色 | 对 PA-220 线的相关性 |
+|---|---|---|
+| chenxin527/uboot-qsdk12.5-build | uBootKit 本体（u-boot-2016/net/httpd.c+tcp.c+failsafe/fsdata） | **web 层权威参考**（见下） |
+| chenxin527/uBootEnter | 启动中断工具 | 已集成（P9-1 CONFIG_PA220_UBOOTENTER、ubootenter hook patch） |
+| chenxin527/meta-tools | nor-partition.xml 高通分区参考 | /sysinfo OEM SPI 分区表出处 |
+| 1980490718/u-boot-2016 | flash 驱动参考 commits（W25Q512NW/F50D4G41XB/GD5F4GQ4R） | SPI 驱动备查 |
+| N-wrt/asuswrt-ipq6018 | ASUSWRT tar 固件格式参考 | 固件格式兼容备查 |
+| Yuzhii0718/bl-mt798x-dhcpd | DHCP 过滤（上级路由干扰）参考 | DHCP 语义备查 |
+| pmyy-wt/jdc_re-cs-03 | 京东云固件兼容注记 | 不相关（IPQ） |
+
+**web 层对照结论（实锤）**：
+1. uBootKit 服务端 = MediaTek 2022 httpd（`tcp_listen` + 每连接回调），
+   TCP 层 = **链表多连接栈**（`LIST_HEAD(conn_head)`，每连接独立
+   TIME_WAIT/指数退避重传）——我们的 tcp_core 是单槽模型，这正是
+   "上传后监听槽卡死→全服务失联"的架构根源。
+2. **原版 reboot_handler 不做方法门禁**（GET/POST 都接受：200
+   text/plain "rebooting" + connection_close=1；HTTP_CB_CLOSED 回调里
+   `tcp_close_all_conn()` + `do_reset`）。原版 reboot.html 的 GET 行为
+   在原版服务端上工作正常；我们在 K7.5 自加了 POST-only 门 → 与忠实
+   移植的页面错配 = K7.5 "POST /reboot 无反应" 页面层根因。教训：
+   **移植页面必须对照原版服务端 handler 语义**，不能只移植页面。
+3. 原版重启模型 = 框架驱动的每连接生命周期回调（NEW/RESPONDING/
+   CLOSED），复位发生在连接 CLOSED 回调——无排空死锁类问题。
+4. 既有 v7 修复（页面显式 POST + 设备实证通过）保持不变；单槽架构的
+   架构级修复（SYN 接管或多连接化）为后续工程项。
+
+**谱系规则修正（本轮发现）**：主 annotation（较大者）= **PRODUCT 构建
+（autoboot 窗口）= 可烧**；第二个 annotation（较小者）= RAM-test（无
+窗口，不可烧）。v5-v11 设备实测烧的全部是主 annotation=product，逐一
+吻合（此前手册中"product 不可烧"的标注反了，特此更正）。
+
+**Q1 修正（artifact egress）已验证生效**：CI 工作流新增"Publish
+flashable BIN"步骤（commit 回推分支 artifacts/pa220/builds/latest/）；
+首版误发 RAM-test BIN（0x1746C8），已改发 pa220-output-product（product
+构建）。自此可烧 BIN 从 git 直接拉取（github.com 在沙箱白名单内），
+无需人工上传。
+
 **v7 设备验收脚本**：点侧边栏 Reboot → 串口应依次出现
 `[web] reboot armed; reset follows once the response drains` →
 （正常）`[web] response drained, resetting` 或（5s 兜底）
