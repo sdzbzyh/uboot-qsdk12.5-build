@@ -217,7 +217,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p artifacts/pa220/builds/latest
-          SRC="$RUNNER_TEMP/pa220-output/u-boot-octeon_pa220.bin"
+          # The flashable image is the PRODUCT build (autoboot window);
+          # pa220-output holds the smaller RAM-test BIN (no window).
+          SRC="$RUNNER_TEMP/pa220-output-product/u-boot-octeon_pa220.bin"
           test -s "$SRC"
           cp -f "$SRC" artifacts/pa220/builds/latest/u-boot-octeon_pa220.bin
           sha256sum artifacts/pa220/builds/latest/u-boot-octeon_pa220.bin \
