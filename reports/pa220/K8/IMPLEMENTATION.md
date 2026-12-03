@@ -704,4 +704,9 @@ POST /result 200 由 main.js:2041 发出、plan 轮询 76×200+7×st=0）发现�
    新增工程守则：**POST 表单端点必须同步加入 pa220_web_upload_start 的
    小表单捕获集，否则 boundary 不提取、字段全空**（v25 we-11 教训）；
    **netmask 校验不得套主机地址 class 守卫**（255.x.x.x 是合法掩码）。
-7. **发布**：P5-2C OCTEON run 47094221796（结果与 BIN 谱系回填至 HANDOVER §3）。
+7. **发布**：首派 run 47094221796 构建成功但 publish 推送与文档提交 race
+   失败（PUSHERR，构建产物无谱系不采用）；重派 **run 47095841912 GREEN**
+   （基于 16240d5d），publish **40882218**；BIN sha16=**38d923cb8f4e9b35** /
+   **0x178188** / 1,540,488 B / crc32 **623970ec**（+3,648 B vs v24 =
+   network 端点 + erase/replay + fsdata 文案）。新守则：**CI 运行期间不得
+   向分支追加提交**（publish 步骤按派发时 tip 推送，中途加提交必 race）。
