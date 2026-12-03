@@ -35,19 +35,23 @@ DECLARE_GLOBAL_DATA_PTR;
  * only kill it after a long silence, and always with a RST so the
  * browser opens a fresh socket instead of reusing the dead one. */
 #define PA220_WEB_IDLE_GUARD_MS        30000U
-/* K8 v18: a foreign-port SYN may adopt the slot only after the slot
- * has been silent this long.  Chrome opens speculative parallel
- * connections in bursts (~100 ms apart during a page load); adopting
- * on sight (v16) preempted handshakes, RST-storming every connection.
- * v17's 3 s gate over-corrected: the 1 Hz panel polling keeps the
- * serving slot permanently "fresh", so the click's POST -- which
- * Chrome must put on a NEW connection while the poll occupies the
- * pooled one -- was RST'd forever (the v17 livelock).  600 ms still
- * outlasts the burst spacing but falls inside the ~900 ms idle gaps
- * between polls, so a click gets in on the first or second retry.  A
- * slot in a terminal state (half-closed zombie) adopts immediately
- * regardless of age: nothing live can be preempted there. */
-#define PA220_WEB_IDLE_ADOPT_MS         600U
+/* K8 v19: the single-slot equivalent of uBootKit's "always accept a
+ * new connection" is a STATE invariant, not a timer.  Every timer
+ * approximation failed on the device: v16 adopted handshakes (Chrome
+ * speculative burst preemption, the RST storm), v17/v18 aged the slot
+ * but the 1 Hz panel poll re-freshens it forever and Chrome's 1 s SYN
+ * retransmits phase-lock inside the gate (the click could never get
+ * in).  The invariant: a foreign SYN adopts the slot exactly when
+ * nothing live can be preempted --
+ *   - the slot holds a terminal/zombie connection (FIN_WAIT_*,
+ *     CLOSE_WAIT, CLOSING, LAST_ACK, TIME_WAIT), or
+ *   - the slot is ESTABLISHED, has completed at least one full
+ *     response (conn_served) and has no request in progress -- i.e.
+ *     it is between exchanges (the poll socket between polls); the
+ *     preempted poll simply retries a tick later on a new port.
+ * Otherwise (mid-handshake, mid-request, mid-transfer) the new SYN is
+ * left alone to be retried, and stray non-SYN data still draws RST so
+ * no connection ever sits in a v15-style silent black hole. */
 #define PA220_WEB_WRITE_RETRY_MS       100U
 #define PA220_WEB_REQUEST_TIMEOUT_MS  10000U
 #define PA220_WEB_RX_CHUNK              TCP_CORE_MAX_MSS
@@ -179,6 +183,9 @@ static const u8 *pa220_web_body_data;
 static u32 pa220_web_body_len;
 static u32 pa220_web_body_off;
 static u8 pa220_web_request_started;
+/* v19: set when a full response has been committed on the current
+ * connection; makes an ESTABLISHED slot adoptable between exchanges. */
+static u8 pa220_web_conn_served;
 static u8 pa220_web_response_ready;
 static u8 pa220_web_response_closing;
 static u32 pa220_web_request_deadline;
@@ -647,6 +654,7 @@ static int pa220_web_build_buffered_response(const struct http_request *request,
 	pa220_web_body_data = (const u8 *)body;
 	pa220_web_body_len = body_len;
 	pa220_web_response_ready = 1;
+	pa220_web_conn_served = 1;
 	return 0;
 }
 
@@ -1527,6 +1535,7 @@ static void pa220_web_http_reset(void)
 	pa220_web_reboot_pending = 0;
 	pa220_web_reboot_deadline = 0;
 	pa220_web_request_started = 0;
+	pa220_web_conn_served = 0;
 	pa220_web_response_ready = 0;
 	pa220_web_response_closing = 0;
 	pa220_web_request_deadline = 0;
@@ -1600,6 +1609,7 @@ static int pa220_web_build_error_response(void)
 	pa220_web_log_request(NULL, 400);
 	pa220_web_response_off = 0;
 	pa220_web_response_ready = 1;
+	pa220_web_conn_served = 1;
 	return 0;
 }
 
@@ -1900,6 +1910,7 @@ static int pa220_web_build_backup_response(void)
 	}
 	pa220_web_log_request(q, 200);
 	pa220_web_response_ready = 1;
+	pa220_web_conn_served = 1;
 	return 0;
 }
 
@@ -1929,6 +1940,7 @@ static int pa220_web_build_413_response(void)
 	memcpy(pa220_web_response + len, body, sizeof(body) - 1);
 	pa220_web_response_len = (u16)(len + (u16)(sizeof(body) - 1));
 	pa220_web_response_ready = 1;
+	pa220_web_conn_served = 1;
 	pa220_web_response_off = 0;
 	return 0;
 }
@@ -1961,6 +1973,7 @@ static int pa220_web_build_method_error(const struct http_request *request,
 			(u16)(len + (u16)(sizeof(body) - 1));
 	}
 	pa220_web_response_ready = 1;
+	pa220_web_conn_served = 1;
 	pa220_web_response_off = 0;
 	return 0;
 }
@@ -2317,6 +2330,7 @@ static int pa220_web_build_asset_response(
 	}
 	pa220_web_log_request(request, status);
 	pa220_web_response_ready = 1;
+	pa220_web_conn_served = 1;
 	return 0;
 }
 
@@ -2737,6 +2751,7 @@ static int pa220_web_build_request_response(void)
 		}
 		pa220_web_log_request(q, 200);
 		pa220_web_response_ready = 1;
+		pa220_web_conn_served = 1;
 		return 0;
 	}
 
@@ -2777,6 +2792,7 @@ static int pa220_web_build_request_response(void)
 				      (pa220_web_response[10] - '0') * 10 +
 				      (pa220_web_response[11] - '0'));
 	pa220_web_response_ready = 1;
+	pa220_web_conn_served = 1;
 	return 0;
 }
 
@@ -3293,7 +3309,7 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 		    tcp_ipv4_tx_learn_peer(&pa220_web_peer, src, src_mac))
 			return;
 	} else {
-		int busy;
+		int busy, adoptable;
 
 		if (!pa220_web_peer.valid ||
 		    memcmp(src, pa220_web_peer.ip, sizeof(src)))
@@ -3307,34 +3323,36 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 			return;
 		busy = pa220_web_upload_active == 2 ||
 		       pa220_web_response_ready || pa220_web_response_closing;
-		/* K8 v15/v16: the source PORT identifies the browser
-		 * connection -- the peer IP is shared by all of them
-		 * (Chrome keeps several keep-alive connections in parallel).
-		 * A bare SYN from a different port on an idle slot is a new
-		 * connection superseding the old one; everything else from a
-		 * foreign port draws RST|ACK so the browser retires that
-		 * pooled connection at once instead of retransmitting into a
-		 * black hole (the v15 "plain text pages / dead uploads"
-		 * regression). */
+		adoptable = !busy &&
+		    (pa220_web_connection.state == TCP_CORE_FIN_WAIT_1 ||
+		     pa220_web_connection.state == TCP_CORE_FIN_WAIT_2 ||
+		     pa220_web_connection.state == TCP_CORE_CLOSE_WAIT ||
+		     pa220_web_connection.state == TCP_CORE_CLOSING ||
+		     pa220_web_connection.state == TCP_CORE_LAST_ACK ||
+		     pa220_web_connection.state == TCP_CORE_TIME_WAIT ||
+		     (pa220_web_connection.state == TCP_CORE_ESTABLISHED &&
+		      pa220_web_conn_served &&
+		      !pa220_web_request_started));
+		/* K8 v15..v19: the source PORT identifies the browser
+		 * connection -- the peer IP is shared by all of them (Chrome
+		 * keeps several keep-alive connections in parallel).  A
+		 * foreign SYN adopts the slot exactly when nothing live can
+		 * be preempted (the v19 invariant above); otherwise it is
+		 * left alone for the browser to retry -- RSTing it would
+		 * preempt a handshake or an exchange mid-flight (the v16
+		 * storm).  Stray non-SYN data still draws RST so no
+		 * connection ever sits in a v15-style silent black hole. */
 		if (view.source_port != pa220_web_connection.remote_port) {
 			if (view.flags == TCP_FLAG_SYN && !view.payload_len &&
-			    !busy &&
-			    ((u32)(now - pa220_web_progress_ms) >=
-				 PA220_WEB_IDLE_ADOPT_MS ||
-			    pa220_web_connection.state ==
-				 TCP_CORE_CLOSE_WAIT ||
-			    pa220_web_connection.state ==
-				 TCP_CORE_CLOSING ||
-			    pa220_web_connection.state ==
-				 TCP_CORE_LAST_ACK)) {
-				printf("[web] new SYN port %u supersedes stale "
-				       "slot (port %u state %d idle %ums) -- "
+			    adoptable) {
+				printf("[web] new SYN port %u supersedes slot "
+				       "(port %u state %d served %u) -- "
 				       "adopting, RST to old port\n",
 				       (unsigned)view.source_port,
 				       (unsigned)
 				       pa220_web_connection.remote_port,
 				       (int)pa220_web_connection.state,
-				       (unsigned)(now - pa220_web_progress_ms));
+				       (unsigned)pa220_web_conn_served);
 				pa220_web_rst_slot(&pa220_web_connection,
 						   &pa220_web_peer);
 				pa220_web_reset_listener();
@@ -3342,19 +3360,24 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 							   src, src_mac))
 					return;
 				/* fall through: the SYN is accepted below */
+			} else if (view.flags == TCP_FLAG_SYN &&
+				   !view.payload_len && !busy) {
+				/* Mid-handshake or a fresh slot that has not
+				 * served anything yet: leave the SYN alone --
+				 * the browser retransmits it and it adopts as
+				 * soon as the slot is between exchanges. */
+				printf("[web] new SYN port %u -- pending "
+				       "(slot state %d mid-exchange)\n",
+				       (unsigned)view.source_port,
+				       (int)pa220_web_connection.state);
+				return;
 			} else {
-				if (view.flags == TCP_FLAG_SYN && !view.payload_len)
-					printf("[web] stray SYN port %u -- RST "
-					       "(slot %s)\n",
-					       (unsigned)view.source_port,
-					       busy ? "busy" : "fresh");
-				else
-					printf("[web] stray segment port %u state %d "
-					       "flags 0x%02x len %u -- RST\n",
-					       (unsigned)view.source_port,
-					       (int)pa220_web_connection.state,
-					       (unsigned)view.flags,
-					       (unsigned)view.payload_len);
+				printf("[web] stray segment port %u state %d "
+				       "flags 0x%02x len %u -- RST\n",
+				       (unsigned)view.source_port,
+				       (int)pa220_web_connection.state,
+				       (unsigned)view.flags,
+				       (unsigned)view.payload_len);
 				pa220_web_rst_segment(&view, src, dst, src_mac);
 				return;
 			}

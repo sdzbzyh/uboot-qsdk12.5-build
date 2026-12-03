@@ -154,27 +154,31 @@ int main(void)
  TWC(pa220_web_connection.state == TCP_CORE_SYN_RECEIVED);
  tw_inject(49160, 6001, 5001, TCP_FLAG_ACK, peer_mac);
  TWC(pa220_web_connection.state == TCP_CORE_ESTABLISHED);
- /* v17: a FRESH slot is protected -- Chrome's speculative parallel
-  * SYN draws RST and the slot stays with 49160 (the browser reuses
-  * its pooled connection). */
+ /* v19: a FRESH slot that has not served anything yet holds its
+  * ground silently -- the speculative parallel SYN is left for the
+  * browser to retry (no RST: that was the v16 preemption storm). */
  before_output = output_count;
  tw_inject(49170, 6150, 0, TCP_FLAG_SYN, peer_mac);
- TWC(output_count == before_output + 1);
- TWC((last_output[13] & (TCP_FLAG_RST | TCP_FLAG_ACK)) ==
-     (TCP_FLAG_RST | TCP_FLAG_ACK));
- TWC(((last_output[2] << 8) | last_output[3]) == 49170);
+ TWC(output_count == before_output);
  TWC(pa220_web_connection.state == TCP_CORE_ESTABLISHED &&
      pa220_web_connection.remote_port == 49160);
- /* Idle zombie (silent >= PA220_WEB_IDLE_ADOPT_MS): adoption must
-  * switch to port 49161 (new ISS = 5000+0x10001, so the ACK acks
-  * 5000+0x10001+1) and RST the superseded connection so a live peer
-  * retires it at once. */
- fake_time += 3100;
+ /* Mid-request protection: an unserved ESTABLISHED slot with a
+  * request in progress also waits. */
+ pa220_web_request_started = 1;
+ tw_inject(49171, 6160, 0, TCP_FLAG_SYN, peer_mac);
+ TWC(output_count == before_output);
+ TWC(pa220_web_connection.remote_port == 49160);
+ pa220_web_request_started = 0;
+ /* The poll socket between exchanges (served one response, idle):
+  * the click's POST adopts IMMEDIATELY -- no age gate to phase-lock
+  * against -- and RSTs the superseded connection. */
+ pa220_web_conn_served = 1;
  before_output = output_count;
  tw_inject(49161, 6100, 0, TCP_FLAG_SYN, peer_mac);
  TWC(output_count == before_output + 2); /* RST to 49160 + SYN-ACK */
  TWC(pa220_web_connection.state == TCP_CORE_SYN_RECEIVED);
  TWC(pa220_web_connection.remote_port == 49161);
+ TWC(!pa220_web_conn_served);
  tw_inject(49161, 6101, 5000 + 0x10001 + 1, TCP_FLAG_ACK, peer_mac);
  TWC(pa220_web_connection.state == TCP_CORE_ESTABLISHED &&
      pa220_web_connection.remote_port == 49161);
@@ -204,13 +208,22 @@ int main(void)
      pa220_web_connection.remote_port == 49161);
  tw_inject(49161, 6102, 5000 + 0x10001 + 2, TCP_FLAG_ACK | TCP_FLAG_PSH,
            peer_mac);
- /* v18: a terminal-state slot (half-closed zombie) adopts a foreign
-  * SYN immediately, regardless of the age gate -- nothing live can be
-  * preempted there. */
+ /* v18/v19: a terminal-state slot (half-closed zombie) adopts a
+  * foreign SYN immediately -- nothing live can be preempted there. */
+ pa220_web_conn_served = 1;
  pa220_web_connection.state = TCP_CORE_CLOSE_WAIT;
  tw_inject(49175, 6300, 0, TCP_FLAG_SYN, peer_mac);
  TWC(pa220_web_connection.state == TCP_CORE_SYN_RECEIVED);
  TWC(pa220_web_connection.remote_port == 49175);
+ TWC(!pa220_web_conn_served);
+ /* A foreign SYN while the new connection is still handshaking waits
+  * silently (no RST -- the v16 preemption regression). */
+ tw_inject(49176, 6310, 0, TCP_FLAG_SYN, peer_mac);
+ TWC(pa220_web_connection.state == TCP_CORE_SYN_RECEIVED &&
+     pa220_web_connection.remote_port == 49175);
+ tw_inject(49175, 6301, pa220_web_connection.snd_nxt, TCP_FLAG_ACK,
+           peer_mac);
+ TWC(pa220_web_connection.state == TCP_CORE_ESTABLISHED);
 
  printf("WEB TIME_WAIT quarantine: %u checks, %u failures\n", tw_checks, tw_failures);
  return tw_failures ? 1 : 0;
