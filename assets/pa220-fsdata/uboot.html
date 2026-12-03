@@ -135,6 +135,9 @@
          * armed plan, so making the user transcribe it adds only typos. */
         var ci = $("ubootConfirm");
         if (ci && !ci.value) ci.value = info.install.confirm;
+        /* A fresh arm is a new plan: the finished flag belonged to the
+         * previous walk and must not block the next auto-start. */
+        applyState.finished = false;
         panel.style.display = "block";
     }
 
@@ -145,7 +148,16 @@
         }).then(function (j) {
             if (j && j.status === "success" && j.info && j.info.install &&
                 j.info.install.confirm) {
-                if (!applyState.armed) showPanel(j.info);
+                if (!applyState.armed) {
+                    showPanel(j.info);
+                    /* uBootKit logic: one shot does everything -- the
+                     * write begins the moment the plan is armed (the
+                     * v25 device session logged 22 armed /uboot/plan
+                     * polls and zero /uboot/apply calls: waiting for
+                     * the button broke the flow the firmware page
+                     * already automated). */
+                    if (!applyState.finished) applyChunks();
+                }
             } else if (!applyState.busy) {
                 applyState.armed = false;
                 var panel = $("ubootApply");

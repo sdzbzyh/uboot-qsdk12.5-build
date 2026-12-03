@@ -26,8 +26,9 @@ static unsigned mc_checks, mc_failures;
   response_capture_len < 520 ? (int)response_capture_len : 520, \
   (const char *)response_capture); } } while (0)
 
-/* Host RAM sink standing in for the device load area. */
-static u8 emmc_sink[1024 * 1024];
+/* Host RAM sink standing in for the device load area (v26: the
+ * multipart upload carries the 1280 KiB image). */
+static u8 emmc_sink[2 * 1024 * 1024];
 int pa220_host_upload_reserve(u32 bytes, u8 **base)
 {
  if (bytes > sizeof(emmc_sink)) return -1;
@@ -73,21 +74,23 @@ int pa220_host_storage_scan(struct pa220_partition_table *out)
 
 /* Fake eMMC: 32 MiB ramdisk behind block_write/block_read.  Seeded with
  * 0x5A so unwritten regions are detectable. */
-#define EMMC_RAMDISK_SECTORS 94592u
-/* K8 device session: the plan targets part3 (factory sysroot slot 2);
- * the fake device maps that window so absolute LBAs land in the
- * ramdisk without 3.9 GiB of host memory. */
+/* K8 v26: the window extends one full erase group below part3 so the
+ * snap-erase of the group prefix (448 sectors of part2's tail on the
+ * real card) is observable and the save/restore is testable. */
+#define EMMC_ERASE_GROUP 1024ull
 #define EMMC_PART3_BASE 8004032ull
-#define EMMC_PART3_WINDOW 94528u
-static u8 ramdisk[EMMC_RAMDISK_SECTORS * 512];
+#define EMMC_WINDOW_BASE (EMMC_PART3_BASE - EMMC_ERASE_GROUP)
+#define EMMC_WINDOW_SECTORS 95040u
+#define EMMC_PART3_OFF ((size_t)(EMMC_PART3_BASE - EMMC_WINDOW_BASE) * 512)
+static u8 ramdisk[EMMC_WINDOW_SECTORS * 512];
 static unsigned long fk_block_write(int dev, unsigned long start,
 				    lbaint_t blkcnt, const void *buffer)
 {
  (void)dev;
- if (start < EMMC_PART3_BASE ||
-     start + blkcnt > EMMC_PART3_BASE + EMMC_PART3_WINDOW)
+ if (start < EMMC_WINDOW_BASE ||
+     start + blkcnt > EMMC_WINDOW_BASE + EMMC_WINDOW_SECTORS)
   return 0;
- memcpy(ramdisk + (size_t)(start - EMMC_PART3_BASE) * 512, buffer,
+ memcpy(ramdisk + (size_t)(start - EMMC_WINDOW_BASE) * 512, buffer,
         (size_t)blkcnt * 512);
  return blkcnt;
 }
@@ -95,26 +98,33 @@ static unsigned long fk_block_read(int dev, unsigned long start,
 				   lbaint_t blkcnt, void *buffer)
 {
  (void)dev;
- if (start < EMMC_PART3_BASE ||
-     start + blkcnt > EMMC_PART3_BASE + EMMC_PART3_WINDOW)
+ if (start < EMMC_WINDOW_BASE ||
+     start + blkcnt > EMMC_WINDOW_BASE + EMMC_WINDOW_SECTORS)
   return 0;
- memcpy(buffer, ramdisk + (size_t)(start - EMMC_PART3_BASE) * 512,
+ memcpy(buffer, ramdisk + (size_t)(start - EMMC_WINDOW_BASE) * 512,
         (size_t)blkcnt * 512);
  return blkcnt;
 }
-/* K8 v25: the writer bulk-erases the planned span once per armed plan
- * before the first chunk; count calls so the suite can assert the
- * once-per-plan invariant. */
+/* K8 v25/v26: the writer bulk-erases the planned span once per armed
+ * plan before the first chunk; count calls so the suite can assert the
+ * once-per-plan invariant.  Like the real mmc_berase, the fixture
+ * SNAPS the range to whole erase groups (device evidence: "The erase
+ * range would be changed to 0x7a2000~0x7b93ff"), so the group prefix
+ * below the span really is wiped here. */
 static unsigned fk_erase_calls;
 static unsigned long fk_block_erase(int dev, unsigned long start,
 				    lbaint_t blkcnt)
 {
+ u64 s, e;
  (void)dev;
- if (start < EMMC_PART3_BASE ||
-     start + blkcnt > EMMC_PART3_BASE + EMMC_PART3_WINDOW)
+ s = start & ~(EMMC_ERASE_GROUP - 1);
+ e = ((start + (u64)blkcnt + EMMC_ERASE_GROUP - 1) &
+      ~(EMMC_ERASE_GROUP - 1));
+ if (s < EMMC_WINDOW_BASE ||
+     e > EMMC_WINDOW_BASE + EMMC_WINDOW_SECTORS)
   return 0;
- memset(ramdisk + (size_t)(start - EMMC_PART3_BASE) * 512, 0xff,
-        (size_t)blkcnt * 512);
+ memset(ramdisk + (size_t)(s - EMMC_WINDOW_BASE) * 512, 0xff,
+        (size_t)(e - s) * 512);
  fk_erase_calls++;
  return (unsigned long)blkcnt;
 }
@@ -122,7 +132,7 @@ static struct block_dev_desc fake_desc = {
  .dev = 0,
  .type = 0,
  .blksz = 512,
- .lba = EMMC_RAMDISK_SECTORS,
+ .lba = EMMC_WINDOW_SECTORS,
  .block_read = fk_block_read,
  .block_write = fk_block_write,
  .block_erase = fk_block_erase,
@@ -327,7 +337,8 @@ static int mc_post_form(const char *label, const char *uri,
 static int mc_upload(const char *label, const u8 *file, u32 file_len)
 {
  char head[512];
- static u8 wire[1024 * 1024 + 1024];
+ /* v26: the multipart body carries the 1280 KiB image. */
+ static u8 wire[1280 * 1024 + 4096];
  u32 n = 0, i, hn;
 
  n += (u32)sprintf((char *)wire,
@@ -372,7 +383,7 @@ static int mc_take_token(char *out, u32 cap)
 
 int main(void)
 {
- static u8 image[320 * 1024];
+ static u8 image[1280 * 1024];
  char token[24];
  char head[512];
  u32 total;
@@ -418,7 +429,7 @@ int main(void)
  emmc_build_elf64(image, total);
  if (mc_upload("mc-upload", image, total)) return 1;
  MCC(mc_contains("\"status\":\"success\""));
- MCC(mc_contains("\"size\":327680"));
+ MCC(mc_contains("\"size\":1310720"));
  {
   sprintf((char *)mc_body,
           "--7f3b9e2a\r\n"
@@ -453,8 +464,8 @@ int main(void)
  MCC(mc_contains("\"target_partition\":3"));
  MCC(mc_contains("\"start_lba\":8004032"));
  MCC(mc_contains("\"payload_offset\":0"));
- MCC(mc_contains("\"payload_size\":327680"));
- MCC(mc_contains("\"chunk_bytes\":131072"));
+ MCC(mc_contains("\"payload_size\":1310720"));
+ MCC(mc_contains("\"chunk_bytes\":524288"));
  MCC(mc_take_token(token, sizeof(token)));
  MCC(strlen(token) == 14);
 
@@ -469,36 +480,57 @@ int main(void)
  if (mc_post_form("mc-bad-offset", "/mmc/apply", token, "0x201"))
   return 1;
  MCC(mc_contains("bad_offset"));
- if (mc_post_form("mc-oob-offset", "/mmc/apply", token, "0x50000"))
-  return 1;
+ if (mc_post_form("mc-oob-offset", "/mmc/apply", token, "0x140000"))
+  return 1; /* 1310720 == payload_size: just past the end */
  MCC(mc_contains("bad_offset"));
 
- /* mc-6: the chunk walk — 320 KiB = 256 + 64 KiB chunks. */
+ /* mc-6 (v26): the chunk walk — 1280 KiB = 512 + 512 + 256 KiB. */
  if (mc_post_form("mc-chunk0", "/mmc/apply", token, "0x0")) return 1;
  MCC(mc_contains("\"status\":\"success\""));
  MCC(mc_contains("\"mode\":\"mmc_apply\""));
- MCC(mc_contains("\"written\":131072"));
- MCC(mc_contains("\"next_offset\":131072"));
+ MCC(mc_contains("\"written\":524288"));
+ MCC(mc_contains("\"next_offset\":524288"));
  MCC(mc_contains("\"done\":0"));
- MCC(memcmp(ramdisk, image, 131072) == 0);
- /* K8 v25: the planned span is bulk-erased exactly once, on the first
-  * chunk of an armed plan (device evidence: programming over live
-  * NAND cost ~2.6 s per 128 KiB chunk; 48 MiB took ~17 minutes). */
+ MCC(memcmp(ramdisk + EMMC_PART3_OFF, image, 524288) == 0);
+ /* K8 v25/v26: the planned span is bulk-erased exactly once, on the
+  * first chunk of an armed plan (device evidence: programming over
+  * live NAND cost ~2.6 s per 128 KiB chunk; 48 MiB took ~17 minutes). */
  MCC(fk_erase_calls == 1);
- if (mc_post_form("mc-chunk1", "/mmc/apply", token, "0x20000")) return 1;
- MCC(mc_contains("\"written\":131072"));
- MCC(mc_contains("\"next_offset\":262144"));
+ if (mc_post_form("mc-chunk1", "/mmc/apply", token, "0x80000")) return 1;
+ MCC(mc_contains("\"written\":524288"));
+ MCC(mc_contains("\"next_offset\":1048576"));
  MCC(mc_contains("\"done\":0"));
  MCC(fk_erase_calls == 1); /* later chunks of the same plan skip it */
- if (mc_post_form("mc-chunk1", "/mmc/apply", token, "0x20000")) return 1;
- MCC(mc_contains("\"written\":131072"));
+ if (mc_post_form("mc-chunk1", "/mmc/apply", token, "0x80000")) return 1;
+ MCC(mc_contains("\"written\":524288"));
  MCC(fk_erase_calls == 1);
- if (mc_post_form("mc-chunk2", "/mmc/apply", token, "0x40000")) return 1;
+ if (mc_post_form("mc-chunk2", "/mmc/apply", token, "0x100000")) return 1;
  MCC(mc_contains("\"status\":\"success\""));
- MCC(mc_contains("\"written\":65536"));
+ MCC(mc_contains("\"written\":262144"));
  MCC(mc_contains("\"done\":1"));
  MCC(mc_contains("\"verified\":1"));
- MCC(memcmp(ramdisk, image, total) == 0);
+ MCC(memcmp(ramdisk + EMMC_PART3_OFF, image, total) == 0);
+ /* K8 v26: the snap-erased group prefix below the span (448 sectors
+  * of part2's tail on the real card) was wiped by the fixture erase
+  * and MUST have been restored from the RAM save at verify time:
+  * every byte back to the seeded pattern, none left erased. */
+ MCC(ramdisk[0] == 0x5A);
+ MCC(ramdisk[229375] == 0x5A);
+ {
+  size_t i;
+
+  for (i = 0; i < (size_t)229376; i++)
+   if (ramdisk[i] == 0xff) break;
+  MCC(i == (size_t)229376);
+ }
+ /* The snap also erased the group tail BEYOND the payload end (the
+  * card keeps erasing to the next group boundary inside part3): the
+  * payload ends 512-aligned mid-group, so the final 64 sectors
+  * (window bytes [1835008..1867776)) are erased 0xff -- and the seed
+  * pattern resumes right after the group boundary. */
+ MCC(ramdisk[1835008] == 0xff);
+ MCC(ramdisk[1867775] == 0xff);
+ MCC(ramdisk[1867776] == 0x5A);
 
  /* mc-7 (v25): completion disarms.  A further apply carrying the
   * completed plan's own token is answered idempotently with the
@@ -553,7 +585,7 @@ int main(void)
   if (mc_post_form("mc-single", "/mmc/apply", token, "0x0")) return 1;
   MCC(mc_contains("\"done\":1"));
   MCC(mc_contains("\"verified\":1"));
-  MCC(memcmp(ramdisk, small, sizeof(small)) == 0);
+  MCC(memcmp(ramdisk + EMMC_PART3_OFF, small, sizeof(small)) == 0);
   MCC(fk_erase_calls == 2);
  }
  /* mc-9 (v22, uBootKit one-click): /result with auto_reboot=true arms

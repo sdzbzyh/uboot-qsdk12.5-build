@@ -278,19 +278,50 @@ static u32 pa220_web_uboot_payload_crc;    /* dcrc from the header */
  * /result dry-run (the JSON contract is untouched); the page discovers
  * the armed plan via GET /mmc/plan and drives the per-chunk, token-
  * gated POST /mmc/apply walk (erase-free: eMMC overwrite + readback). */
-#define PA220_WEB_MMC_CHUNK_SECTORS 256u /* 128 KiB per authorised call */
+/* K8 v26: 512 KiB per authorised call.  1 MiB was evaluated and
+ * rejected: at the observed worst-case card rate a single chunk would
+ * hold the service loop ~22 s, brushing the 30 s idle guard.  512 KiB
+ * keeps the worst chunk under ~11 s while cutting the HTTP round
+ * trips from 370 to 96. */
+#define PA220_WEB_MMC_CHUNK_SECTORS 1024u
+/* K8 v26: erase group of the PA-220 eMMC, straight from the v25
+ * device session ("Caution! Your device's erase group is 0x400").
+ * mmc_berase snaps the erase range to whole groups, so the group
+ * prefix below the planned span belongs to the PREVIOUS partition
+ * and must be saved and restored around the erase. */
+#define PA220_WEB_MMC_ERASE_GROUP_SECTORS 1024u
 static u8 pa220_web_mmc_armed;
 static u64 pa220_web_mmc_start_lba;
 static u64 pa220_web_mmc_sectors;      /* payload sectors (ceil) */
 static u64 pa220_web_mmc_off_bytes;    /* next payload byte to write */
 static u32 pa220_web_mmc_ram_crc;      /* CRC over the written bytes */
-/* K8 v25: bulk-erase the planned span once per armed plan before the
- * first chunk programs it.  Programming over live (never-erased) NAND
- * forces the card through an internal read-erase-program cycle per
- * block; the v24 device walk measured ~2.6 s per 128 KiB chunk (48 MiB
- * took ~17 minutes).  One erase up front turns every later chunk into
- * a plain program into erased cells. */
+/* K8 v25/v26: bulk-erase the planned span once per armed plan before
+ * the first chunk programs it (programming over live NAND cells costs
+ * an internal read-erase-program cycle per block).  The card erases
+ * WHOLE groups: the group prefix below the span is snap-erased with
+ * it, so it is saved to RAM first and restored once the plan
+ * verifies. */
 static u8 pa220_web_mmc_region_erased;
+static u8 pa220_web_mmc_erase_skip;    /* save failed: erase unsafe */
+static u32 pa220_web_mmc_head_lba;     /* snap-saved group prefix */
+static u32 pa220_web_mmc_head_sectors;
+static u8 pa220_web_mmc_head_saved;
+/* K8 v26: aligned staging buffer for chunk writes.  The Octeon
+ * driver's block writer falls back to ONE full round trip PER SECTOR
+ * when the source address is not 8-byte aligned (device evidence: a
+ * 128 KiB chunk cost ~2.65 s == ~10 ms/sector, while the same DMA
+ * engine reads at ~7 MB/s).  Staging through this union-guaranteed
+ * aligned buffer keeps every write on the multi-block DMA path no
+ * matter where the RAM image landed. */
+static union {
+	u8 b[PA220_WEB_MMC_CHUNK_SECTORS * 512u];
+	u64 pad[PA220_WEB_MMC_CHUNK_SECTORS * 512u / 8u];
+} pa220_web_mmc_stage;
+/* K8 v26: snap-saved group prefix (<= one erase group). */
+static union {
+	u8 b[PA220_WEB_MMC_ERASE_GROUP_SECTORS * 512u];
+	u64 pad[PA220_WEB_MMC_ERASE_GROUP_SECTORS * 512u / 8u];
+} pa220_web_mmc_head_save;
 /* Final chunk CRC, kept after the plan disarms so a duplicate or
  * retried last apply can be answered idempotently (v24: the done=1
  * response was lost once and the retry surfaced a bogus failure). */
@@ -1117,6 +1148,10 @@ static void pa220_web_mmc_arm(const struct pa220_image_info *image,
 {
 	(void)image; /* the RAM bytes are re-validated at every apply call */
 	pa220_web_mmc_region_erased = 0;
+	pa220_web_mmc_erase_skip = 0;
+	pa220_web_mmc_head_lba = 0;
+	pa220_web_mmc_head_sectors = 0;
+	pa220_web_mmc_head_saved = 0;
 	pa220_web_mmc_final_crc = 0;
 	pa220_web_mmc_armed = 1;
 	pa220_web_mmc_payload_off = payload_off;
@@ -1206,7 +1241,6 @@ static int pa220_web_build_mmc_done_replay(void)
 
 /* POST /mmc/apply: write one chunk from the validated RAM image to the
  * planned eMMC range, read it back, and report. */
-static u8 pa220_web_mmc_sector[512];
 static u8 pa220_web_mmc_verify[65536]; /* K8 v25: 16x fewer read calls */
 static int pa220_web_build_mmc_apply(void)
 {
@@ -1214,7 +1248,7 @@ static int pa220_web_build_mmc_apply(void)
 	struct pa220_image_info image;
 	struct block_dev_desc *d;
 	u64 off, lba, voff;
-	u32 chunk, n, crc, got, take;
+	u32 chunk, n, crc, got, take, write_ms, verify_ms, t0;
 	const u8 *base;
 	int final;
 
@@ -1260,27 +1294,64 @@ static int pa220_web_build_mmc_apply(void)
 	chunk = pa220_web_mmc_payload_size - (u32)off;
 	if (chunk > PA220_WEB_MMC_CHUNK_SECTORS * 512u)
 		chunk = PA220_WEB_MMC_CHUNK_SECTORS * 512u;
+	write_ms = 0;
+	verify_ms = 0;
 	d = pa220_web_mmc_dev();
 	if (!d || !d->block_write || !d->block_read || d->blksz != 512)
 		return pa220_web_apply_fail("mmc",
 			"flash_unavailable", "eMMC device not available");
-	/* K8 v25: erase the planned span once, on the first authorised
+	/* K8 v25/v26: erase the planned span once, on the first authorised
 	 * chunk, before anything programs it.  Drivers without an erase
 	 * op keep the old overwrite behaviour (the write loop itself is
 	 * unaffected; the card just pays the read-erase-program cost). */
-	if (!pa220_web_mmc_region_erased && d->block_erase) {
+	if (!pa220_web_mmc_region_erased && !pa220_web_mmc_erase_skip &&
+	    d->block_erase) {
 		u64 esec = (pa220_web_mmc_payload_size + 511ULL) / 512ULL;
+		u32 t0 = (u32)get_timer(0);
 
 		printf("[web] mmc region erase lba=%llu sectors=%llu\n",
 		       (unsigned long long)pa220_web_mmc_start_lba,
 		       (unsigned long long)esec);
-		if (d->block_erase(d->dev,
-				   (lbaint_t)pa220_web_mmc_start_lba,
-				   (lbaint_t)esec) != (unsigned long)esec)
-			return pa220_web_apply_fail("mmc",
-				"erase_failed", "region erase failed");
-		pa220_web_mmc_region_erased = 1;
-		printf("[web] mmc region erased\n");
+		pa220_web_mmc_head_lba = (u32)(pa220_web_mmc_start_lba /
+			PA220_WEB_MMC_ERASE_GROUP_SECTORS) *
+			PA220_WEB_MMC_ERASE_GROUP_SECTORS;
+		pa220_web_mmc_head_sectors =
+			(u32)(pa220_web_mmc_start_lba -
+			      pa220_web_mmc_head_lba);
+		if (pa220_web_mmc_head_sectors) {
+			/* The card snap-erases the whole group below the
+			 * span (v25 serial: "changed to 0x7a2000~..." =
+			 * 448 sectors of part2's tail).  Save it first. */
+			if (d->block_read(d->dev,
+					  (lbaint_t)pa220_web_mmc_head_lba,
+					  (lbaint_t)pa220_web_mmc_head_sectors,
+					  pa220_web_mmc_head_save.b) !=
+			    (unsigned long)pa220_web_mmc_head_sectors) {
+				pa220_web_mmc_erase_skip = 1;
+				printf("[web] mmc erase skipped: cannot "
+				       "save the %u head collateral "
+				       "sectors\n",
+				       pa220_web_mmc_head_sectors);
+			} else {
+				pa220_web_mmc_head_saved = 1;
+				printf("[web] mmc head collateral saved "
+				       "lba=%u sectors=%u\n",
+				       pa220_web_mmc_head_lba,
+				       pa220_web_mmc_head_sectors);
+			}
+		}
+		if (!pa220_web_mmc_erase_skip) {
+			if (d->block_erase(d->dev,
+					   (lbaint_t)pa220_web_mmc_start_lba,
+					   (lbaint_t)esec) !=
+			    (unsigned long)esec)
+				return pa220_web_apply_fail("mmc",
+					"erase_failed",
+					"region erase failed");
+			pa220_web_mmc_region_erased = 1;
+			printf("[web] mmc region erased (%ums)\n",
+			       (u32)get_timer(0) - t0);
+		}
 	}
 	/* Whole sectors except a short tail: pad the tail sector with
 	 * zeros in a bounce buffer, then compare only the payload bytes.
@@ -1288,33 +1359,26 @@ static int pa220_web_build_mmc_apply(void)
 	 * below must add only the intra-chunk sector index. */
 	lba = pa220_web_mmc_start_lba + off / 512ULL;
 	final = (off + chunk >= pa220_web_mmc_payload_size);
-	printf("[web] mmc apply off=%llu chunk=%u lba=%llu%s\n",
-	       (unsigned long long)off, chunk, (unsigned long long)lba,
-	       final ? " final" : "");
 	{
 		u64 chunk_sectors = ((u64)chunk + 511ULL) / 512ULL;
 
-		if (chunk % 512u) {
-			u32 tail = chunk % 512u;
-
-			memset(pa220_web_mmc_sector, 0, 512);
-			memcpy(pa220_web_mmc_sector,
-			       base + off + (u32)(chunk - tail), tail);
-			if (d->block_write(d->dev,
-					   (lbaint_t)(lba + chunk / 512u),
-					   1, pa220_web_mmc_sector) != 1)
-				return pa220_web_apply_fail("mmc",
-					"write_failed", "tail write failed");
-			chunk_sectors--;
-		}
-		if (chunk_sectors &&
-		    d->block_write(d->dev, (lbaint_t)lba,
+		/* K8 v26: stage the whole chunk (tail zero-padded) through
+		 * the aligned buffer -- see pa220_web_mmc_stage. */
+		memcpy(pa220_web_mmc_stage.b, base + off, chunk);
+		if (chunk % 512u)
+			memset(pa220_web_mmc_stage.b + chunk, 0,
+			       (u32)(chunk_sectors * 512u) - chunk);
+		t0 = (u32)get_timer(0);
+		if (d->block_write(d->dev, (lbaint_t)lba,
 				   (lbaint_t)chunk_sectors,
-				   base + off) != (unsigned long)chunk_sectors)
+				   pa220_web_mmc_stage.b) !=
+		    (unsigned long)chunk_sectors)
 			return pa220_web_apply_fail("mmc",
 				"write_failed", "chunk write failed");
+		write_ms = (u32)get_timer(0) - t0;
 	}
 	/* Chunk readback: byte-compare against the RAM source. */
+	t0 = (u32)get_timer(0);
 	for (voff = 0; voff < chunk; voff += sizeof(pa220_web_mmc_verify)) {
 		got = chunk - (u32)voff > sizeof(pa220_web_mmc_verify) ?
 		      (u32)sizeof(pa220_web_mmc_verify) :
@@ -1335,6 +1399,15 @@ static int pa220_web_build_mmc_apply(void)
 				"verify_failed",
 				"chunk readback differs from RAM image");
 	}
+	verify_ms = (u32)get_timer(0) - t0;
+	/* One serial line per chunk with the split the next device
+	 * session needs: if write stays ~seconds at 512 KiB the card's
+	 * program path itself is the cost; if it drops to tens of ms
+	 * the v25 slowness was the unaligned per-sector write path. */
+	printf("[web] mmc apply off=%llu chunk=%u lba=%llu "
+	       "write=%ums verify=%ums%s\n",
+	       (unsigned long long)off, chunk, (unsigned long long)lba,
+	       write_ms, verify_ms, final ? " final" : "");
 	crc = pa220_web_crc32(0, base + off, chunk);
 	if (final) {
 		u32 total_crc = 0;
@@ -1369,6 +1442,20 @@ static int pa220_web_build_mmc_apply(void)
 		pa220_web_mmc_final_crc = crc;
 		pa220_web_mmc_armed = 0; /* one armed plan, one region */
 		printf("[web] mmc region verified crc=%08x\n", total_crc);
+		if (pa220_web_mmc_head_saved) {
+			if (d->block_write(d->dev,
+					   (lbaint_t)pa220_web_mmc_head_lba,
+					   (lbaint_t)pa220_web_mmc_head_sectors,
+					   pa220_web_mmc_head_save.b) ==
+			    (unsigned long)pa220_web_mmc_head_sectors) {
+				pa220_web_mmc_head_saved = 0;
+				printf("[web] mmc head collateral "
+				       "restored\n");
+			} else {
+				printf("[web] mmc head collateral restore "
+				       "FAILED\n");
+			}
+		}
 		if (pa220_web_apply_reboot) {
 			pa220_web_apply_reboot = 0;
 			pa220_web_reboot_pending = 1;
