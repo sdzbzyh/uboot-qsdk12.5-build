@@ -317,6 +317,7 @@ static u16 build_expected_header(char *buf,size_t cap,const char *status,
 {
  snprintf(buf,cap,
   "HTTP/1.1 %s\r\nContent-Type: %s\r\n%sContent-Length: %u\r\n"
+  "Cache-Control: no-store\r\n"
   "Connection: close\r\n\r\n",
   status,a->content_type,with_gzip?"Content-Encoding: gzip\r\n":"",
   a->length);

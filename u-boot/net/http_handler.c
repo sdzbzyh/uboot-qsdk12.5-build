@@ -716,6 +716,13 @@ int http_handler_build_header_ex(const struct http_request *request,
      header_cstr(header,&n,content_disposition))
    return -1;
  }
+ /* K8 v23: every response is uncacheable.  The device image changes
+  * between test sessions while the URL stays constant; Chrome's
+  * heuristic caching served stale pages (the v22 auto-start never
+  * ran because the browser executed an older cached firmware.html).
+  * With no-store every navigation re-fetches the real page. */
+ if(header_cstr(header,&n,"\r\nCache-Control: no-store"))
+  return -1;
  if(header_cstr(header,&n,"\r\nConnection: close\r\n"))
   return -1;
  if(status==HTTP_STATUS_405) {

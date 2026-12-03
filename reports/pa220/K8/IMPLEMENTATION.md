@@ -232,6 +232,24 @@ upload 报 status 0/ERR_CONNECTION_RESET、uboot.html 轮询超时。v11 修复�
 窗口，不可烧）。v5-v11 设备实测烧的全部是主 annotation=product，逐一
 吻合（此前手册中"product 不可烧"的标注反了，特此更正）。
 
+**✅ v23：no-store 响应头（v22 HAR 0 apply 的页面侧定性 = 陈旧缓存页）**：
+1. **v22 HAR 仍是 0 条 apply、轮询健康**——v22 页面 armed 即自动开写，
+   这与 HAR 互斥 ⇒ **浏览器执行的是旧版缓存页**。服务器从未发任何
+   缓存控制头（Chrome 启发式缓存同会话旧 firmware.html/main.js）——
+   历代点击测试可能一直跑在旧页面代码上。
+2. **v23 修复**：http_handler_build_header_ex 全响应注入
+   `Cache-Control: no-store`；HTTP_HANDLER_HEADER_CAPACITY 192→256
+   （backup 长 disposition + 新头溢出 192 导致 400，BACKUP 套件抓出
+   并回归 40/0）；foreground 期望头同步（FOREGROUND 165/0）。全套件
+   绿 + 双 sanitized 绿。
+3. **兼容层现状澄清**：服务器逐响应 Connection: close（第 719 行硬编
+   码）——浏览器每请求一连接，slot 在 LISTEN/ESTABLISHED/TIME_WAIT
+   间循环；v21 接管不变式在该循环下自洽（v22/v23 串口的 state 8 接管
+   即 close 循环的 TIME_WAIT 段）。页面加载期 pending 洪流 = 突发并行
+   资产请求排队（资产流式期间 req=1），不阻塞点击路径。
+4. **用户操作要求**：烧 v23 后**一次硬刷新（Ctrl+F5）或重开浏览器**
+   ——此后任何版本页面必然最新。
+
 **✅ v22：uBootKit 一键语义（用户指令"参考 ubootkit 设计逻辑"落地，
 三份 HAR 0 条 apply 的结构性终结）**：
 1. **用户定性正确**：三版 HAR（91/112/94 条）一致显示 armed plan 轮询

@@ -7,7 +7,9 @@
 #include <linux/types.h>
 #include <net/http_request.h>
 #define HTTP_HANDLER_TX_CAPACITY 1460
-#define HTTP_HANDLER_HEADER_CAPACITY 192
+/* 192 + 25 (K8 v23 Cache-Control: no-store) + margin for long
+ * Content-Disposition names on backup exports. */
+#define HTTP_HANDLER_HEADER_CAPACITY 256
 #define HTTP_HANDLER_TEXT_MAX 64
 #define HTTP_HANDLER_VERSION_MAX 128
 #define HTTP_INFO_MEMORY_VALID 0x01
