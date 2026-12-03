@@ -1,6 +1,6 @@
 # PA-220 U-Boot Web 升级（K8）交接文档
 
-- 日期：2026-12-03（v25 发布日；v24 设备复测后四缺陷修复）
+- 日期：2026-12-03（v26 发布日；v25 设备复测裁定“只修好了 network”后两缺陷再修）
 - 分支：`arena/c9552be4-uboot-qsdk12-5-build`（基线 `feature/pa220-ubootkit-web` @ 473a1a9c）
 - 本文档读者：接手 PA-220 U-Boot Web 升级（uBootKit 一键装机）的工程师/代理
 - 真源参考：uBootKit 上游 `chenxin527/uboot-qsdk12.5-build`（fsdata/env 模型与冻结前端 main.js 的语义基准）
@@ -14,15 +14,15 @@
 |---|---|
 | "页面点了永远不写入"的根因 | **已修复（v24），且 v24 设备复测走通**：370 块写入 → `mmc region verified crc=5b58e78e` |
 | v24 复测暴露的四缺陷（假完成/写慢/尾块丢失/network 404） | **v25 已修复**（§4b），待设备复测确认 |
-| 一键流（上传→更新→自动写入→进度→真实完成→重启） | v25：完成提示只随真实 done=1 出现；写入前 bulk erase（速度修复） |
+| 一键流（上传→更新→自动写入→进度→真实完成→重启） | v26：512KiB 对齐 staging 单次写 + 逐块 write/verify 计时插桩（判别式速度修复，§4c）；完成提示只随真实 done=1 出现 |
 | v25 固件 | 16240d5d；P5-2C OCTEON CI **47095841912 GREEN**，publish **40882218**；BIN **38d923cb8f4e9b35 / 1,540,488 B (0x178188) / crc32 623970ec**（+3,648 B vs v24） |
 | part3 清空 → web 写入 → part3 引导 闭环 | 配方就绪（§6），v25 复测通过后执行 |
 | 自动启动（bootcmd/bootdelay） | **未做**（§7.3）；env 页可先手工 setenv |
-| U-Boot 页 web 升级 armed→verified | 端点/脚本在位 + v25 幂等 replay；待设备走通一次（§7.4） |
+| U-Boot 页 web 升级 armed→verified | **v26 已修页面缺陷**：pollPlan armed 即自动开写（对齐 firmware 页 v22 语义；v25 HAR 22 次 armed 轮询 0 次 apply 的根因，§4c）；端点+幂等 replay 在位；待设备走通一次（§7.4） |
 | env 编辑页面 | **代码已实现**（main.js envManager + /env/list|set|unset|reset/single|restore|reset/all，WEBENV 套件覆盖）；设备端随 v25 复测 |
 | network 页保存 404 | **v25 已修复**（/network/info|set|reset 端点落地） |
 | 装机选项（是否重分区/目标分区/引导分区） | 页面选择器已在（installTarget），默认 part3；重分区分支未设备验证 |
-| 回归矩阵 | 全绿（§8；WEBENV 108 / UBOOT 79 / EMMC 67，较 v24 +50 检查） |
+| 回归矩阵 | 全绿（§8；WEBENV 108 / UBOOT 79 / EMMC 73——EMMC 镜像扩到 1280KiB 三块走查 + 擦除组 collateral 断言） |
 
 **一句话背景**：PA-220 的 OEM U-Boot 需要换成带 web 升级服务的自研 U-Boot。
 固件本体（SPI custom 区）烧录链路早已打通且稳定；卡了数月的是"网页上传后
@@ -78,6 +78,7 @@
 | v23 | 836e71a8 / publish 79465bdc | 47060800731 | dd751f96… / 1,536,392 (0x177188) / 1aa28aa2 | no-store 头（缓存理论——后被无痕模式证伪）；仍 0 apply |
 | **v24** | **d8d8e524** / publish b974f290 | **47077269742** | **e62fd5467beaf4ae / 1,536,840 (0x177348) / aef7bb9d** | **根因修复**（§4）；全套件绿+模拟端到端走通；设备复测：一键流首次走通，暴露四缺陷（§4b） |
 | **v25** | **69f2d1d5** + 文档 16240d5d / publish **40882218** | **47095841912** | **38d923cb8f4e9b35 / 1,540,488 (0x178188) / 623970ec** | 四缺陷修复（§4b）：假完成提示、写速度 bulk erase、guard 刷窗+done 幂等 replay、network 端点 |
+| **v26** | （CI 派发后回填） | （回填） | （回填） | 两缺陷再修（§4c）：写路径 512KiB 对齐 staging+擦除组 collateral+计时插桩；uboot 页 armed 自动开写 |
 
 v8–v18 的服务生命周期教训（静默丢弃→RST→年龄门→相位锁→状态不变式→显式提示）已收敛进 v20/v21，与本根因无关，细节见 IMPLEMENTATION.md。
 
@@ -162,6 +163,28 @@ HAR（475 条）逐字节取证后定性四个独立缺陷：
 **已排除**：request timeout=10s（有 ready 保护）、tcp core idle=30s/retrans=1s——
 8.2s 尾块丢失与二者无关，勿再往这方向查。
 
+## 4c. v26 根因分析（v25 设备复测两缺陷，接手必读）
+
+v25 设备复测用户裁定“只修好了 network”：network set/reset ✓、erase 行出现 ✓
+（`mmc region erase lba=8004032 sectors=94520`），但**速度 ✗（仍 ~2.65s/128KiB 块）**、
+**uboot 页 ✗（/uboot/plan 22×200 armed，0 次 /uboot/apply）**。HAR
+（192.168.1.1_v25.har，123 条）+ 设备驱动源码（pa220-openwrt@801717ba
+`drivers/mmc/octeon_mmc.c`）逐项取证：
+
+| # | 缺陷 | 根因（取证值） | v26 修复 |
+|---|---|---|---|
+| ① | 写速度仍 ~48KB/s | v25 bulk erase **已执行**仍 2.65s/块 → 排除“未擦除”归因。驱动 `mmc_bwrite`：src 未 8 对齐→4096 栈缓冲**逐扇区 bounce**；对齐→b_max=8191 直通 NDF DMA。桌面无法证实 bounce（install_base=upload_base、loadaddr 默认 0x21000000 均 8 对齐） | 判别式修复：**512KiB 8 字节对齐 staging union**（整块 memcpy+尾零填充→单次 block_write，消逐扇区路径）+ chunk 128KiB→512KiB（写调用 96→48 次）+ 每块 `write=%ums verify=%ums` 计时插桩——设备复测直接判别：write 降至几十 ms=v25 慢在未对齐路径；仍秒级=卡 program 本身 |
+| ② | uboot 页 armed 后从不写 | `pollPlan` armed 分支只 `showPanel`——写循环唯一入口是按钮 click；v22 一键自动开写只覆盖了 firmware.html。字段名不匹配候选已排除（/uboot/plan install 对象与 JS 期望逐一吻合；envelope 两调用方一致） | uboot.html pollPlan armed 且未 finished → `applyChunks()` 自动开写（对齐 firmware 页语义）；showPanel 内新计划重置 `finished=false`（SPI 升级不重启，同会话可链式上传）；按钮保留为手动回退 |
+
+**擦除组 collateral（新）**：卡报告 erase group=0x400=1024 扇区（v25 会话
+“erase group is 0x400”），`mmc_berase` 把范围**向外 snap 到组界**（v25 串口
+“changed to 0x7a2000~0x7b93ff”）→ 首组含 part2 尾部 448 扇区。v26 擦除前把组前缀
+读存 RAM（pa220_web_mmc_head_save 512KiB union；save 失败→erase_skip=1 跳过擦除），
+verified 后写回——消除 v25 起就存在的擦除数据破坏。**1MiB chunk 否决**：最坏块
+~22s 逼近 30s TCP idle guard，不冒进。EMMC host 套件镜像扩到 1280KiB 三块走查，
+假设备 erase 复刻 snap 语义，新断言：组前缀 229,376B 擦后必须**逐字节恢复**、
+payload 尾后组内 64 扇区 0xff。
+
 ---
 
 ## 5. 烧录与 v24 复测程序
@@ -196,10 +219,11 @@ reset
 ```
 [web] mmc plan armed lba=8004032 sectors=94520 confirm=APPLY-5b58e78e   ← /result 后武装
 [web] mmc region erase lba=8004032 sectors=94520                        ← ★v25：首块前 bulk erase
-[web] mmc region erased                                                 ← erase 完成
+[web] mmc head collateral saved lba=8003584 sectors=448                 ← ★v26：擦除组前缀存 RAM
+[web] mmc region erased (XXms)                                          ← erase 完成
 [web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x0                 ← ★决胜行：自动开写
-[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x20000             ← 370 块连发
-…（369 满块 + 尾块 0x6F38=28,536B）
+[web] mmc apply off=0 chunk=524288 lba=8004032 write=XXms verify=XXms   ← ★v26：每块计时判别行
+…（v26 起 94520 扇区=92×512KiB 满块 + 尾块 328 扇区=167,936B；offset 步长 0x80000）
 [web] mmc region verified crc=5b58e78e                                  ← 全区回读 CRC 通过
 [web] auto_reboot: reset follows once the apply response drains         ← 勾选自动重启时
 ```
@@ -207,9 +231,11 @@ reset
 5. 页面侧预期：出现绿色进度面板（"Plan armed — window [eMMC p3 lba 8004032]"）
    → 顶部保持"正在刷写"（v25 不再提前宣告完成）→ 进度条走满 →
    面板"写入完成/verified" → 设备自动重启。
-6. **v25 速度判据**：erase 后每块应从 ~2.6s 降到亚秒级（48MiB 全程应从
-   ~17 分钟缩到分钟级）。若 erase 行出现后单块仍 ~2.6s，说明该卡 erase 通道
-   未生效——抓串口全文回报。
+6. **v26 速度判据（判别式）**：看每块 `write=%ums verify=%ums` 拆分——
+   write 降到几十 ms=v25 慢因是未对齐逐扇区写路径（修复成立）；write 仍
+   秒级=卡 program 路径本身慢（需继续深挖驱动写后 busy/卡模式）。
+   48MiB 全程应从 ~17 分钟缩到分钟级。同时核对 `head collateral saved
+   lba=8003584 sectors=448` 行与 verified 后无 FAILED。
 7. **v25 network 页判据**：`/network.html` 改 IP/掩码/serverip → 保存返回 ok
    且串口 `network set ipaddr=… saved`；重置 → 串口 `network reset to factory
    defaults saved`。不生效时抓 HAR + 串口。
@@ -244,12 +270,12 @@ bootoctlinux 0x21000000 numcores=4 endbootargs mem=0
 
 ## 7. 剩余待办（优先级序）
 
-1. **v25 设备复测**（§5.3 判据：erase 行、单块亚秒、真实完成态、network 保存）——本交接的第一件事。
+1. **v26 设备复测**（§5.3 判据：每块 write/verify 计时拆分、collateral 行、uboot 页自动开写）——本交接的第一件事。
 2. **part3 闭环**（§6）。
 3. **自动启动**：verified 后设备目前停串口等手动引导。落地方式（二选一）：
    控制台 `setenv bootcmd 'mmc read 0x21000000 0x7A2420 0x17138 && bootoctlinux 0x21000000 numcores=4 endbootargs mem=0'` + `setenv bootdelay 3` + `saveenv`；
    或并入 env 页能力（env 页代码已实现，见下）。
-4. **U-Boot 页 web 升级**（`/uboot/plan`→`/uboot/apply`，写 SPI custom 区）：端点与 uboot.html 脚本在位；v25 已加幂等 replay + guard 刷窗；armed→verified 需设备走通一次；流程同 §5.3，串口判据 `uboot apply: recv …` / `uboot window verified crc=…`；成功后 `sf read 0x20010000 0x250000 <len>` + crc32 对账。
+4. **U-Boot 页 web 升级**（`/uboot/plan`→`/uboot/apply`，写 SPI custom 区）：v26 已修页面缺陷（armed 自动开写）+ v25 幂等 replay + guard 刷窗；armed→verified 需设备走通一次；串口判据 `uboot apply: recv …` / `uboot window verified crc=…`；成功后 `sf read 0x20010000 0x250000 <len>` + crc32 对账。
 5. **env 编辑页面**：~~未做~~ → **代码已实现**（main.js envManager + 7 个 /env/* 端点，WEBENV 套件覆盖），设备端随 v25 复测确认即可。
 6. **装机选项收尾**：installTarget 选择器已 populated；"是否重分区"分支的服务端实现（repartition 字段已在 /result 契约里，`"repartition":null` 现值=不重分区）需设备验证。
 7. K9 发布报告（K8 关闭判据见 IMPLEMENTATION.md 末尾）。

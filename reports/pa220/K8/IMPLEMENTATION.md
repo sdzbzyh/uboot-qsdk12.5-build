@@ -710,3 +710,79 @@ POST /result 200 由 main.js:2041 发出、plan 轮询 76×200+7×st=0）发现�
    **0x178188** / 1,540,488 B / crc32 **623970ec**（+3,648 B vs v24 =
    network 端点 + erase/replay + fsdata 文案）。新守则：**CI 运行期间不得
    向分支追加提交**（publish 步骤按派发时 tip 推送，中途加提交必 race）。
+
+## v26 —— v25 设备复测两缺陷（写速度依旧 ~48KB/s / uboot 页 armed 后 0 apply）
+
+### 输入：v25 设备复测裁定"只修好了 network" + HAR 192.168.1.1_v25.har（123 条）
+
+用户烧 v25（38d923cb）复测：network set/reset ✓、erase 行出现 ✓
+（`mmc region erase lba=8004032 sectors=94520`）；**速度 ✗**——/mmc/apply 35×200，
+wait≈2652ms t=78.51–174.67，仍 ~2.65s/128KiB（≈17 分钟/48MiB）；**uboot 页 ✗**——
+/uboot/plan 22×200 armed（t=0–23s，confirm=APPLY-623970ec×2），**0 次 /uboot/apply**。
+upload：t=4.65（≈1.5MB uboot.bin）+ t=34.84（48MB，35.6s）；/result t=7.45（uboot
+armed）+ t=74.94（mmc success part3）。
+
+### 根因取证
+
+**② uboot 页不写（页面缺陷，定调）**：uboot.html `pollPlan` armed 分支只
+`showPanel(j.info)`——写循环唯一入口是按钮 click。v22 的一键"armed 即自动开写"
+只落在 firmware.html（/mmc/plan 路径），uboot 页从未获得同等语义。字段名不匹配
+候选**排除**：`pa220_web_uboot_json`（cmd_pa220_web.c）install 对象
+manifest/mode=target_flash=spi/window_base/window_size/erase_blocks/chunk/
+payload_offset/payload_size/payload_crc/ram_crc/applied/confirm 与 JS 期望逐一
+吻合；envelope `{"status":"success","info":{…}}` 在 /result 与 /uboot/plan 两
+调用方一致。
+
+**① 写速度（v25 归因被证伪）**：erase 已执行仍 2.65s/块 → "未擦除触发读-擦-编"
+归因不成立。设备驱动真源 pa220-openwrt@801717ba `drivers/mmc/octeon_mmc.c`：
+- `mmc_bwrite`(L1454)：`((ulong)src)&7` 非 8 对齐 → 4096 栈缓冲**逐扇区 bounce**；
+  对齐 → b_max=8191（CONFIG_SYS_MMC_MAX_BLK_COUNT）分块直通；
+- `mmc_write`(L1112)：switch_dev→CMD13 ready 轮询→cvmx_ptr_to_phys→
+  `mmc_start_dma(true)` NDF DMA（CN70xx use_ndf=1）→完成轮询→dma_pend 重试≤3；
+  NDF/EMM DMA size 字段 20 位（≤~1MiB-1 字节/次）；
+- bounce 假设桌面不可证实：install_base=upload_base（L2310 reserve_ram，
+  loadaddr 默认 0x21000000，octeon_pa220.h:131）均 8 对齐 → v26 改为**判别式**
+  （对齐 staging + 计时插桩，让设备会话自己回答）；
+- 卡 erase group=0x400=1024 扇区（v25 会话 "erase group is 0x400"），
+  `mmc_berase` 把范围向外 snap 到组界（v25 串口 "The erase range would be
+  changed to 0x7a2000~0x7b93ff"）→ 首组前缀含 part2 尾部 448 扇区 collateral。
+
+### 修复（本轮 commit，全套件绿）
+
+1. **cmd_pa220_web.c 写路径**：
+   - `PA220_WEB_MMC_CHUNK_SECTORS` 256u→**1024u**（512KiB；写调用 96→48 次。
+     1MiB 否决：按 2.65s/128KiB 外推最坏块 ~22s，逼近 30s TCP idle guard）；
+   - `pa220_web_mmc_stage` **512KiB 8 字节对齐 union**：整块 memcpy+尾零填充→
+     **单次 block_write**（消逐扇区 bounce 路径）；
+   - `PA220_WEB_MMC_ERASE_GROUP_SECTORS` **1024u**：按卡实际组界；
+   - **collateral 保护**：擦除前 `block_read` 存组前缀（≤448 扇区，
+     `pa220_web_mmc_head_save` 512KiB union）到 RAM；save 失败→erase_skip=1
+     **跳过擦除**（退回覆写写，宁慢不毁）；verified 后 `block_write` 写回
+     （成功清 head_saved / 失败打 FAILED）——消除 v25 起擦除组 snap 对 part2
+     尾部 448 扇区的数据破坏；
+   - **计时插桩**：erase `%ums`、每块 `[web] mmc apply off=… chunk=… lba=…
+     write=%ums verify=%ums [final]`——write 降至几十 ms=v25 慢因是未对齐
+     逐扇区路径（修复成立）；仍秒级=卡 program 路径本身（继续深挖）；
+   - 旧 512B `pa220_web_mmc_sector` bounce 缓冲删除（无使用）。
+2. **uboot.html（fsdata 重生成 sha256=e7e0aa41…）**：pollPlan armed 且
+   `!applyState.finished` → `applyChunks()` 自动开写（对齐 firmware.html v22/v25
+   语义）；showPanel 内新计划重置 `finished=false`（SPI 升级不重启，同会话可
+   链式上传，旧 finished 标志不得阻塞新计划）；按钮保留为手动回退。
+   showPanel 静态守卫未动（v25 裁定）。
+3. **host EMMC 套件重建**（67→73 检查）：镜像 320KiB→**1280KiB**（3 chunk：
+   512+512+256KiB；mc_upload wire 缓冲与 emmc_sink 同步扩容）；假设备窗口向
+   下扩一个擦除组（95040 扇区）；erase 假设备**复刻 snap 语义**（向外取整到
+   1024 扇区组界，v25 串口实证）；新断言：组前缀 229,376B 擦后**逐字节恢复**
+   （无 0xff 残留）、payload 尾后组内 64 扇区 0xff（snap 上界内未写区）、
+   chunk_bytes=524288 / payload_size=1310720 / written+next_offset 序列、
+   OOB 探针改 0x140000（=payload_size，恰在界外）。
+4. **回归**：run.sh exit 0 全绿——WEBENV 108/0、FOREGROUND PASS、SERVICE 235/0、
+   P5-2C 165/0、TIME_WAIT 38/0、WEB TIME_WAIT 136/0、FSDATA 68/0、BACKUP 40/0、
+   UBOOT 79/0、EMMC **73/0**、UPLOAD 45/0；无编译警告。
+5. **谱系**：（CI 派发后回填 run id / BIN sha16 / 字节 / crc32）。
+
+**判别表（下一轮设备会话）**：
+| write= 字段 | 结论 | 下一步 |
+|---|---|---|
+| 几十~几百 ms | v25 慢因=未对齐逐扇区写路径，修复成立 | 收速度数据，走 part3 闭环 |
+| 仍 ~10s+/512KiB | 卡 program 路径本身慢 | 深挖 mmc_write busy 轮询/卡 HS 模式/DDR |
