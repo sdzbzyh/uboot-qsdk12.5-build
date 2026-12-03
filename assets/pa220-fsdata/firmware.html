@@ -120,7 +120,68 @@
         if (el) el.textContent = t(key) + (extra ? " " + extra : "");
     }
 
+    /* K8 v24: main.js's FileUploadComponent.render() REPLACES
+     * document.body.innerHTML inside appInit('firmware') -- every node
+     * of the static markup, including this whole mmcApply panel and
+     * its button binding, is destroyed before the first armed poll can
+     * arrive.  The old showPanel then hit $("mmcApply") == null and
+     * silently returned on every armed poll.  Rebuild the panel in the
+     * LIVE post-render DOM on demand so the one-click flow survives. */
+    function ensureApplyPanel() {
+        if ($("mmcApply")) return;
+        var host = document.querySelector(".main") || document.body;
+        if (!host) return;
+        var wrap = document.createElement("div");
+        wrap.innerHTML =
+            '<div id="mmcApply" style="display: none;">' +
+            '<div id="mmcPlanInfo" class="result-info"></div>' +
+            '<div class="form-row form-row-2">' +
+            '<div class="field">' +
+            '<label for="mmcConfirm" data-i18n="uboot.apply.token"></label>' +
+            '<input id="mmcConfirm" class="field-control" type="text"' +
+            ' autocomplete="off" spellcheck="false"></div>' +
+            '<div class="field">' +
+            '<label for="mmcApplyBtn">&nbsp;</label>' +
+            '<button type="button" id="mmcApplyBtn" class="button"' +
+            ' data-i18n="uboot.apply.start"></button></div></div>' +
+            '<div class="backup-progress-bar-wrapper">' +
+            '<div class="backup-progress-bar-track">' +
+            '<div class="backup-progress-bar-fill" id="mmcBarFill"' +
+            ' style="width: 0%;"></div></div>' +
+            '<span class="backup-progress-bar-text" id="mmcBarText">0%' +
+            '</span></div>' +
+            '<div id="mmcStatus" class="result-info"></div></div>';
+        host.appendChild(wrap.firstChild);
+        var btn = $("mmcApplyBtn");
+        if (btn) {
+            if (typeof t === "function")
+                btn.textContent = t("uboot.apply.start");
+            btn.addEventListener("click", function () {
+                /* v20: no silent returns.  Every rejected click says
+                 * why in the panel status line. */
+                if (applyState.busy) {
+                    setStatus("uboot.apply.fail",
+                              t("uboot.apply.busy"));
+                    return;
+                }
+                if (!applyState.armed) {
+                    setStatus("uboot.apply.fail",
+                              t("uboot.apply.not_armed"));
+                    return;
+                }
+                if ($("mmcConfirm").value.trim() !== applyState.token) {
+                    setStatus("uboot.apply.fail",
+                              t("uboot.apply.confirm_mismatch"));
+                    return;
+                }
+                applyState.finished = false;
+                applyChunks();
+            });
+        }
+    }
+
     function showPanel(info) {
+        ensureApplyPanel();
         var panel = $("mmcApply");
         if (!panel) return;
         /* K8 v22, uBootKit one-click semantics: the plan panel is a

@@ -1108,7 +1108,7 @@ static int pa220_web_build_mmc_plan_response(void)
 				  "\"target_partition\":%u,\"start_lba\":%llu,"
 				  "\"payload_offset\":%u,\"payload_size\":%u,"
 				  "\"chunk_bytes\":%u,\"ram_crc\":\"%08x\","
-				  "\"applied\":%llu,\"confirm\":\"%s\"}}",
+				  "\"applied\":%llu,\"confirm\":\"%s\"}}}",
 				  pa220_web_install_bytes,
 				  pa220_web_manifest.manifest_id,
 				  pa220_web_mmc_target_index,

@@ -598,3 +598,51 @@ flashable BIN"步骤（commit 回推分支 artifacts/pa220/builds/latest/）；
 - [ ] 设备 eMMC 安装实测成功、断电重启进 OpenWRT
 - [ ] 回归矩阵全绿 + CI 绿
 - 完成后进 K9（发布报告）。
+
+## v24 —— 页面永不写入的真根因（两层缺陷 + 浏览器级复现与修复）
+
+**定性修正**：用户声明历代测试均用无痕模式 ⇒ v23 的"缓存旧页面"理论**证伪**。
+对 v23 HAR 重新取证（`192.168.1.1_v23.har`，91 条，POST /upload 200、
+POST /result 200 由 main.js:2041 发出、plan 轮询 76×200+7×st=0）发现：
+
+1. **缺陷 A（服务器，一字 bug）**：armed 后 `/mmc/plan` 响应 body 全部
+   **不是合法 JSON**——根对象的第三个闭括号丢失（`"confirm":"…"}}` 应为
+   `"}}}`）。body 368B 与 Content-Length 自洽，故传输层"正常"。
+   v23 HAR 20/20 条损坏；v22 HAR 34/34 条同样损坏（v22 的"缓存"误判
+   实为同一缺陷）。浏览器侧 `r.json()` 每次抛 SyntaxError，被
+   pollPlan 的 `.catch(function(){})` **静默吞掉** ⇒ armed 分支永不执行
+   ⇒ 0 条 POST /mmc/apply、无面板、无报错、轮询永续。not_armed 的
+   84B fail JSON 括号平衡、完全合法 ⇒ "未武装"阶段一切正常。
+   修复：`cmd_pa220_web.c` MMC plan 构造格式串 `}}` → `}}}`（对比
+   /uboot/plan 构造本来就是三括号）。
+2. **缺陷 B（页面，DOM 生命周期）**：main.js（冻结前端）
+   `FileUploadComponent.initForPage()` 取 `container = document.body`
+   并 `render()` → **`body.innerHTML` 整体重建**——静态 firmware.html
+   里的 #mmcApply 面板、#mmcConfirm/#mmcApplyBtn 等节点连同按钮绑定
+   在 `appInit('firmware')` 一刻**全部销毁**。旧 showPanel 首行
+   `$("mmcApply")=null → if(!panel) return;` 静默返回（armed 不置位、
+   token 不设置）；手动按钮 click 也因 load 时节点已死而从未绑定。
+   jsdom 探针实证：页面加载后 `getElementById('mmcApply') === null`，
+   而 `upload-container`（main.js 模板标记）存在。
+   修复：firmware.html 新增 `ensureApplyPanel()`——showPanel 首行调用，
+   面板缺失即在**重建后的活 DOM**（.main）中动态重建整棵面板子树并
+   绑定按钮（`t("uboot.apply.start")` 文案、v20 无静默返回语义保留）。
+3. **浏览器级复现/证明（tests/host/browser-sim/）**：jsdom+undici 真实
+   fetch 跑设备原版 main.js+firmware.html，mock 按 HAR 契约回放：
+   - 损坏 JSON（=设备现状）+ 打补丁页面 → **0 条 apply、轮询永续、无
+     任何报错**（逐字节复现 v22/v23 设备行为）；
+   - 合法 JSON + 打补丁页面 → armed 首轮询即 showPanel（面板
+     display:block，"Plan armed — window [eMMC p3 lba 8004032]"）→
+     **POST /mmc/apply 连发 233 条**，chunk 步进 next_offset 正常推进
+     ⇒ 一键流完整成立。
+4. **测试缺口修补**：`test_emmc.c` 新增 `mc_json_balanced()`（字符串
+   感知的括号平衡校验）挂到全部三处 /mmc/plan 交换（not_armed、armed、
+   mc-8 重武装）——EMMC 52→**55 检查**。旧断言只查子串，结构损坏不可见。
+5. 回归：全套件绿（WEBENV 58/0、FOREGROUND 235/0、FSDATA 68/0、
+   BACKUP 40/0、UBOOT 74/0、EMMC 55/0、UPLOAD 45/0、TIME_WAIT 136/0、
+   双 sanitized 绿）。fsdata 重生成 sha256=974c2ba32c50bcb4…。
+6. **v24 预期设备行为**（首次可验证的一键流）：点【更新】→
+   `[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x0` → 370 块
+   （369×128KiB+尾块 28,536B）→ `[web] mmc region verified crc=5b58e78e`
+   → v22 起验证后自动重启。若仍失败，取证顺序：串口 apply recv 行 ⇒
+   HAR 中 POST /mmc/apply 的请求体 confirm 值。

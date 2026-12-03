@@ -236,6 +236,45 @@ static int mc_contains(const char *needle)
  return contains_bytes(response_capture, response_capture_len, needle);
 }
 
+/* K8 v24 regression: the v22/v23 armed /mmc/plan body shipped with the
+ * root closing "}" missing (builder format ended "}}").  The device
+ * served a self-consistent Content-Length, so every layer "worked" --
+ * but fetch().json() on the page threw at EOF and the pollPlan catch
+ * swallowed it: the armed branch never ran, no panel, no apply, no
+ * error.  A substring suite cannot see that; only structural balance
+ * can.  Walk the JSON body (string-aware) and require depth 0. */
+static int mc_json_balanced(void)
+{
+ const u8 *p = response_capture;
+ u32 n = response_capture_len;
+ u32 i;
+ long depth = 0;
+ int in_str = 0, esc = 0, seen = 0, body = -1;
+
+ for (i = 0; i + 3 < n; i++) {
+  if (p[i] == '\r' && p[i + 1] == '\n' &&
+      p[i + 2] == '\r' && p[i + 3] == '\n') {
+   body = (int)(i + 4);
+   break;
+  }
+ }
+ if (body < 0)
+  return 0;
+ for (i = (u32)body; i < n; i++) {
+  int c = p[i];
+  if (in_str) {
+   if (esc) { esc = 0; continue; }
+   if (c == '\\') { esc = 1; continue; }
+   if (c == '"') in_str = 0;
+   continue;
+  }
+  if (c == '"') { in_str = 1; continue; }
+  if (c == '{') { depth++; seen = 1; }
+  else if (c == '}') { depth--; if (depth < 0) return 0; }
+ }
+ return seen && depth == 0 && !in_str;
+}
+
 static u32 mc_build_form(const char *confirm, const char *offset)
 {
  u32 n = 0;
@@ -352,6 +391,7 @@ int main(void)
  if (mc_exchange("mc-plan-not-armed")) return 1;
  MCC(mc_contains("\"status\":\"fail\""));
  MCC(mc_contains("not_armed"));
+ MCC(mc_json_balanced());
  if (mc_post_form("mc-apply-not-armed", "/mmc/apply", "APPLY-x", "0x0"))
   return 1;
  MCC(mc_contains("not_armed"));
@@ -390,6 +430,7 @@ int main(void)
  /* ...and the writer armed silently (discoverable via /mmc/plan). */
  mc_set_wire("GET /mmc/plan HTTP/1.1\r\nHost: h\r\n\r\n", NULL, 0);
  if (mc_exchange("mc-plan-armed")) return 1;
+ MCC(mc_json_balanced());
  MCC(mc_contains("\"mode\":\"mmc\""));
  MCC(mc_contains("\"target_flash\":\"mmc\""));
  MCC(mc_contains("\"target_partition\":3"));
@@ -466,6 +507,7 @@ int main(void)
   /* The token lives in the armed-plan endpoint, not the frozen JSON. */
   mc_set_wire("GET /mmc/plan HTTP/1.1\r\nHost: h\r\n\r\n", NULL, 0);
   if (mc_exchange("mc-plan-2")) return 1;
+  MCC(mc_json_balanced());
   MCC(mc_contains("\"mode\":\"mmc\""));
   MCC(mc_take_token(token, sizeof(token)));
   /* Single-chunk payload finishes in one call. */
