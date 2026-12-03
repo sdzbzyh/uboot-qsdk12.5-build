@@ -102,6 +102,35 @@ int main(void)
   fprintf(stderr, "response prefix: %.*s\n", (int)response_capture_len, response_capture);
  TWC(contains_bytes(response_capture, response_capture_len, "HTTP/1.1 200 OK"));
  TWC(pa220_web_timewait[0].valid && pa220_web_connection.remote_port == 49153);
+ /* v21 end-to-end: after a completed exchange the slot is between
+  * exchanges (served, request flag cleared at the commit, response
+  * fully written, nothing buffered) -- a foreign SYN adopts
+  * IMMEDIATELY.  In v19/v20 the stale request_started flag and the
+  * never-cleared response_ready kept the poll socket busy forever,
+  * so a click had to wait for the browser to discard the
+  * connection.  Drain the response the way the device does: one
+  * segment per service tick, each ACKed by the peer. */
+ {
+  unsigned round;
+
+  for (round = 0; round < 16 && pa220_web_response_ready; round++) {
+   pa220_web_service_tx(fake_time++);
+   tw_inject_from(alt_peer_ip, 49153, pa220_web_connection.rcv_nxt,
+                  pa220_web_connection.snd_nxt, TCP_FLAG_ACK,
+                  alt_peer_mac);
+  }
+ }
+ TWC(!pa220_web_response_ready);
+ TWC(pa220_web_conn_served == 1);
+ TWC(pa220_web_request_started == 0);
+ before_output = output_count;
+ tw_inject_from(alt_peer_ip, 49154, 9500, 0, TCP_FLAG_SYN, alt_peer_mac);
+ TWC(pa220_web_connection.state == TCP_CORE_SYN_RECEIVED);
+ TWC(pa220_web_connection.remote_port == 49154);
+ TWC(!pa220_web_conn_served);
+ tw_inject_from(alt_peer_ip, 49154, 9501, pa220_web_connection.snd_nxt,
+                TCP_FLAG_ACK, alt_peer_mac);
+ TWC(pa220_web_connection.state == TCP_CORE_ESTABLISHED);
 
  /* Fill every retired slot. Never overwrite a live tuple: hold the active
   * TIME_WAIT connection until an entry actually expires. */
@@ -118,7 +147,9 @@ int main(void)
  pa220_web_timewait[1].deadline = fake_time;
  pa220_web_timewait_retire(fake_time);
  TWC(pa220_web_connection.state == TCP_CORE_LISTEN);
- TWC(pa220_web_timewait[1].valid && pa220_web_timewait[1].remote_port == 49153);
+ /* v21: the retired connection is the one the slot last held (49154,
+  * adopted after the drained 49153 exchange). */
+ TWC(pa220_web_timewait[1].valid && pa220_web_timewait[1].remote_port == 49154);
  TWC(pa220_web_timewait[0].valid && pa220_web_timewait[0].remote_port == 49152);
 
  /* Timer arithmetic is wrap-safe and stop clears all retired state. */

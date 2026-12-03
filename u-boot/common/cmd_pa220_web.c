@@ -49,6 +49,10 @@ DECLARE_GLOBAL_DATA_PTR;
  *     response (conn_served) and has no request in progress -- i.e.
  *     it is between exchanges (the poll socket between polls); the
  *     preempted poll simply retries a tick later on a new port.
+ *     v21: request_started is cleared at every response commit, so
+ *     this condition is actually reachable on a keep-alive socket
+ *     (in v19/v20 the stale flag made it permanently false and the
+ *     poll connection was never adoptable between polls).
  * Otherwise (mid-handshake, mid-request, mid-transfer) the new SYN is
  * left alone to be retried, and stray non-SYN data still draws RST so
  * no connection ever sits in a v15-style silent black hole.
@@ -665,6 +669,14 @@ static int pa220_web_build_buffered_response(const struct http_request *request,
 	pa220_web_body_len = body_len;
 	pa220_web_response_ready = 1;
 	pa220_web_conn_served = 1;
+	/* v21: the capture phase of this request is over. */
+	pa220_web_upload_active = 0;
+	/* v21: the request is over -- the "between exchanges" condition
+	 * (served && !request_started) must be reachable on a
+	 * keep-alive connection, or the poll socket can never be
+	 * adopted away from and a click waits for the browser to
+	 * discard it (the v19/v20 pending floods). */
+	pa220_web_request_started = 0;
 	return 0;
 }
 
@@ -1620,6 +1632,14 @@ static int pa220_web_build_error_response(void)
 	pa220_web_response_off = 0;
 	pa220_web_response_ready = 1;
 	pa220_web_conn_served = 1;
+	/* v21: the capture phase of this request is over. */
+	pa220_web_upload_active = 0;
+	/* v21: the request is over -- the "between exchanges" condition
+	 * (served && !request_started) must be reachable on a
+	 * keep-alive connection, or the poll socket can never be
+	 * adopted away from and a click waits for the browser to
+	 * discard it (the v19/v20 pending floods). */
+	pa220_web_request_started = 0;
 	return 0;
 }
 
@@ -1921,6 +1941,14 @@ static int pa220_web_build_backup_response(void)
 	pa220_web_log_request(q, 200);
 	pa220_web_response_ready = 1;
 	pa220_web_conn_served = 1;
+	/* v21: the capture phase of this request is over. */
+	pa220_web_upload_active = 0;
+	/* v21: the request is over -- the "between exchanges" condition
+	 * (served && !request_started) must be reachable on a
+	 * keep-alive connection, or the poll socket can never be
+	 * adopted away from and a click waits for the browser to
+	 * discard it (the v19/v20 pending floods). */
+	pa220_web_request_started = 0;
 	return 0;
 }
 
@@ -1951,6 +1979,14 @@ static int pa220_web_build_413_response(void)
 	pa220_web_response_len = (u16)(len + (u16)(sizeof(body) - 1));
 	pa220_web_response_ready = 1;
 	pa220_web_conn_served = 1;
+	/* v21: the capture phase of this request is over. */
+	pa220_web_upload_active = 0;
+	/* v21: the request is over -- the "between exchanges" condition
+	 * (served && !request_started) must be reachable on a
+	 * keep-alive connection, or the poll socket can never be
+	 * adopted away from and a click waits for the browser to
+	 * discard it (the v19/v20 pending floods). */
+	pa220_web_request_started = 0;
 	pa220_web_response_off = 0;
 	return 0;
 }
@@ -1984,6 +2020,14 @@ static int pa220_web_build_method_error(const struct http_request *request,
 	}
 	pa220_web_response_ready = 1;
 	pa220_web_conn_served = 1;
+	/* v21: the capture phase of this request is over. */
+	pa220_web_upload_active = 0;
+	/* v21: the request is over -- the "between exchanges" condition
+	 * (served && !request_started) must be reachable on a
+	 * keep-alive connection, or the poll socket can never be
+	 * adopted away from and a click waits for the browser to
+	 * discard it (the v19/v20 pending floods). */
+	pa220_web_request_started = 0;
 	pa220_web_response_off = 0;
 	return 0;
 }
@@ -2341,6 +2385,14 @@ static int pa220_web_build_asset_response(
 	pa220_web_log_request(request, status);
 	pa220_web_response_ready = 1;
 	pa220_web_conn_served = 1;
+	/* v21: the capture phase of this request is over. */
+	pa220_web_upload_active = 0;
+	/* v21: the request is over -- the "between exchanges" condition
+	 * (served && !request_started) must be reachable on a
+	 * keep-alive connection, or the poll socket can never be
+	 * adopted away from and a click waits for the browser to
+	 * discard it (the v19/v20 pending floods). */
+	pa220_web_request_started = 0;
 	return 0;
 }
 
@@ -2762,6 +2814,14 @@ static int pa220_web_build_request_response(void)
 		pa220_web_log_request(q, 200);
 		pa220_web_response_ready = 1;
 		pa220_web_conn_served = 1;
+		/* v21: the capture phase of this request is over. */
+		pa220_web_upload_active = 0;
+		/* v21: the request is over -- the "between exchanges" condition
+		 * (served && !request_started) must be reachable on a
+		 * keep-alive connection, or the poll socket can never be
+		 * adopted away from and a click waits for the browser to
+		 * discard it (the v19/v20 pending floods). */
+		pa220_web_request_started = 0;
 		return 0;
 	}
 
@@ -2803,6 +2863,14 @@ static int pa220_web_build_request_response(void)
 				      (pa220_web_response[11] - '0'));
 	pa220_web_response_ready = 1;
 	pa220_web_conn_served = 1;
+	/* v21: the capture phase of this request is over. */
+	pa220_web_upload_active = 0;
+	/* v21: the request is over -- the "between exchanges" condition
+	 * (served && !request_started) must be reachable on a
+	 * keep-alive connection, or the poll socket can never be
+	 * adopted away from and a click waits for the browser to
+	 * discard it (the v19/v20 pending floods). */
+	pa220_web_request_started = 0;
 	return 0;
 }
 
@@ -2974,7 +3042,7 @@ static void pa220_web_service_tx(u32 now)
 	u16 remaining, limit;
 	int accepted;
 
-	if (!pa220_web_response_ready || pa220_web_connection.pending)
+	if (pa220_web_connection.pending)
 		return;
 	if (pa220_web_connection.state != TCP_CORE_ESTABLISHED &&
 	    pa220_web_connection.state != TCP_CORE_CLOSE_WAIT)
@@ -2983,7 +3051,24 @@ static void pa220_web_service_tx(u32 now)
 	    !pa220_web_time_reached(now, pa220_web_write_retry_deadline))
 		return;
 
-	if (pa220_web_response_off < pa220_web_response_len) {
+	/* v21: a fully written response is no longer "busy" even before
+	 * its ACKs arrive -- the bytes are in the core ring and the FIN
+	 * path below still runs on the following ticks.  busy (used by
+	 * the adoption invariant) must reflect "nothing more to write",
+	 * or a served keep-alive socket stays busy forever and a foreign
+	 * SYN can never adopt it between exchanges.  A backup export is
+	 * not complete while more flash chunks are still being refilled
+	 * into the body buffer. */
+	if (pa220_web_response_ready &&
+	    pa220_web_response_off >= pa220_web_response_len &&
+	    (!pa220_web_body_data ||
+	     pa220_web_body_off >= pa220_web_body_len) &&
+	    !(pa220_web_backup_streaming &&
+	      pa220_web_backup_done < pa220_web_backup_total))
+		pa220_web_response_ready = 0;
+
+	if (pa220_web_response_ready &&
+	    pa220_web_response_off < pa220_web_response_len) {
 		u32 inflight, budget;
 
 		remaining = pa220_web_response_len - pa220_web_response_off;
@@ -3393,9 +3478,14 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 				 * the browser retransmits it and it adopts as
 				 * soon as the slot is between exchanges. */
 				printf("[web] new SYN port %u -- pending "
-				       "(slot state %d mid-exchange)\n",
+				       "(slot state %d served %u req %u ready %u "
+				       "rxpend %d)\n",
 				       (unsigned)view.source_port,
-				       (int)pa220_web_connection.state);
+				       (int)pa220_web_connection.state,
+				       (unsigned)pa220_web_conn_served,
+				       (unsigned)pa220_web_request_started,
+				       (unsigned)pa220_web_response_ready,
+				       tcp_core_rx_pending(&pa220_web_connection));
 				return;
 			} else {
 				printf("[web] stray segment port %u state %d "

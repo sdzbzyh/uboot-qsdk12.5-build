@@ -135,6 +135,10 @@ int tcp_core_input(struct tcp_core_connection *conn,
 int tcp_core_poll(struct tcp_core_connection *conn, u32 now_ms,
 		  tcp_core_emit_fn emit, void *emit_arg);
 int tcp_core_read(struct tcp_core_connection *conn, u8 *dst, u16 capacity);
+/* K8 v21: request bytes buffered but not yet consumed by the service
+ * loop.  A foreign SYN must not adopt a slot while this is nonzero,
+ * even if the request_started flag has not been raised yet. */
+int tcp_core_rx_pending(const struct tcp_core_connection *conn);
 int tcp_core_write(struct tcp_core_connection *conn, const u8 *data,
 		   u16 length, u32 now_ms, tcp_core_emit_fn emit,
 		   void *emit_arg);

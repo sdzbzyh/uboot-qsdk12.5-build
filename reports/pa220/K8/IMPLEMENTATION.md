@@ -232,6 +232,30 @@ upload 报 status 0/ERR_CONNECTION_RESET、uboot.html 轮询超时。v11 修复�
 窗口，不可烧）。v5-v11 设备实测烧的全部是主 annotation=product，逐一
 吻合（此前手册中"product 不可烧"的标注反了，特此更正）。
 
+**✅ v21：旗标生命周期收口（v20 HAR+串口实锤：0 条 apply + state 3
+pending 洪流 = "交换间隙"条件被陈旧旗标永久封死）**：
+1. **v20 HAR（112 条）判读**：仍是 **0 条 POST /mmc/apply**；上传/
+   result/轮询全部健康。串口：接管只发生在 state 7/8（FIN/TIME_WAIT，
+   即浏览器主动丢弃连接后），state 3（ESTABLISHED）期间外来 SYN 全部
+   pending——**三个响应期旗标从不复位**导致"间隙"永不可达：
+   request_started（commit 后仍 1）、response_ready（写完后仍 1 →
+   busy 永真）、upload_active=2（捕获后滞留）。
+2. **v21 生命周期修复**：①8 个响应提交点统一 `request_started=0`、
+   `upload_active=0`；②service_tx 在响应**写完**（header+body 全部
+   进入核心环，backup 分块重填期除外）即 `response_ready=0`——FIN
+   路径不受影响（等待 ACK 的 close 逻辑原样保留，backup 流式修复了
+   误提前 FIN 的回归，BACKUP 40/0 实证）；③新增
+   `tcp_core_rx_pending()`（tcp.h/tcp.c）：同一以太批次中请求字节已
+   缓冲未读时禁止接管（防半请求被杀）。
+3. **结果**：轮询连接在两次轮询之间即满足 served=1/req=0/ready=0/
+   rxpend=0 → 点击的新连接**立即接管**（RST 轮询连接，轮询下一秒
+   自愈），不再等浏览器丢弃。pending 日志升级为全状态
+   （served/req/ready/rxpend），下份串口可完全归因。
+4. 测试：TIME_WAIT 136/0（新增端到端回归：真实交换+ACK 排空后外来
+   SYN 立即接管）、全套件绿（FOREGROUND 165/0、BACKUP 40/0、
+   UBOOT 74/0、EMMC 50/0、UPLOAD 45/0、FSDATA 68/0、WEBENV 58/0）+
+   双 sanitized 绿。
+
 **✅ v20：HAR+串口双证据闭环（页面静默 return + 空壳僵尸/终端态两个
 不变式漏洞）**：
 1. **用户提交 HAR（192.168.1.1.har，91 条目）判读**：90s 窗口内

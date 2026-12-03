@@ -623,6 +623,13 @@ int tcp_core_poll(struct tcp_core_connection *c, u32 now,
 	return 1;
 }
 
+int tcp_core_rx_pending(const struct tcp_core_connection *c)
+{
+	if (!c)
+		return -1;
+	return c->rx_len;
+}
+
 int tcp_core_read(struct tcp_core_connection *c, u8 *dst, u16 capacity)
 {
 	u16 count;
