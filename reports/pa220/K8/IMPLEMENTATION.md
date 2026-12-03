@@ -250,6 +250,10 @@ upload 报 status 0/ERR_CONNECTION_RESET、uboot.html 轮询超时。v11 修复�
 4. **用户操作要求**：烧 v23 后**一次硬刷新（Ctrl+F5）或重开浏览器**
    ——此后任何版本页面必然最新。
 
+5. **发布**：CI 47060800731 GREEN，publish 79465bdc；v23 BIN
+   sha16=dd751f96dc1818f8 / 0x177188 / 1,536,392 B / crc32 **1aa28aa2**
+   （现行 latest，比 v22 +64 B = 新头注入）。
+
 **✅ v22：uBootKit 一键语义（用户指令"参考 ubootkit 设计逻辑"落地，
 三份 HAR 0 条 apply 的结构性终结）**：
 1. **用户定性正确**：三版 HAR（91/112/94 条）一致显示 armed plan 轮询
