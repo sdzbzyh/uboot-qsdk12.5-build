@@ -15,7 +15,7 @@
 | "页面点了永远不写入"的根因 | **已修复（v24），且 v24 设备复测走通**：370 块写入 → `mmc region verified crc=5b58e78e` |
 | v24 复测暴露的四缺陷（假完成/写慢/尾块丢失/network 404） | **v25 已修复**（§4b），待设备复测确认 |
 | 一键流（上传→更新→自动写入→进度→真实完成→重启） | v26：512KiB 对齐 staging 单次写 + 逐块 write/verify 计时插桩（判别式速度修复，§4c）；完成提示只随真实 done=1 出现 |
-| v25 固件 | 16240d5d；P5-2C OCTEON CI **47095841912 GREEN**，publish **40882218**；BIN **38d923cb8f4e9b35 / 1,540,488 B (0x178188) / crc32 623970ec**（+3,648 B vs v24） |
+| v26 固件 | **3d557c7d** + 文档 **7765cec5** / publish **bbc5607a**；P5-2C OCTEON CI **47136089174 GREEN**；BIN **aa960d72dc34a57a / 1,541,256 B (0x178488) / crc32 4f8abc1d**（+768 B vs v25） |
 | part3 清空 → web 写入 → part3 引导 闭环 | 配方就绪（§6），v25 复测通过后执行 |
 | 自动启动（bootcmd/bootdelay） | **未做**（§7.3）；env 页可先手工 setenv |
 | U-Boot 页 web 升级 armed→verified | **v26 已修页面缺陷**：pollPlan armed 即自动开写（对齐 firmware 页 v22 语义；v25 HAR 22 次 armed 轮询 0 次 apply 的根因，§4c）；端点+幂等 replay 在位；待设备走通一次（§7.4） |
@@ -78,7 +78,7 @@
 | v23 | 836e71a8 / publish 79465bdc | 47060800731 | dd751f96… / 1,536,392 (0x177188) / 1aa28aa2 | no-store 头（缓存理论——后被无痕模式证伪）；仍 0 apply |
 | **v24** | **d8d8e524** / publish b974f290 | **47077269742** | **e62fd5467beaf4ae / 1,536,840 (0x177348) / aef7bb9d** | **根因修复**（§4）；全套件绿+模拟端到端走通；设备复测：一键流首次走通，暴露四缺陷（§4b） |
 | **v25** | **69f2d1d5** + 文档 16240d5d / publish **40882218** | **47095841912** | **38d923cb8f4e9b35 / 1,540,488 (0x178188) / 623970ec** | 四缺陷修复（§4b）：假完成提示、写速度 bulk erase、guard 刷窗+done 幂等 replay、network 端点 |
-| **v26** | （CI 派发后回填） | （回填） | （回填） | 两缺陷再修（§4c）：写路径 512KiB 对齐 staging+擦除组 collateral+计时插桩；uboot 页 armed 自动开写 |
+| **v26** | **3d557c7d** + 文档 7765cec5 / publish **bbc5607a** | **47136089174** | **aa960d72dc34a57a / 1,541,256 (0x178488) / 4f8abc1d** | 两缺陷再修（§4c）：写路径 512KiB 对齐 staging+擦除组 collateral+计时插桩；uboot 页 armed 自动开写 |
 
 v8–v18 的服务生命周期教训（静默丢弃→RST→年龄门→相位锁→状态不变式→显式提示）已收敛进 v20/v21，与本根因无关，细节见 IMPLEMENTATION.md。
 

@@ -779,7 +779,11 @@ payload_offset/payload_size/payload_crc/ram_crc/applied/confirm 与 JS 期望逐
 4. **回归**：run.sh exit 0 全绿——WEBENV 108/0、FOREGROUND PASS、SERVICE 235/0、
    P5-2C 165/0、TIME_WAIT 38/0、WEB TIME_WAIT 136/0、FSDATA 68/0、BACKUP 40/0、
    UBOOT 79/0、EMMC **73/0**、UPLOAD 45/0；无编译警告。
-5. **谱系**：（CI 派发后回填 run id / BIN sha16 / 字节 / crc32）。
+5. **谱系**：代码 **3d557c7d** + 文档 7765cec5；P5-2C OCTEON **run 47136089174
+   GREEN**（host 回归→SDK→RAM 构建→PRODUCT 构建全步 success），publish
+   **bbc5607a**；BIN sha16=**aa960d72dc34a57a** / **0x178488** / 1,541,256 B /
+   crc32 **4f8abc1d**（+768 B vs v25 = staging/collateral/插桩 + uboot.html
+   自动开写 + EMMC 套件扩容）。
 
 **判别表（下一轮设备会话）**：
 | write= 字段 | 结论 | 下一步 |
