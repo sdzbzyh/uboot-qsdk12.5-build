@@ -232,6 +232,26 @@ upload 报 status 0/ERR_CONNECTION_RESET、uboot.html 轮询超时。v11 修复�
 窗口，不可烧）。v5-v11 设备实测烧的全部是主 annotation=product，逐一
 吻合（此前手册中"product 不可烧"的标注反了，特此更正）。
 
+**✅ v22：uBootKit 一键语义（用户指令"参考 ubootkit 设计逻辑"落地，
+三份 HAR 0 条 apply 的结构性终结）**：
+1. **用户定性正确**：三版 HAR（91/112/94 条）一致显示 armed plan 轮询
+   健康而 0 条 apply——多段式（上传→继续→等面板→再点开始写入）偏离
+   uBootKit 的一键设计本身就是缺陷源。页面按钮即 K4 合同的
+   continueBtn("更新") + updateRebootBtn("更新并重启")。
+2. **页面 v22**：armed 即**自动开写**（pollPlan 检测到 confirm →
+   showPanel + applyChunks()，无第二次点击、无 token 重输）；面板退化为
+   纯进度显示（表单行隐藏）。用户操作 = 上传 → 点【更新】或
+   【更新并重启】→ 进度条 → 完成，与 uBootKit 完全一致。
+3. **服务端 v22**：/result 解析 auto_reboot → pa220_web_apply_reboot
+   置位；**mmc verified 即刻置 reboot_pending** → 既有 K7.5 close 路径
+   在响应排空后 do_reset（串口行 `auto_reboot: reset follows…`）。
+   【更新并重启】从此全自动。新上传照旧作废 flag。EMMC 套件新增场景：
+   auto_reboot=true → 单块 apply → done → do_reset_stub_count 恰 +1
+   （52/0）。
+4. v21 的 TCP 旗标生命周期修复保留（TIME_WAIT 136/0 端到端回归）——
+   一键流让 apply 在 /result 后 1 秒内自动开始，轮询连接的交换间隙
+   接管路径成为主通道。
+
 **✅ v21：旗标生命周期收口（v20 HAR+串口实锤：0 条 apply + state 3
 pending 洪流 = "交换间隙"条件被陈旧旗标永久封死）**：
 1. **v20 HAR（112 条）判读**：仍是 **0 条 POST /mmc/apply**；上传/

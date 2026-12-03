@@ -474,6 +474,33 @@ int main(void)
   MCC(mc_contains("\"verified\":1"));
   MCC(memcmp(ramdisk, small, sizeof(small)) == 0);
  }
+ /* mc-9 (v22, uBootKit one-click): /result with auto_reboot=true arms
+  * the reset at verify time -- the apply response drains and the
+  * service close path fires do_reset (stub counted). */
+ {
+  int resets_before = do_reset_stub_count;
+
+  sprintf((char *)mc_body,
+          "--7f3b9e2a\r\n"
+          "Content-Disposition: form-data; name=\"auto_reboot\"\r\n"
+          "\r\ntrue\r\n"
+          "--7f3b9e2a\r\n"
+          "Content-Disposition: form-data; name=\"mode\"\r\n"
+          "\r\nexisting\r\n"
+          "--7f3b9e2a\r\n"
+          "--7f3b9e2a--\r\n");
+  sprintf(head,
+          "POST /result HTTP/1.1\r\nHost: h\r\n"
+          "Content-Type: multipart/form-data; boundary=7f3b9e2a\r\n"
+          "Content-Length: %u\r\n\r\n",
+          (u32)strlen((char *)mc_body));
+  mc_set_wire(head, mc_body, (u32)strlen((char *)mc_body));
+  if (mc_exchange("mc-result-reboot")) return 1;
+  if (mc_post_form("mc-apply-reboot", "/mmc/apply", token, "0x0"))
+   return 1;
+  MCC(mc_contains("\"done\":1"));
+  MCC(do_reset_stub_count == resets_before + 1);
+ }
  (void)off;
 
  fprintf(stderr, "EMMC HOST: checks=%u failures=%u\n", mc_checks,

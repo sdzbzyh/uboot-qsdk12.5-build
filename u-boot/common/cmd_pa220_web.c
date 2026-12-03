@@ -292,6 +292,11 @@ static u8 pa220_web_mmc_done_ok;
  * built; the reset fires once the connection has drained (all response
  * bytes ACKed and the FIN emitted), so the browser always sees the page. */
 static u8 pa220_web_reboot_pending;
+/* K8 v22 (uBootKit one-click semantics): set by POST /result when the
+ * page's update-and-reboot button posted auto_reboot=true; honored the
+ * moment the eMMC region is verified -- the reset then follows once
+ * the apply response drains (existing reboot_pending path). */
+static u8 pa220_web_apply_reboot;
 /* K8: the drain path needs the peer to ACK every response byte and the
  * FIN slot to be accepted; a browser that walks away or a device TCP
  * corner that never drains would silently swallow the reset.  The
@@ -1260,6 +1265,13 @@ static int pa220_web_build_mmc_apply(void)
 		pa220_web_mmc_done_ok = 1;
 		pa220_web_mmc_armed = 0; /* one armed plan, one region */
 		printf("[web] mmc region verified crc=%08x\n", total_crc);
+		if (pa220_web_apply_reboot) {
+			pa220_web_apply_reboot = 0;
+			pa220_web_reboot_pending = 1;
+			pa220_web_reboot_deadline = 0;
+			puts("[web] auto_reboot: reset follows once the "
+			     "apply response drains\n");
+		}
 	}
 	pa220_web_mmc_off_bytes = off + chunk;
 	n = pa220_web_json_append(pa220_web_json_buf,
@@ -1375,6 +1387,11 @@ static int pa220_web_build_result_response(void)
 			   image.format == PA220_IMAGE_OCTEON_BOOTLOADER) ?
 			  image.payload_size : image.total_size;
 	comp.integrity_verified = 1;
+	/* v22: the update-and-reboot button drives the whole flow; the
+	 * reset fires automatically once the write verifies. */
+	pa220_web_apply_reboot =
+	    (u8)(!strcmp(fields.auto_reboot, "true"));
+
 	memset(&selection, 0, sizeof(selection));
 	memcpy(selection.component_name, "firmware", sizeof("firmware"));
 	selection.partition_index = target;
@@ -2185,6 +2202,7 @@ static void pa220_web_upload_finish(void)
 	pa220_web_install_valid = 1;
 	pa220_web_uboot_armed = 0; /* a new image invalidates an armed plan */
 	pa220_web_mmc_armed = 0;
+	pa220_web_apply_reboot = 0;
 	pa220_web_install_base = pa220_web_upload_base;
 	pa220_web_install_bytes = file_size;
 	pa220_web_install_image = elf;

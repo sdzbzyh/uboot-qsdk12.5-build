@@ -123,6 +123,13 @@
     function showPanel(info) {
         var panel = $("mmcApply");
         if (!panel) return;
+        /* K8 v22, uBootKit one-click semantics: the plan panel is a
+         * progress display only -- the write starts by itself as soon
+         * as the plan arms (the user's single click was the update
+         * button that built the plan).  No token retyping, no second
+         * button. */
+        var row = panel.querySelector(".form-row");
+        if (row) row.style.display = "none";
         applyState.armed = true;
         applyState.token = info.install.confirm;
         /* v20: always sync the typed gate to the CURRENT armed token.
@@ -151,7 +158,12 @@
         }).then(function (j) {
             if (j && j.status === "success" && j.info && j.info.install &&
                 j.info.install.confirm) {
-                if (!applyState.armed) showPanel(j.info);
+                if (!applyState.armed) {
+                    showPanel(j.info);
+                    /* uBootKit logic: one click does everything --
+                     * the write begins the moment the plan is armed. */
+                    if (!applyState.finished) applyChunks();
+                }
             } else if (!applyState.busy) {
                 /* v20: a disarmed plan always hides the panel and
                  * resets the gate -- a stale visible panel with an old
