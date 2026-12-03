@@ -232,6 +232,33 @@ upload 报 status 0/ERR_CONNECTION_RESET、uboot.html 轮询超时。v11 修复�
 窗口，不可烧）。v5-v11 设备实测烧的全部是主 annotation=product，逐一
 吻合（此前手册中"product 不可烧"的标注反了，特此更正）。
 
+**✅ v20：HAR+串口双证据闭环（页面静默 return + 空壳僵尸/终端态两个
+不变式漏洞）**：
+1. **用户提交 HAR（192.168.1.1.har，91 条目）判读**：90s 窗口内
+   POST /upload 200（48MB, 36s）、POST /result 200（armed, part3/
+   8004032/APPLY-5b58e78e）、/mmc/plan 轮询健康（48ms）——**整段没有
+   POST /mmc/apply** = 点击时浏览器从未发请求 = 页面 click 处理的
+   `if (busy || !armed) return;` **完全静默**。上传→点【继续】之间
+   ~55s plan 处于解除武装态（设计如此：新上传作废旧计划），旧面板
+   仍可见（残留 token）→ 点击落入静默 return。HAR 还实锤轮询在上传
+   期间的 SYN 重退排队（时长 31s→1s 递减序列）。
+2. **页面 v20（固件页）**：① armed 轮询**总是**覆写 confirm 输入为
+   当前 token（残留 token 引发的 mismatch 静默类被消灭）；② plan
+   解除武装**总是**隐藏面板+清空 gate；③ click 的 busy/!armed 两条
+   静默 return 全部改为面板状态行显式提示（新 i18n 键
+   uboot.apply.busy / uboot.apply.not_armed，zh+en）——**点击不可能
+   再无任何反馈**。
+3. **服务器 v20（不变式补完，串口 pending 洪流实锤）**：
+   a) **空壳 ESTABLISHED 僵尸**（握手完成 0 字节、conn_served=0、
+      无请求、slot 静默 ≥2s）→ 接管——不可能相位锁：轮询流量一旦
+      完成即置 conn_served（走另一分支），真僵尸无流量故年龄必增长；
+   b) **终端态无视 closing 旗标**：LAST_ACK 等终端态 + response_
+      closing=1 时 v19 误 RST（日志 `state 8 flags 0x02 -- RST` 多条）
+      ——终端态接管只需 upload_active!=2（上传必为 ESTABLISHED）；
+   c) 杂段 RST / 忙等待 / 握手保护不变。
+4. 测试：TIME_WAIT 129/0（空壳僵尸 2.1s 接管、LAST_ACK+closing 接
+   管）、全套件绿 + 双 sanitized 绿。fsdata sha 5268e45d…。
+
 **✅ v19：状态不变式收口（放弃一切时间门）+ 取证规程交付（用户批评落地）**：
 1. **方法论修正（用户明确批评"原地踏步/无用功"）**：v15→v18 用时间门
    近似 uBootKit"总是接受新连接"语义是错误路线：v16 抢占握手（风暴）、

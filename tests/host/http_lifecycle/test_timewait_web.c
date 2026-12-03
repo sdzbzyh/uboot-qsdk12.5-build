@@ -169,6 +169,21 @@ int main(void)
  TWC(output_count == before_output);
  TWC(pa220_web_connection.remote_port == 49160);
  pa220_web_request_started = 0;
+ /* v20: an EMPTY-ESTABLISHED zombie (handshake done, zero bytes
+  * served, nothing in progress) adopts once it has been silent for
+  * PA220_WEB_EMPTY_ZOMBIE_MS -- the device log showed this state
+  * pending forever in v19. */
+ pa220_web_conn_served = 0;
+ tw_inject(49172, 6170, 0, TCP_FLAG_SYN, peer_mac);
+ TWC(pa220_web_connection.state == TCP_CORE_ESTABLISHED &&
+     pa220_web_connection.remote_port == 49160);
+ fake_time += 2100;
+ tw_inject(49172, 6170, 0, TCP_FLAG_SYN, peer_mac);
+ TWC(pa220_web_connection.state == TCP_CORE_SYN_RECEIVED);
+ TWC(pa220_web_connection.remote_port == 49172);
+ tw_inject(49172, 6171, pa220_web_connection.snd_nxt, TCP_FLAG_ACK,
+           peer_mac);
+ TWC(pa220_web_connection.state == TCP_CORE_ESTABLISHED);
  /* The poll socket between exchanges (served one response, idle):
   * the click's POST adopts IMMEDIATELY -- no age gate to phase-lock
   * against -- and RSTs the superseded connection. */
@@ -179,7 +194,8 @@ int main(void)
  TWC(pa220_web_connection.state == TCP_CORE_SYN_RECEIVED);
  TWC(pa220_web_connection.remote_port == 49161);
  TWC(!pa220_web_conn_served);
- tw_inject(49161, 6101, 5000 + 0x10001 + 1, TCP_FLAG_ACK, peer_mac);
+ tw_inject(49161, 6101, pa220_web_connection.snd_nxt, TCP_FLAG_ACK,
+           peer_mac);
  TWC(pa220_web_connection.state == TCP_CORE_ESTABLISHED &&
      pa220_web_connection.remote_port == 49161);
  /* A transfer owning the slot protects it: the stray SYN draws an
@@ -209,7 +225,18 @@ int main(void)
  tw_inject(49161, 6102, 5000 + 0x10001 + 2, TCP_FLAG_ACK | TCP_FLAG_PSH,
            peer_mac);
  /* v18/v19: a terminal-state slot (half-closed zombie) adopts a
-  * foreign SYN immediately -- nothing live can be preempted there. */
+  * foreign SYN immediately -- nothing live can be preempted there.
+  * v20: even while the closing flags are set (the device log showed
+  * LAST_ACK SYNs being RST'd in v19). */
+ pa220_web_conn_served = 1;
+ pa220_web_response_closing = 1;
+ pa220_web_connection.state = TCP_CORE_LAST_ACK;
+ tw_inject(49174, 6290, 0, TCP_FLAG_SYN, peer_mac);
+ TWC(pa220_web_connection.state == TCP_CORE_SYN_RECEIVED);
+ pa220_web_response_closing = 0;
+ tw_inject(49174, 6291, pa220_web_connection.snd_nxt, TCP_FLAG_ACK,
+           peer_mac);
+ TWC(pa220_web_connection.state == TCP_CORE_ESTABLISHED);
  pa220_web_conn_served = 1;
  pa220_web_connection.state = TCP_CORE_CLOSE_WAIT;
  tw_inject(49175, 6300, 0, TCP_FLAG_SYN, peer_mac);

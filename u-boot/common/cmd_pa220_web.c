@@ -51,7 +51,17 @@ DECLARE_GLOBAL_DATA_PTR;
  *     preempted poll simply retries a tick later on a new port.
  * Otherwise (mid-handshake, mid-request, mid-transfer) the new SYN is
  * left alone to be retried, and stray non-SYN data still draws RST so
- * no connection ever sits in a v15-style silent black hole. */
+ * no connection ever sits in a v15-style silent black hole.
+ *
+ * v20 completion, from the first HAR+serial capture pair: an
+ * ESTABLISHED connection that has served nothing and received no slot
+ * traffic for PA220_WEB_EMPTY_ZOMBIE_MS is an EMPTY-ESTABLISHED
+ * zombie (handshake completed, peer went away before sending a byte)
+ * and adopts; terminal states adopt even while the closing flags are
+ * set (nothing of a transfer can live in a terminal state -- only the
+ * upload itself, which is always ESTABLISHED, stays protected).  The
+ * device log showed both gaps as endless "pending" floods. */
+#define PA220_WEB_EMPTY_ZOMBIE_MS      2000U
 #define PA220_WEB_WRITE_RETRY_MS       100U
 #define PA220_WEB_REQUEST_TIMEOUT_MS  10000U
 #define PA220_WEB_RX_CHUNK              TCP_CORE_MAX_MSS
@@ -3309,7 +3319,7 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 		    tcp_ipv4_tx_learn_peer(&pa220_web_peer, src, src_mac))
 			return;
 	} else {
-		int busy, adoptable;
+		int busy, adoptable, terminal;
 
 		if (!pa220_web_peer.valid ||
 		    memcmp(src, pa220_web_peer.ip, sizeof(src)))
@@ -3323,16 +3333,32 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 			return;
 		busy = pa220_web_upload_active == 2 ||
 		       pa220_web_response_ready || pa220_web_response_closing;
-		adoptable = !busy &&
+		terminal =
 		    (pa220_web_connection.state == TCP_CORE_FIN_WAIT_1 ||
 		     pa220_web_connection.state == TCP_CORE_FIN_WAIT_2 ||
 		     pa220_web_connection.state == TCP_CORE_CLOSE_WAIT ||
 		     pa220_web_connection.state == TCP_CORE_CLOSING ||
 		     pa220_web_connection.state == TCP_CORE_LAST_ACK ||
-		     pa220_web_connection.state == TCP_CORE_TIME_WAIT ||
-		     (pa220_web_connection.state == TCP_CORE_ESTABLISHED &&
-		      pa220_web_conn_served &&
-		      !pa220_web_request_started));
+		     pa220_web_connection.state == TCP_CORE_TIME_WAIT);
+		adoptable =
+		    /* Terminal/zombie connection: adopt even while the
+		     * closing flags are set -- only the upload (always
+		     * ESTABLISHED) must stay protected. */
+		    (terminal && pa220_web_upload_active != 2) ||
+		    (!busy &&
+		     ((pa220_web_connection.state == TCP_CORE_ESTABLISHED &&
+		       pa220_web_conn_served &&
+		       !pa220_web_request_started) ||
+		      /* Empty-established zombie: handshake done, zero
+			* bytes since, no request in progress.  Cannot
+			* phase-lock: poll traffic completing sets
+			* conn_served, and a true zombie receives nothing,
+			* so the age always grows past the gate. */
+		      (pa220_web_connection.state == TCP_CORE_ESTABLISHED &&
+		       !pa220_web_conn_served &&
+		       !pa220_web_request_started &&
+		       (u32)(now - pa220_web_progress_ms) >=
+			   PA220_WEB_EMPTY_ZOMBIE_MS)));
 		/* K8 v15..v19: the source PORT identifies the browser
 		 * connection -- the peer IP is shared by all of them (Chrome
 		 * keeps several keep-alive connections in parallel).  A

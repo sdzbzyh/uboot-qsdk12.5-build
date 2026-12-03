@@ -125,6 +125,11 @@
         if (!panel) return;
         applyState.armed = true;
         applyState.token = info.install.confirm;
+        /* v20: always sync the typed gate to the CURRENT armed token.
+         * A stale value (from a previous arm in the same page session)
+         * turned the click into a silent confirm-mismatch return. */
+        var ci2 = $("mmcConfirm");
+        if (ci2) ci2.value = info.install.confirm;
         applyState.payloadSize = info.install.payload_size;
         $("mmcPlanInfo").textContent =
             t("uboot.apply.ready") + " [eMMC p" +
@@ -148,11 +153,16 @@
                 j.info.install.confirm) {
                 if (!applyState.armed) showPanel(j.info);
             } else if (!applyState.busy) {
+                /* v20: a disarmed plan always hides the panel and
+                 * resets the gate -- a stale visible panel with an old
+                 * token made clicks land on the silent !armed return
+                 * (the plan disarms for the whole upload window). */
                 applyState.armed = false;
+                applyState.token = "";
                 var panel = $("mmcApply");
-                if (panel && !$("mmcConfirm").value) {
-                    if (!applyState.finished) panel.style.display = "none";
-                }
+                var ci3 = $("mmcConfirm");
+                if (panel) panel.style.display = "none";
+                if (ci3) ci3.value = "";
             }
         }).catch(function () {});
     }
@@ -226,7 +236,18 @@
         var btn = $("mmcApplyBtn");
         if (btn) {
             btn.addEventListener("click", function () {
-                if (applyState.busy || !applyState.armed) return;
+                /* v20: no silent returns.  Every rejected click says
+                 * why in the panel status line. */
+                if (applyState.busy) {
+                    setStatus("uboot.apply.fail",
+                              t("uboot.apply.busy"));
+                    return;
+                }
+                if (!applyState.armed) {
+                    setStatus("uboot.apply.fail",
+                              t("uboot.apply.not_armed"));
+                    return;
+                }
                 if ($("mmcConfirm").value.trim() !== applyState.token) {
                     setStatus("uboot.apply.fail",
                               t("uboot.apply.confirm_mismatch"));
