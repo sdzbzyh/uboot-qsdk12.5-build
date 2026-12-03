@@ -652,3 +652,56 @@ POST /result 200 由 main.js:2041 发出、plan 轮询 76×200+7×st=0）发现�
    （369×128KiB+尾块 28,536B）→ `[web] mmc region verified crc=5b58e78e`
    → v22 起验证后自动重启。若仍失败，取证顺序：串口 apply recv 行 ⇒
    HAR 中 POST /mmc/apply 的请求体 confirm 值。
+
+## v25 —— v24 设备复测四缺陷（假完成 / 写慢 / 尾块丢失 / network 404）
+
+### 输入：v24 设备复测（阶段性通过）+ 475 条 HAR 取证
+
+用户烧 v24（e62fd546）实测：一键流**首次走通**——串口
+`mmc plan armed … APPLY-5b58e78e` → 370 块 → `mmc region verified crc=5b58e78e`，
+但**未重启**，页面随后还撞了一次 `not_armed`；且页面在写入期间就宣告"更新成功"。
+用户裁定：走通≠交付，四缺陷必须修完并更新交接文档。
+
+### 取证要点（HAR 192.168.1.1_v24.har，475 条）
+
+- plan 94×200 + 8×status0；apply 371（370×200 + 1×status0）；首 apply t=54.05s、
+  末 t=1063.90s；gap 中位 2.664s（wait≈2657ms/块）；首块 14.66s。
+- **速度**：读调用（8 扇区/次）≈0.55ms ≈9MB/s vs 写调用（128KiB/次）≈2.6s
+  ≈48KB/s → 对未擦除 NAND 区覆写（卡内读-擦-编）。
+- **尾块**：status0（blocked=8201ms 未发出）→ 62ms 后重试 not_armed；
+  0x2e00000 响应 next_offset=48,365,568 正确推进；配对严格 +1，唯一丢失 done=1。
+- 排除：request timeout=10s（有 `!response_ready` 保护）、tcp core
+  RETRANSMIT=1000/IDLE=30000/TIME_WAIT=60000ms——均非元凶；
+  坐实 **listener guard 4s 窗口**在 >4s final 处理器（12,288×4KiB 回读）
+  期间耗尽，完成后首 tick RST 掉 ready=1 连接。
+- Octeon MMC 驱动源码不在本 checkout（仅 CI 树）——定性由 HAR 数据完成。
+
+### 修复（commit 69f2d1d5，全套件绿）
+
+1. **速度（cmd_pa220_web.c）**：armed 后首 chunk 前对计划区一次
+   `d->block_erase(start, cnt)`（part.h:38 → mmc.c:1638 mmc_berase），
+   串口 `mmc region erase …` / `mmc region erased`；驱动无 erase op 自动退回
+   旧行为。host shim include/mmc.h 加成员 + 假设备 memset 0xFF；
+   EMMC 套件新断言：同计划恰擦一次（fk_erase_calls==1 贯穿 chunk0/1/重复/2）。
+2. **guard（cmd_pa220_web.c pa220_web_service）**：response_ready 0→1 转换时
+   刷新 progress 窗口——长处理器（final 校验）构建出的响应不再被第一个 tick
+   RST；真正卡死的 drain 仍 4s 触发。
+3. **幂等 replay（cmd_pa220_web.c）**：已 done 的 mmc/uboot 计划对携带其自身
+   confirm 的 apply 回放存储的 done=1/verified=1 载荷（written:0）；
+   错误 token 仍诚实 not_armed。UBOOT/EMMC 套件各加 replay 断言。
+4. **network 端点（cmd_pa220_web.c）**：GET /network/info（缺省回退出厂默认）、
+   POST /network/set（校验 ipaddr/netmask/serverip；netmask 须连续 1 位）、
+   POST /network/reset（getenv_default 恢复出厂）——全部 setenv+saveenv，
+   与 /env/set 同族 400 text/plain 错误；/network/set 加入小表单捕获集
+   （boundary 提取白名单，否则 multipart 解析全空）。WEBENV 58→108 检查。
+5. **假完成（main.js + fsdata 重生成）**：/result 成功不再显示 done 态
+   （title/hint 保持 in_progress，写入真相在 apply 面板进度条）；
+   `flashing.title.done/hint.done/hint.continue/msg.continue` 中英文案改真实语义；
+   hintContinue 死引用清除。fsdata sha256=**a96176be9a66934a…**。
+6. **回归**：run.sh 全绿 exit 0——WEBENV 108/0、FOREGROUND 235/0、SERVICE 235/0、
+   P5-2C 165/0、TIME_WAIT 38/0、WEB TIME_WAIT 136/0、FSDATA 68/0、BACKUP 40/0、
+   UBOOT 79/0、EMMC 67/0、UPLOAD 45/0；双 sanitized 绿；无编译警告。
+   新增工程守则：**POST 表单端点必须同步加入 pa220_web_upload_start 的
+   小表单捕获集，否则 boundary 不提取、字段全空**（v25 we-11 教训）；
+   **netmask 校验不得套主机地址 class 守卫**（255.x.x.x 是合法掩码）。
+7. **发布**：P5-2C OCTEON run 47094221796（结果与 BIN 谱系回填至 HANDOVER §3）。
