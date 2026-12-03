@@ -641,7 +641,13 @@ POST /result 200 由 main.js:2041 发出、plan 轮询 76×200+7×st=0）发现�
 5. 回归：全套件绿（WEBENV 58/0、FOREGROUND 235/0、FSDATA 68/0、
    BACKUP 40/0、UBOOT 74/0、EMMC 55/0、UPLOAD 45/0、TIME_WAIT 136/0、
    双 sanitized 绿）。fsdata 重生成 sha256=974c2ba32c50bcb4…。
-6. **v24 预期设备行为**（首次可验证的一键流）：点【更新】→
+6. **v24 发布**：P5-2C OCTEON CI **47077269742 GREEN**（17m 慢 runner），
+   publish **b974f290**；BIN sha16=**e62fd5467beaf4ae** / **0x177348** /
+   1,536,840 B / crc32 **aef7bb9d**（比 v23 +448 B = plan JSON 闭括号 +
+   ensureApplyPanel 页面代码）。另注：同日误派上游通用"构建并发布"
+   （build-and-release.yml，Release 26.12.03-17.16.27-d8d8e52，ipq 系列，
+   与 PA-220 无关）——PA-220 产物通道**只有** P5-2C OCTEON 工作流。
+7. **v24 预期设备行为**（首次可验证的一键流）：点【更新】→
    `[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x0` → 370 块
    （369×128KiB+尾块 28,536B）→ `[web] mmc region verified crc=5b58e78e`
    → v22 起验证后自动重启。若仍失败，取证顺序：串口 apply recv 行 ⇒

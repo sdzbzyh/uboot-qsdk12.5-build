@@ -1,0 +1,271 @@
+# PA-220 U-Boot Web 升级（K8）交接文档
+
+- 日期：2026-12-03（v24 发布日）
+- 分支：`arena/c9552be4-uboot-qsdk12-5-build`（基线 `feature/pa220-ubootkit-web` @ 473a1a9c）
+- 本文档读者：接手 PA-220 U-Boot Web 升级（uBootKit 一键装机）的工程师/代理
+- 真源参考：uBootKit 上游 `chenxin527/uboot-qsdk12.5-build`（fsdata/env 模型与冻结前端 main.js 的语义基准）
+- 详细逐版本日志：`reports/pa220/K8/IMPLEMENTATION.md`（本文是其浓缩+导航）
+
+---
+
+## 0. 一页状态
+
+| 事项 | 状态 |
+|---|---|
+| "页面点了永远不写入"的根因 | **已定位并修复（v24，两层缺陷）**，浏览器级复现证明 |
+| 一键流（上传→更新→自动写入→进度→自动重启） | 代码完成，模拟端到端走通；**待 v24 设备复测** |
+| v24 固件 | d8d8e524；P5-2C OCTEON CI **47077269742 GREEN**，publish **b974f290**；BIN **e62fd5467beaf4ae / 1,536,840 B (0x177348) / crc32 aef7bb9d** |
+| part3 清空 → web 写入 → part3 引导 闭环 | 配方就绪（§6），待 v24 复测后执行 |
+| 自动启动（bootcmd/bootdelay） | **未做**（§7.3） |
+| U-Boot 页 web 升级 armed→verified | 代码在，未设备走通（§7.4） |
+| env 编辑页面 | **未做**（§7.5，uBootKit env.html + 13 键 text/plain 契约） |
+| 装机选项（是否重分区/目标分区/引导分区） | 页面选择器已在（installTarget），默认 part3；重分区分支未设备验证 |
+| 回归矩阵 | 全绿（§8） |
+
+**一句话背景**：PA-220 的 OEM U-Boot 需要换成带 web 升级服务的自研 U-Boot。
+固件本体（SPI custom 区）烧录链路早已打通且稳定；卡了数月的是"网页上传后
+点击更新，设备永远不开始写 eMMC"。v24 找到并修掉根因（§4）。
+
+---
+
+## 1. 设备与环境
+
+- 硬件：Palo Alto PA-220，CN7130-AAP pass1.2（Octeon III，4 核 1GHz / IO 500MHz / DDR 800MHz），8 GiB DRAM
+- SPI：W25Q128BV 16 MiB；自研 U-Boot 位于 custom 区 `0x250000+0x180000`
+- eMMC 分区（LBA/512B 扇区，权威值）：
+
+| 分区 | 起 LBA | 扇区数 | 用途 |
+|---|---|---|---|
+| part1 | 16 | 3,952 | OEM 保留 |
+| part2 | 3,968 | 8,000,064 | 出厂 sysroot（**保持不动=回滚通道**） |
+| part3 | **8,004,032** (=0x7A2420) | 8,000,064 | **web 安装目标** |
+| part5 | 16,004,112 | — | 其它 |
+
+- 网络：设备 `192.168.1.1`，HTTP 服务端口 80；串口进 U-Boot 控制台（autoboot 5 秒窗口，或 `pa220 ubootenter` 的 UBOOT:ABORT 机制）
+- 关键内存地址：`loadaddr=0x21000000`；上传暂存 `0x20000000`；设备读回验证暂存 `0x23000000`
+- 目标固件：OpenWrt `openwrt-octeon-generic-pan_pa-220-initramfs-kernel.bin`，48,394,104 字节，RAM CRC **5b58e78e**
+- 面包屑：initramfs 48,394,104 B = 94,520 扇区；apply 块大小 128 KiB（256 扇区）→ 共 **370 块**（369 满块 + 尾块 28,536 B）
+
+---
+
+## 2. 关键文件地图
+
+| 路径 | 内容 |
+|---|---|
+| `u-boot/common/cmd_pa220_web.c` | web 服务与安装执行器：上传 /result（武装）/mmc/plan（查询）/mmc/apply（逐块写+回读校验）、auto_reboot、U-Boot 区升级同理。**v24 修了 /mmc/plan armed JSON 少一个根闭括号**（~行 1111） |
+| `u-boot/net/http_handler.c` | HTTP 层。v23 起全响应注入 `Cache-Control: no-store`；**第 719 行 `Connection: close` 硬编码=事实连接模型（每请求一连接），勿按 keep-alive 建模** |
+| `u-boot/net/http_handler.h` | `HTTP_HANDLER_HEADER_CAPACITY`=256（v23 由 192 扩容；**给响应加头必须复核容量**） |
+| `assets/pa220-fsdata/firmware.html` | 装机页：内联脚本含 pollPlan（1s 轮询）/showPanel/applyChunks（一键流）。v24 加 `ensureApplyPanel()`（§4 缺陷 B） |
+| `assets/pa220-fsdata/main.js` | **冻结前端（UBootKit 原版）**，勿改。要点：`appInit('firmware')` → `FileUploadComponent.render()` → **`document.body.innerHTML` 整体重建**；`t()` 是全局函数可用；POST /upload(1973)、POST /result(2041) 由它发出 |
+| `u-boot/net/pa220_fsdata.c` | 由 `scripts/generate-pa220-fsdata.py` 从 assets 生成（gzip 存储）。**改 assets 后必须重新生成**，并记录输出 sha256 |
+| `tests/host/http_lifecycle/` | host 全套件：`bash run.sh`（EMMC/UBOOT/BACKUP/FSDATA/WEBENV/FOREGROUND/UPLOAD/TIME_WAIT…）；`run-service-sanitized.sh`、`run-timewait-sanitized.sh` 双 sanitized |
+| `tests/host/browser-sim/` | **浏览器级复现环境**（jsdom+undici）：`mock-server.js`（按 HAR 契约回放；armedBody 末尾括号数=缺陷 A 开关）+ `run.js`（15s 驱动+fetch 全程插桩）+ `diag.js`（DOM 存活探针）。依赖 `npm i jsdom` |
+| `reports/pa220/K8/IMPLEMENTATION.md` | v8→v24 逐版本实现与证据日志 |
+| `reports/pa220/K8/evidence/` | 用户交付的取证：`192.168.1.1.har`(v19)、`_v20/_v21/_v22/_v23.har`、串口文本、`raw_spi_*.bin` SPI 全量 dump |
+| `artifacts/pa220/builds/latest/` | CI publish 推送的**可烧 BIN**（每版带 .sha256） |
+
+---
+
+## 3. 版本谱系（v19→v24）
+
+| 版本 | commit | CI run | BIN（sha16 / 字节 / crc32） | 结论 |
+|---|---|---|---|---|
+| v20 | 8b0b4b89 / publish 8b0b4b89… | 47023639638 | 796da8ef… / 1,535,624 (0x176E88) / 28926171 | 服务生命周期 v20；设备复测仍 0 apply |
+| v21 | 98507b09 / publish 1bc0f424 | 47037051000 | 4bef2b43… / 1,535,976 (0x176FE8) / 61C04076 | req/upload_active 8 处清零+接管不变式；仍 0 apply |
+| v22 | c03c8f19 / publish 4ff381cf | 47056085395 | fc53cde1… / 1,536,328 (0x177148) / F52AE54A | 一键流页面（armed 即自动开写）；**仍 0 apply** |
+| v23 | 836e71a8 / publish 79465bdc | 47060800731 | dd751f96… / 1,536,392 (0x177188) / 1aa28aa2 | no-store 头（缓存理论——后被无痕模式证伪）；仍 0 apply |
+| **v24** | **d8d8e524** / publish b974f290 | **47077269742** | **e62fd5467beaf4ae / 1,536,840 (0x177348) / aef7bb9d** | **根因修复**（§4）；全套件绿+模拟端到端走通 |
+
+v8–v18 的服务生命周期教训（静默丢弃→RST→年龄门→相位锁→状态不变式→显式提示）已收敛进 v20/v21，与本根因无关，细节见 IMPLEMENTATION.md。
+
+---
+
+## 4. 根因分析（v24 核心，接手必读）
+
+用户长期观察：上传 200、/result 200、plan 轮询健康（每秒 1 次、200、48-146ms），
+**但 0 条 POST /mmc/apply，无面板、无报错**。v19-v23 每版都在"服务生命周期/缓存"
+方向修——全部无效。v23 复测（无痕模式）后对 HAR 逐字节取证，定位**两层独立缺陷**：
+
+### 缺陷 A：`/mmc/plan` armed 响应不是合法 JSON（服务器，一字 bug）
+
+- armed 后的 plan body **少了根对象最后一个 `}`**：格式串以 `…"confirm":"…"}}` 结尾
+  （闭 install、info），根对象从未闭合；正确应为 `}}}`（对照 /uboot/plan 构造）。
+- 险恶性：**body 368B 与其 Content-Length 完全自洽**，HTTP 层、TCP 层、HAR 全部"正常"。
+- 后果：页面 `r.json()` 对每条 armed 响应抛 SyntaxError，被 pollPlan 的
+  `.catch(function(){})` **静默吞掉** → armed 分支永不执行 → 0 apply。
+- 证据：v23 HAR 20/20 条 armed body `json.loads` 失败（`Expecting ',' delimiter:
+  line 1 column 369 (char 368)`，恰好在 EOF）；not_armed 的 84B fail JSON 括号平衡
+  全部合法（所以"未武装"阶段一切正常，极具迷惑性）；**v22 HAR 34/34 条同样损坏**
+  （v22 当时误判为"缓存旧页面"，实际同一缺陷）。
+- v24 修复：`cmd_pa220_web.c` MMC plan 格式串 `}}` → `}}}`。
+
+### 缺陷 B：静态面板在页面初始化时被整体销毁（页面，DOM 生命周期）
+
+- 冻结前端 main.js 的 `FileUploadComponent.initForPage()` 取 `container =
+  document.body` 且 `render()` 执行 **`body.innerHTML = 模板`** —— 在
+  `appInit('firmware')`（body onload）那一刻，静态 firmware.html 里手写的
+  `#mmcApply` 面板、`#mmcConfirm`、`#mmcApplyBtn`、进度条、状态行**连同按钮
+  click 绑定全部销毁**，替换为 main.js 自己生成的模板（无这些节点）。
+- 后果（即使缺陷 A 修复后仍会卡）：旧 `showPanel()` 首行 `$("mmcApply")` 为
+  null → `if (!panel) return;` 静默返回（armed 不置位、token 不设置）；手动按钮
+  也从未绑定过（load 时节点已死）。
+- 证据：jsdom 探针——页面加载完成后 `document.getElementById('mmcApply') ===
+  null`，而 main.js 模板标记 `#upload-container` 存在；HAR `_initiator` 证明
+  轮询确实来自页面内联脚本（firmware.html:155 ← :271）、/result 来自
+  main.js:2041（页面代码在跑，排除"没加载"类猜想）。
+- v24 修复：firmware.html 新增 `ensureApplyPanel()`——showPanel 首行调用，面板
+  缺失即在**重建后的活 DOM**（`.main`）中动态重建整棵面板子树并绑定按钮；
+  一键语义不变（面板纯进度显示，armed 即自动 applyChunks，无二次点击）。
+
+### 浏览器级 A/B 复现（tests/host/browser-sim/，决定性证据）
+
+jsdom + undici 真实 fetch 跑**设备原版** main.js+firmware.html，mock 按 HAR 契约回放：
+
+| 场景 | 结果 |
+|---|---|
+| 损坏 JSON（=v22/v23 设备现状）+ 打补丁页面 | **0 条 apply、无面板、无报错、轮询每秒永续** —— 与设备 HAR 逐行为一致 |
+| 合法 JSON + 打补丁页面 | armed 首轮询即 showPanel（`display:block`，"Plan armed — window [eMMC p3 lba 8004032] RAM CRC 5b58e78e"）→ **POST /mmc/apply 连发 233 条**，`next_offset` 按 128KiB 步进 |
+
+### 取证方法论（下次直接用）
+
+1. **HAR 的 `_initiator` 字段**：Chrome 记录每个 fetch 的发起脚本栈（文件:行），
+   一眼判定"谁发的请求"，排除/锁定页面实例。
+2. **body ↔ Content-Length 对拍 + JSON 校验**：传输层自洽 ≠ 语义正确；本例
+   Content-Length 精确匹配但 JSON 括号不平衡。
+3. **页面资产 sha256 对拍**（HAR 里的响应体 vs 仓库 assets）可排除缓存；
+   本案已做（逐字节一致），缓存理论由"无痕模式+资产一致+no-store 在头"三重证伪。
+4. **客户端静默 catch 是黑洞**：`.catch(function(){})` 吞掉一切——排查页面问题
+   时先给它插桩（browser-sim 的 run.js 有现成 fetch 全程插桩）。
+5. **别猜 DOM**：main.js 重建 body 是运行时行为，静态 HTML 审计看不出来；
+   用 diag.js 探针直接问 `getElementById`。
+
+---
+
+## 5. 烧录与 v24 复测程序
+
+### 5.1 产物取证（烧前必做）
+
+```powershell
+python -c "import hashlib,zlib;d=open('u-boot-octeon_pa220.bin','rb').read();print(len(d),hex(len(d)),hashlib.sha256(d).hexdigest()[:16],'%08x'%(zlib.crc32(d)&0xffffffff))"
+```
+
+预期 v24 值：**1,536,840 / 0x177348 / e62fd5467beaf4ae / aef7bb9d**（publish b974f290，比 v23 +448 B）。
+
+### 5.2 烧录（kermit 四步，U-Boot 串口）
+
+```
+loadb 0x20000000                        ← kermit 发送 v24 BIN，完成后核对大小
+sf erase 0x250000 0x180000
+sf write 0x20000000 0x250000 <len>      ← len=5.1 取证的字节数（十六进制亦可）
+sf read 0x23000000 0x250000 <len> && crc32 0x23000000 <len>
+reset
+```
+
+`crc32` 必须回显 **aef7bb9d**（v23 是 1aa28aa2）。烧错/烧挂救砖见 §9。
+
+### 5.3 一键流复测（v24 的验收）
+
+1. 浏览器开 `http://192.168.1.1/firmware.html`（普通/无痕均可；v23 起 no-store 已保页面最新）
+2. 选择 initramfs 文件 → 点【上传】→ 等进度完成（~36s）
+3. 出现【更新】按钮 → **点一下**（唯一一次点击）→ 之后全自动：
+4. **串口预期行序列**（判据）：
+
+```
+[web] mmc plan armed lba=8004032 sectors=94520 confirm=APPLY-5b58e78e   ← /result 后武装
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x0                 ← ★决胜行：自动开写
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x20000             ← 370 块连发
+…（369 满块 + 尾块 0x6F38=28,536B）
+[web] mmc region verified crc=5b58e78e                                  ← 全区回读 CRC 通过
+[web] auto_reboot: reset follows once the apply response drains         ← 勾选自动重启时
+```
+
+5. 页面侧预期：出现绿色进度面板（"Plan armed — window [eMMC p3 lba 8004032]"）
+   → 进度条走满 → "completed"。
+6. **若仍失败**：同时交付 HAR + 串口全文。串口有 `apply: recv` 行=写入器已收到
+   （看后续块/校验）；无 `apply: recv` 但 HAR 有 POST /mmc/apply=传输层问题；
+   HAR 连 POST 都没有=页面逻辑问题（按 §4 方法论 3-5 排查）。
+
+---
+
+## 6. part3 清空 → web 写入 → 引导 闭环验证（用户指定验收）
+
+part3 是裸镜像分区，"格式化"=0xFF 覆写。清空后从 part3 引导必然失败（对照态），
+此后引导成功只能来自 web 写入 ⇒ 闭环成立。part2 出厂内容不动，无风险。
+
+```
+mw.b 0x20000000 0xFF 0x400000            ← 内存填 4MiB 0xFF
+mmc write 0x20000000 8004032 0x2000      ← 覆写 part3 前 4MiB（0x2000=8192 扇区）
+mmc read 0x23000000 8004032 0x10         ← 读回验证
+md.b 0x23000000 0x100                    ← 应全 ff
+```
+
+然后走 §5.3 一键流写入；完成（verified）后**引导 part3 = 最终裁决**：
+
+```
+mmc read 0x21000000 0x7A2420 0x17138
+bootoctlinux 0x21000000 numcores=4 endbootargs mem=0
+```
+
+引导成功 = web 写入 eMMC 链路端到端闭环。
+
+---
+
+## 7. 剩余待办（优先级序）
+
+1. **v24 设备复测**（§5）——本交接的第一件事。
+2. **part3 闭环**（§6）。
+3. **自动启动**：verified 后设备目前停串口等手动引导。落地方式（二选一）：
+   控制台 `setenv bootcmd 'mmc read 0x21000000 0x7A2420 0x17138 && bootoctlinux 0x21000000 numcores=4 endbootargs mem=0'` + `setenv bootdelay 3` + `saveenv`；
+   或做成 env 页能力（与 5 合并）。
+4. **U-Boot 页 web 升级**（`/uboot/plan`→`/uboot/apply`，写 SPI custom 区）：JSON 本就合法，armed→verified 需设备走通一次；流程同 §5.3，串口判据 `uboot apply: recv …` / `uboot window verified crc=…`；成功后 `sf read 0x20010000 0x250000 <len>` + crc32 对账。
+5. **env 编辑页面**：uBootKit 上游 env.html（已字节级拷贝在 `assets/pa220-fsdata/env.html`）+ 服务端 13 键 text/plain allowlist 契约；与 bootcmd/bootdelay 合并交付（§7.3）。
+6. **装机选项收尾**：installTarget 选择器已 populated；"是否重分区"分支的服务端实现（repartition 字段已在 /result 契约里，`"repartition":null` 现值=不重分区）需设备验证。
+7. K9 发布报告（K8 关闭判据见 IMPLEMENTATION.md 末尾）。
+
+---
+
+## 8. 工程守则（踩过的坑，勿重蹈）
+
+**代码**
+- C89/GNU89，GCC 零警告（implicit-declaration=error）；串口插桩一行一事件，`[web]` 前缀
+- 响应头加字段前必须复核 `HTTP_HANDLER_HEADER_CAPACITY`（v23 的 no-store 就撑爆过 192）
+- 契约断言要**结构级**（mc_json_balanced 之类），子串断言对"CL 自洽的损坏 JSON"失明
+- `Connection: close` 逐响应硬编码是**事实**（http_handler.c:719）——浏览器每请求一连接，
+  slot 在 LISTEN/ESTABLISHED/TIME_WAIT 循环，state 8 接管（`supersedes … adopting`）=正常形态；
+  不要按 keep-alive 建模，不要把 state 8 当缺陷
+- 改 assets 页面必重跑 `scripts/generate-pa220-fsdata.py` 并记录新 sha256；改页面必过 browser-sim；
+  改 C 必过全套件 + 双 sanitized
+- main.js 是冻结前端：不修改；其 `body.innerHTML` 重建行为是所有"静态 DOM 消失"问题的第一嫌疑
+- 产物谱系：主（较大）annotation = PRODUCT 构建 = 可烧；十六进制程序化复核
+
+**流程**
+- 证据驱动：每轮设备实测 = HAR + 串口全文；判读按 §4 方法论
+- 不要用单一未证实理论解释多版本共性失败（缓存理论教训：无痕模式+资产 sha 对拍即可证伪）
+- 服务运行贯穿 apply 全程；控制台命令在 verified 之后才可并发使用；设备读回一律
+  `0x23000000` 暂存再 crc32；TFTP GET 只收 uImage/FDT/ELF（裸 BIN 拒收=设计，用
+  `cp.b` 剥头或改走 kermit/USB）
+- K8 决胜判据：`[web] …apply: recv`；confirm 令牌 `APPLY-5b58e78e`（=RAM CRC）；
+  INFLIGHT_MAX=8；MSS≤1460
+
+---
+
+## 9. 救砖通道
+
+U-Boot 本体在 SPI custom 区。若烧挂（串口无输出/启动失败）：
+1. **首选**：PA-220 OEM 救援流程进入原厂 U-Boot（若有外部可引导介质/恢复镜像，参考 `raw_spi_*.bin` 全量 dump 回写 `sf write 0x0`）
+2. kermit：`loadb 0x20000000` 发新 BIN → `sf erase 0x250000 0x180000` → `sf write 0x20000000 0x250000 <len>` → `sf read 0x23000000 0x250000 <len>` + crc32 对账 → reset
+3. USB：`usb start` → `fatload usb 0:1 0x20000000 <file>` → 同上
+4. TFTP：仅收 uImage 包装（magic 0x27051956）——`tftp 0x21000000 uboot.uImage` 后 `cp.b 0x21000040 0x20000000 <len-64>` 剥头再写
+
+---
+
+## 10. K8 关闭判据清单（当前勾选状态见 IMPLEMENTATION.md）
+
+- [x] eMMC 写入执行器 host 走查 + 回归绿（EMMC 55/0）
+- [x] 页面永不写入根因定案并修复（v24，两层缺陷，浏览器级 A/B 证明）
+- [ ] **v24 设备一键流复测走通**（§5.3，下一次设备实测）
+- [ ] part3 清空 → web 写入 → part3 引导成功（§6）
+- [ ] 自动启动落地（§7.3）
+- [ ] U-Boot 页 armed→verified 设备走通（§7.4）
+- [ ] 设备 eMMC 安装实测成功、断电重启进 OpenWRT
+- 完成后进 K9（发布报告）。
