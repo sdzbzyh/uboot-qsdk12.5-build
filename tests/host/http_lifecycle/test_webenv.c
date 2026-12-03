@@ -203,6 +203,93 @@ int main(void)
 	WEC(pa220_host_getenv("bootcmd") &&
 	    !strcmp(pa220_host_getenv("bootcmd"), "run factory"));
 
+	/* we-10 (v25): GET /network/info reports the editable trio. */
+	we_connect(50009, 10000);
+	we_head(head, sizeof(head), "GET", "/network/info", 0);
+	we_request(50009, 10000, head, NULL, body, sizeof(body));
+	WEC(strstr(body, "\"ipaddr\":\"192.168.1.1\"") != NULL);
+	WEC(strstr(body, "\"netmask\":\"255.255.255.0\"") != NULL);
+	WEC(strstr(body, "\"serverip\":\"192.168.1.2\"") != NULL);
+	WEC(strstr(body, "gatewayip") == NULL); /* exactly three keys */
+
+	/* we-11 (v25): POST /network/set validates and persists all three. */
+	we_connect(50010, 11000);
+	blen = (u32)snprintf(form, sizeof(form),
+	 "--7f3b9e2a\r\n"
+	 "Content-Disposition: form-data; name=\"ipaddr\"\r\n\r\n"
+	 "10.0.0.7\r\n"
+	 "--7f3b9e2a\r\n"
+	 "Content-Disposition: form-data; name=\"netmask\"\r\n\r\n"
+	 "255.255.0.0\r\n"
+	 "--7f3b9e2a\r\n"
+	 "Content-Disposition: form-data; name=\"serverip\"\r\n\r\n"
+	 "10.0.0.1\r\n"
+	 "--7f3b9e2a--\r\n");
+	we_head(head, sizeof(head), "POST", "/network/set", blen);
+	we_request(50010, 11000, head, form, body, sizeof(body));
+	WEC(!strcmp(body, "ok"));
+	WEC(!strcmp(pa220_host_getenv("ipaddr"), "10.0.0.7"));
+	WEC(!strcmp(pa220_host_getenv("netmask"), "255.255.0.0"));
+	WEC(!strcmp(pa220_host_getenv("serverip"), "10.0.0.1"));
+
+	/* we-12 (v25): invalid values are refused with honest text. */
+	we_connect(50011, 12000);
+	blen = (u32)snprintf(form, sizeof(form),
+	 "--7f3b9e2a\r\n"
+	 "Content-Disposition: form-data; name=\"ipaddr\"\r\n\r\n"
+	 "999.1.1.1\r\n"
+	 "--7f3b9e2a\r\n"
+	 "Content-Disposition: form-data; name=\"netmask\"\r\n\r\n"
+	 "255.255.255.0\r\n"
+	 "--7f3b9e2a\r\n"
+	 "Content-Disposition: form-data; name=\"serverip\"\r\n\r\n"
+	 "10.0.0.1\r\n"
+	 "--7f3b9e2a--\r\n");
+	we_head(head, sizeof(head), "POST", "/network/set", blen);
+	we_request(50011, 12000, head, form, body, sizeof(body));
+	WEC(strstr(body, "invalid ipaddr") != NULL);
+	WEC(!strcmp(pa220_host_getenv("ipaddr"), "10.0.0.7")); /* unchanged */
+
+	we_connect(50012, 13000);
+	blen = (u32)snprintf(form, sizeof(form),
+	 "--7f3b9e2a\r\n"
+	 "Content-Disposition: form-data; name=\"ipaddr\"\r\n\r\n"
+	 "10.0.0.7\r\n"
+	 "--7f3b9e2a\r\n"
+	 "Content-Disposition: form-data; name=\"netmask\"\r\n\r\n"
+	 "255.0.255.0\r\n"
+	 "--7f3b9e2a\r\n"
+	 "Content-Disposition: form-data; name=\"serverip\"\r\n\r\n"
+	 "10.0.0.1\r\n"
+	 "--7f3b9e2a--\r\n");
+	we_head(head, sizeof(head), "POST", "/network/set", blen);
+	we_request(50012, 13000, head, form, body, sizeof(body));
+	WEC(strstr(body, "invalid netmask") != NULL);
+
+	/* we-13 (v25): POST /network/reset restores the factory defaults
+	 * (or removes the variable when none exists) and persists. */
+	we_connect(50013, 14000);
+	we_head(head, sizeof(head), "POST", "/network/reset", 0);
+	we_request(50013, 14000, head, "", body, sizeof(body));
+	WEC(!strcmp(body, "ok"));
+	WEC(!strcmp(pa220_host_getenv("ipaddr"), "192.168.1.1"));
+	WEC(!strcmp(pa220_host_getenv("netmask"), "255.255.255.0"));
+	WEC(!strcmp(pa220_host_getenv("serverip"), "192.168.1.2"));
+
+	/* we-14 (v25): method gates. */
+	we_connect(50014, 15000);
+	we_head(head, sizeof(head), "POST", "/network/info", 0);
+	we_request(50014, 15000, head, "", body, sizeof(body));
+	WEC(strstr((const char *)pa220_web_response, "405") != NULL);
+	we_connect(50015, 16000);
+	we_head(head, sizeof(head), "GET", "/network/set", 0);
+	we_request(50015, 16000, head, NULL, body, sizeof(body));
+	WEC(strstr((const char *)pa220_web_response, "405") != NULL);
+	we_connect(50016, 17000);
+	we_head(head, sizeof(head), "GET", "/network/reset", 0);
+	we_request(50016, 17000, head, NULL, body, sizeof(body));
+	WEC(strstr((const char *)pa220_web_response, "405") != NULL);
+
 	printf("WEBENV HOST: checks=%u failures=%u\n", we_checks, we_failures);
 	printf("WEBENV HOST: %s\n", we_failures ? "FAIL" : "PASS");
 	return we_failures ? 1 : 0;

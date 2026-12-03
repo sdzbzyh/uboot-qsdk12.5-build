@@ -448,8 +448,18 @@ int main(void)
  }
 
  /* ub-9: completion disarms; a further apply is refused. */
+ /* ub-9b (v25): after completion, an apply carrying the completed
+  * plan's own token is answered idempotently with the stored done
+  * payload; a wrong token still gets the honest refusal. */
  if (ub_post_form("ub-apply-after-done", "/uboot/apply", token, "0x0"))
   return 1;
+ UBC(ub_contains("\"status\":\"success\""));
+ UBC(ub_contains("\"done\":1"));
+ UBC(ub_contains("\"verified\":1"));
+ UBC(ub_contains("\"written\":0"));
+ UBC(ub_contains("\"offset\":69824"));
+ if (ub_post_form("ub-apply-after-done-wrong", "/uboot/apply",
+                  "APPLY-deadbeef", "0x0")) return 1;
  UBC(ub_contains("\"status\":\"fail\""));
  UBC(ub_contains("not_armed"));
 

@@ -214,7 +214,15 @@ int pa220_host_setenv(const char *name, const char *value)
 }
 int pa220_host_saveenv(void) { return 0; }
 char *pa220_host_getenv_default(const char *name)
-{ return name && !strcmp(name, "bootdelay") ? "2" : NULL; }
+{
+ if (name && !strcmp(name, "bootdelay")) return "2";
+ /* K8 v25: the network factory trio, mirroring the original
+  * uBootKit failsafe defaults (network.c CONFIG_IPADDR fallbacks). */
+ if (name && !strcmp(name, "ipaddr")) return "192.168.1.1";
+ if (name && !strcmp(name, "netmask")) return "255.255.255.0";
+ if (name && !strcmp(name, "serverip")) return "192.168.1.2";
+ return NULL;
+}
 void net_init(void) { }
 int net_pa220_callbacks_idle(void) { return 1; }
 int pa220_octeon_mgt_rx(void) { return 0; }
@@ -589,14 +597,17 @@ int main(void)
   fprintf(stderr,"second syslog poll must deliver only new events\n");
   return 1;
  }
- /* Write URIs stay unrouted: POST fails closed as a plain 404. */
+ /* K8 v25: POST /network/set is routed now; an empty form fails
+  * closed as an honest validation error (no values are invented). */
  if(run_exchange("POST /network/set HTTP/1.1\r\nHost: h\r\n\r\n",
-                 "k3-netset-404"))
+                 "k3-netset-empty"))
   return 1;
  if(!contains_bytes(response_capture,response_capture_len,
-                    "HTTP/1.1 404 Not Found")||
-    contains_bytes(response_capture,response_capture_len,"Allow:")) {
-  fprintf(stderr,"POST /network/set must 404 without Allow\n");
+                    "HTTP/1.1 400 Bad Request")||
+    !contains_bytes(response_capture,response_capture_len,
+                    "invalid ipaddr")) {
+  fprintf(stderr,"POST /network/set with an empty form must fail "
+          "closed with invalid ipaddr\n");
   return 1;
  }
 

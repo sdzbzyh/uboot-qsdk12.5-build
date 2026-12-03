@@ -27,6 +27,9 @@ struct block_dev_desc {
 	/* K8: the eMMC install writer needs the write op on host builds. */
 	unsigned long (*block_write)(int dev, unsigned long start,
 				     lbaint_t blkcnt, const void *buffer);
+	/* K8 v25: one bulk erase per armed plan before the first chunk. */
+	unsigned long (*block_erase)(int dev, unsigned long start,
+				     lbaint_t blkcnt);
 };
 typedef struct block_dev_desc block_dev_desc_t;
 

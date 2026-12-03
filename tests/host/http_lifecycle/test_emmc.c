@@ -102,6 +102,22 @@ static unsigned long fk_block_read(int dev, unsigned long start,
         (size_t)blkcnt * 512);
  return blkcnt;
 }
+/* K8 v25: the writer bulk-erases the planned span once per armed plan
+ * before the first chunk; count calls so the suite can assert the
+ * once-per-plan invariant. */
+static unsigned fk_erase_calls;
+static unsigned long fk_block_erase(int dev, unsigned long start,
+				    lbaint_t blkcnt)
+{
+ (void)dev;
+ if (start < EMMC_PART3_BASE ||
+     start + blkcnt > EMMC_PART3_BASE + EMMC_PART3_WINDOW)
+  return 0;
+ memset(ramdisk + (size_t)(start - EMMC_PART3_BASE) * 512, 0xff,
+        (size_t)blkcnt * 512);
+ fk_erase_calls++;
+ return (unsigned long)blkcnt;
+}
 static struct block_dev_desc fake_desc = {
  .dev = 0,
  .type = 0,
@@ -109,6 +125,7 @@ static struct block_dev_desc fake_desc = {
  .lba = EMMC_RAMDISK_SECTORS,
  .block_read = fk_block_read,
  .block_write = fk_block_write,
+ .block_erase = fk_block_erase,
 };
 struct block_dev_desc *pa220_host_mmc_dev(void)
 {
@@ -464,8 +481,18 @@ int main(void)
  MCC(mc_contains("\"next_offset\":131072"));
  MCC(mc_contains("\"done\":0"));
  MCC(memcmp(ramdisk, image, 131072) == 0);
+ /* K8 v25: the planned span is bulk-erased exactly once, on the first
+  * chunk of an armed plan (device evidence: programming over live
+  * NAND cost ~2.6 s per 128 KiB chunk; 48 MiB took ~17 minutes). */
+ MCC(fk_erase_calls == 1);
  if (mc_post_form("mc-chunk1", "/mmc/apply", token, "0x20000")) return 1;
  MCC(mc_contains("\"written\":131072"));
+ MCC(mc_contains("\"next_offset\":262144"));
+ MCC(mc_contains("\"done\":0"));
+ MCC(fk_erase_calls == 1); /* later chunks of the same plan skip it */
+ if (mc_post_form("mc-chunk1", "/mmc/apply", token, "0x20000")) return 1;
+ MCC(mc_contains("\"written\":131072"));
+ MCC(fk_erase_calls == 1);
  if (mc_post_form("mc-chunk2", "/mmc/apply", token, "0x40000")) return 1;
  MCC(mc_contains("\"status\":\"success\""));
  MCC(mc_contains("\"written\":65536"));
@@ -473,8 +500,19 @@ int main(void)
  MCC(mc_contains("\"verified\":1"));
  MCC(memcmp(ramdisk, image, total) == 0);
 
- /* mc-7: completion disarms; a further apply is refused. */
+ /* mc-7 (v25): completion disarms.  A further apply carrying the
+  * completed plan's own token is answered idempotently with the
+  * stored done payload (the v24 device walk lost the final response
+  * once; the automatic retry must not surface a bogus failure). */
  if (mc_post_form("mc-after-done", "/mmc/apply", token, "0x0")) return 1;
+ MCC(mc_contains("\"status\":\"success\""));
+ MCC(mc_contains("\"done\":1"));
+ MCC(mc_contains("\"verified\":1"));
+ MCC(mc_contains("\"written\":0"));
+ MCC(mc_json_balanced());
+ /* A different (wrong) token still gets the honest refusal. */
+ if (mc_post_form("mc-after-done-wrong", "/mmc/apply",
+                  "APPLY-deadbeef", "0x0")) return 1;
  MCC(mc_contains("\"status\":\"fail\""));
  MCC(mc_contains("not_armed"));
 
@@ -510,11 +548,13 @@ int main(void)
   MCC(mc_json_balanced());
   MCC(mc_contains("\"mode\":\"mmc\""));
   MCC(mc_take_token(token, sizeof(token)));
-  /* Single-chunk payload finishes in one call. */
+  /* Single-chunk payload finishes in one call; the fresh plan
+   * bulk-erases exactly once more before programming it. */
   if (mc_post_form("mc-single", "/mmc/apply", token, "0x0")) return 1;
   MCC(mc_contains("\"done\":1"));
   MCC(mc_contains("\"verified\":1"));
   MCC(memcmp(ramdisk, small, sizeof(small)) == 0);
+  MCC(fk_erase_calls == 2);
  }
  /* mc-9 (v22, uBootKit one-click): /result with auto_reboot=true arms
   * the reset at verify time -- the apply response drains and the
