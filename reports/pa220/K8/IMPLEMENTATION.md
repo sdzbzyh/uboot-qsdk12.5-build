@@ -232,6 +232,31 @@ upload 报 status 0/ERR_CONNECTION_RESET、uboot.html 轮询超时。v11 修复�
 窗口，不可烧）。v5-v11 设备实测烧的全部是主 annotation=product，逐一
 吻合（此前手册中"product 不可烧"的标注反了，特此更正）。
 
+**✅ v18：轮询活锁修复（600ms 门 + 终端态立即接管）+ part3 LBA 算术修正
+（v17 设备日志双实锤）**：
+1. **v17 活锁**：面板 1Hz 轮询使服务槽**永远 fresh**（年龄恒 <3000ms）；
+   点击"开始写入"时浏览器必须为并发 POST 开**新连接**（轮询占用池内
+   连接）→ 该 SYN 永远被 `stray SYN -- RST (slot fresh)`（日志 50+ 条）
+   → POST 永远进不来 = "写入无预期反馈"。
+2. **v18 = PA220_WEB_IDLE_ADOPT_MS 600**：仍长于页面加载突发间隔
+   (~100ms)（无 v16 风暴回归），又落在轮询 ~900ms 间隙内（点击第一次
+   重试即入）；**终端态槽（CLOSE_WAIT/CLOSING/LAST_ACK 半关闭僵尸）
+   立即接管**，不受年龄门限制（无可被抢占的活连接）。SYN_RECEIVED/
+   忙槽保护不变。TIME_WAIT 119/0（新增终端态立即接管用例）。
+3. **part3 LBA 修正（我的算术错误，设备日志 `lba=8004032` 实锤）**：
+   4,098,064,384B ÷ 512 = **8004032 = 0x7A2420**（此前误算 8007968=
+   0x7A3120，多 3936 扇区 ~1.97MB）。设备 MBR 与面板 plan（读 MBR）
+   一直正确（`lba=8004032`）；测试夹具原值 8004032 本就对，被我"改错"
+   现已恢复。**此前 CLI 写入 0x7A3120 偏入 part3 内部 ~1.97MB**（crc
+   写读自洽但不在分区起点，属良性废数据）。正确命令 =
+   `mmc write 0x20000000 0x7A2420 0x17138` / 读回同址。bootcmd 模板：
+   `mmc read 0x21000000 0x7A2420 0x17138 && bootoctlinux 0x21000000
+   numcores=4 endbootargs mem=0`。
+4. **自动启动（用户问题）**：bootcmd 在 web allowlist（env 页可改），
+   console 亦可直接：`setenv bootcmd 'mmc read 0x21000000 0x7A2420
+   0x17138 && bootoctlinux 0x21000000 numcores=4 endbootargs mem=0'` +
+   `setenv bootdelay 2` + `saveenv` + reset。bootdelay=5 现值可缩短。
+
 **✅ v17：年龄门接管（v16 设备日志实锤：投机并行连接互踩风暴）**：
 1. **v16 设备日志判读**：`supersedes slot (port X state 2)` 的 state 2 =
    **SYN_RECEIVED**——Chrome 开页时**投机并行开 2-6 条连接**，v16 的"新

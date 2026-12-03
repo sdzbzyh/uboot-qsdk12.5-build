@@ -204,6 +204,13 @@ int main(void)
      pa220_web_connection.remote_port == 49161);
  tw_inject(49161, 6102, 5000 + 0x10001 + 2, TCP_FLAG_ACK | TCP_FLAG_PSH,
            peer_mac);
+ /* v18: a terminal-state slot (half-closed zombie) adopts a foreign
+  * SYN immediately, regardless of the age gate -- nothing live can be
+  * preempted there. */
+ pa220_web_connection.state = TCP_CORE_CLOSE_WAIT;
+ tw_inject(49175, 6300, 0, TCP_FLAG_SYN, peer_mac);
+ TWC(pa220_web_connection.state == TCP_CORE_SYN_RECEIVED);
+ TWC(pa220_web_connection.remote_port == 49175);
 
  printf("WEB TIME_WAIT quarantine: %u checks, %u failures\n", tw_checks, tw_failures);
  return tw_failures ? 1 : 0;

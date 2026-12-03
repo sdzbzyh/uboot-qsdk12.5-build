@@ -35,13 +35,19 @@ DECLARE_GLOBAL_DATA_PTR;
  * only kill it after a long silence, and always with a RST so the
  * browser opens a fresh socket instead of reusing the dead one. */
 #define PA220_WEB_IDLE_GUARD_MS        30000U
-/* K8 v17: a foreign-port SYN may adopt the slot only after the slot
+/* K8 v18: a foreign-port SYN may adopt the slot only after the slot
  * has been silent this long.  Chrome opens speculative parallel
- * connections in bursts; adopting on sight (v16) preempted handshakes
- * and requests that were milliseconds old, RST-storming every
- * connection.  Genuine zombies (a browser-discarded keep-alive) are
- * stale by seconds; panel polling keeps live slots fresh at 1 Hz. */
-#define PA220_WEB_IDLE_ADOPT_MS        3000U
+ * connections in bursts (~100 ms apart during a page load); adopting
+ * on sight (v16) preempted handshakes, RST-storming every connection.
+ * v17's 3 s gate over-corrected: the 1 Hz panel polling keeps the
+ * serving slot permanently "fresh", so the click's POST -- which
+ * Chrome must put on a NEW connection while the poll occupies the
+ * pooled one -- was RST'd forever (the v17 livelock).  600 ms still
+ * outlasts the burst spacing but falls inside the ~900 ms idle gaps
+ * between polls, so a click gets in on the first or second retry.  A
+ * slot in a terminal state (half-closed zombie) adopts immediately
+ * regardless of age: nothing live can be preempted there. */
+#define PA220_WEB_IDLE_ADOPT_MS         600U
 #define PA220_WEB_WRITE_RETRY_MS       100U
 #define PA220_WEB_REQUEST_TIMEOUT_MS  10000U
 #define PA220_WEB_RX_CHUNK              TCP_CORE_MAX_MSS
@@ -3313,8 +3319,14 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 		if (view.source_port != pa220_web_connection.remote_port) {
 			if (view.flags == TCP_FLAG_SYN && !view.payload_len &&
 			    !busy &&
-			    (u32)(now - pa220_web_progress_ms) >=
-			    PA220_WEB_IDLE_ADOPT_MS) {
+			    ((u32)(now - pa220_web_progress_ms) >=
+				 PA220_WEB_IDLE_ADOPT_MS ||
+			    pa220_web_connection.state ==
+				 TCP_CORE_CLOSE_WAIT ||
+			    pa220_web_connection.state ==
+				 TCP_CORE_CLOSING ||
+			    pa220_web_connection.state ==
+				 TCP_CORE_LAST_ACK)) {
 				printf("[web] new SYN port %u supersedes stale "
 				       "slot (port %u state %d idle %ums) -- "
 				       "adopting, RST to old port\n",

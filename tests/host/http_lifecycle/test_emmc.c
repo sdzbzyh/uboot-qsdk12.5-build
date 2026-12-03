@@ -48,7 +48,7 @@ int pa220_host_storage_scan(struct pa220_partition_table *out)
  static const struct { u32 index; u64 start, sectors; u8 type, kind; } parts[] = {
   {1, 16, 3952, 0x83, PA220_PART_PRIMARY},
   {2, 3968, 8000064, 0x83, PA220_PART_PRIMARY},
-  {3, 8007968, 8000064, 0x83, PA220_PART_PRIMARY},
+  {3, 8004032, 8000064, 0x83, PA220_PART_PRIMARY},
   {5, 16004112, 24000048, 0x83, PA220_PART_LOGICAL},
   {6, 40004176, 8000048, 0x83, PA220_PART_LOGICAL},
   {7, 48004240, 3952, 0x82, PA220_PART_LOGICAL},
@@ -77,7 +77,7 @@ int pa220_host_storage_scan(struct pa220_partition_table *out)
 /* K8 device session: the plan targets part3 (factory sysroot slot 2);
  * the fake device maps that window so absolute LBAs land in the
  * ramdisk without 3.9 GiB of host memory. */
-#define EMMC_PART3_BASE 8007968ull
+#define EMMC_PART3_BASE 8004032ull
 #define EMMC_PART3_WINDOW 94528u
 static u8 ramdisk[EMMC_RAMDISK_SECTORS * 512];
 static unsigned long fk_block_write(int dev, unsigned long start,
@@ -385,7 +385,7 @@ int main(void)
  MCC(mc_contains("\"type\":\"ELF64\""));
  MCC(mc_contains("\"mode\":\"existing\""));
  MCC(mc_contains("\"target_partition\":3"));
- MCC(mc_contains("\"target_start_lba\":8007968"));
+ MCC(mc_contains("\"target_start_lba\":8004032"));
  MCC(mc_contains("\"repartition\":null"));
  /* ...and the writer armed silently (discoverable via /mmc/plan). */
  mc_set_wire("GET /mmc/plan HTTP/1.1\r\nHost: h\r\n\r\n", NULL, 0);
@@ -393,7 +393,7 @@ int main(void)
  MCC(mc_contains("\"mode\":\"mmc\""));
  MCC(mc_contains("\"target_flash\":\"mmc\""));
  MCC(mc_contains("\"target_partition\":3"));
- MCC(mc_contains("\"start_lba\":8007968"));
+ MCC(mc_contains("\"start_lba\":8004032"));
  MCC(mc_contains("\"payload_offset\":0"));
  MCC(mc_contains("\"payload_size\":327680"));
  MCC(mc_contains("\"chunk_bytes\":131072"));
