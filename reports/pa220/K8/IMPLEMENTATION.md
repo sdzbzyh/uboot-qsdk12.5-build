@@ -902,3 +902,25 @@ v27 未单独构建，随 c82f981e 在 run 47287839435 中首次构建（固件 
 **验证**：本机跑 pa220-p5-2c-octeon.yml 的全部 8 组测试，全部通过（http-lifecycle 含 FSDATA 73 checks 和 ptable-reject 21 checks；service-sanitized、timewait-sanitized、dhcpd-core、dhcpd-adapter、command-dispatch、cli-hooks、ubootenter）。改动文件编译零警告。
 
 **发布**：待用户把本分支快进到主线后触发构建，设备未验证。分区功能改由 P3 在装机流程里实现（设计见 reports/pa220/K9/REPARTITION-DESIGN，待写）。
+
+## v28c —— 刷写页面按 uBootKit 原版重做 + 全页面审查修复（用户 2026-12-04 要求）
+
+**方法**：新增 `tests/host/web-emu/`：把真实后端 cmd_pa220_web.c 接到真实 socket 上（假 eMMC/SPI/env/MAC），用无头 Chromium 逐页截图，并和上游 uBootKit（chenxin527 @ 9ce31573，同一套后端）并排对比；脚本点击每个按钮、跑完整的“上传 → 更新 / 更新并重启”流程。见该目录 README。
+
+**发现的问题和修复**：
+1. **刷写显示（firmware / uboot 页）**：main.js `render()` 会替换整个 body，原页面里的静态面板全部被销毁。页面脚本每秒轮询 plan，只要 plan 已武装就**自动开始写入**，并把 `#mmcApply` / `#ubootApply` 面板（另一个圆形进度、"Plan armed — window [page v26b]…" 文字）追加到 `.main` 底部，即原版卡片之外。完成后标题一直停在“正在刷写”，从不显示完成态。
+   - 修复：三个上传页改成和上游 `upload_html_handler` 一样的空壳（head + `<body onload='appInit("…")'>`）。新增 `apply.js`（ASSET_MAP 已登记），只包装 FileUploadComponent 的 `continue` / `showSuccess` 两个方法：`/result` 返回已武装的 install 后，在**原版卡片内**跑 plan → 令牌 → apply → 每块回读的循环。进度用卡片自带的 `#uploadProgress` 圆环（`#bar-circle --percent`），`#progressStatus` 显示 MiB。结束后按原版显示：`flashing.title.done` 加 `flashing.hint.done` 和转圈（重启），或者 `flashing.hint.continue` 加 `#resultSuccess`（不重启）。失败时进入 `#errorArea`。写入只能由用户点击触发，页面加载和轮询都不会触发。
+   - main.js：`continue()` 恢复成上游原文；`flashing.*` 四个文案（中英）恢复上游原文；删除已不再使用的 `uboot.apply.*` 9 个键（中英共 18 行）。现在 i18n 键集合与上游完全一致。与上游剩余的差异只有：侧边栏、reboot 用 POST、上传 status 0 时重试一次、备份 partTypes 增加 spi。
+2. **U-Boot“更新并重启”不会重启**：`/result` 忽略了 `auto_reboot`。修复：U-Boot 分支记录 `apply_reboot`，最后一块整窗 CRC 通过后才置 `reboot_pending`（和 eMMC 写入同一套约定）；done-replay 不会再次重启。测试 ub-11b。
+3. **加载 Initramfs 完全不能用**：
+   - 只接受 gzip/cpio，拒绝了项目实际提供的 OpenWrt initramfs-kernel（ELF64 大端 MIPS，`bootoctlinux` 加载的正是 ELF）；
+   - 启动命令被拼成 `0x… bootoctlinux …`，地址在前，不是可执行的命令。
+   - 修复：同时接受 MIPS 大端 ELF；命令改为设备验证过的 `bootoctlinux <loadaddr> numcores=4 endbootargs mem=0`。测试 ir-8（ELF64 MIPS）和 ir-9（x86 ELF 仍被拒）；原有断言改为检查 `bootoctlinux 0x` 前缀。
+4. **环境变量页的“添加”和“删除”**：`/env/list` 把未设置的可编辑变量也列成空行。结果“添加”任何允许的变量名都提示“已存在”，“删除”空行返回 400 `variable is not set`。修复：和上游 printenv 一样只列出已设置的变量（we-1 已更新）。
+5. **网页终端**（设备上大概率全部失效，未在设备上验证）：`/webterm/cmdlist` 用的是共享的 4 KiB 缓冲区，usage 也没有转义；命令一多 JSON 就被截断，main.js 的 `response.json()` 抛异常，之后每条命令都提示 unknown command。修复：改用独立的 16 KiB 缓冲区，usage 走 `json_string` 转义，放不下的条目整条丢弃，保证 JSON 始终合法。测试 wm-4b / wm-4c（host 端的 linker_lists.h shim 改为允许测试注入命令表）。
+6. **`pa220_web_json_string` 潜在 bug**：遇到控制字符时写成了 `n += json_append(...)`，而 json_append 返回的是新偏移，于是 n 翻倍，输出被破坏。改为 `n =`。（上面第 5 条的测试暴露了它。）
+7. **`/index.html` 返回 404**：上游可以访问，main.js 也把它映射为 sysinfo。现在作为 `/` 的别名提供。
+
+**审查中确认无问题的**：其余页面的静态布局与上游一致（只有配色不同）。所有按钮都有效果；“无效果”的几个分别是：打开文件选择框、聚焦输入框、切换主题属性、默认已全选。syslog 用长轮询，所以 networkidle 超时，上游也一样。
+
+**验证**：本机 8 组测试全部通过（http-lifecycle 包括：UBOOT 92、initramfs 45、WEBENV 111、WEBTERM-MAC 67、FSDATA 73、ptable-reject 21、EMMC 73）。改动文件编译零警告（cli-hooks 那 6 条 missing-initializer 是原有的，来自它自己生成的测试代码）。在模拟器 + 无头 Chromium 上，中英文各跑了一遍完整流程，四种组合全部符合原版显示：U-Boot 更新、U-Boot 更新并重启（校验后复位 1 次）、固件更新（不复位）、固件更新并重启（校验后复位 1 次）。initramfs 显示“启动成功”加转圈。fsdata 已重新生成，sha256 `34605c6c7d66022c…`。设备未验证。

@@ -20,7 +20,8 @@
 | 设备上实际运行的版本 | 未知（最后一次确认的是 v26b，crc 050ecafa） | 用户报告 |
 | v28 | 本机 8 组测试通过；未构建；**不可烧录**，已被 v28b 取代 | 用户报告 |
 | v28b | 删除 cdt、移除 ptable 直接写盘；本机 8 组测试通过；未构建 | 会话 8dd2788f 本机运行 |
-| 进度 | P1 ✅（e0ae5270 + afc4dc0d）；P2 ✅（v28b，待用户快进主线并触发构建）；下一步 P3 | git log |
+| v28c | 刷写页面按原版重做（apply.js，在卡片内显示进度）；U-Boot 自动重启、initramfs、env 添加/删除、网页终端 cmdlist、/index.html 修复；本机 8 组测试通过；未构建 | 会话 8dd2788f 本机运行 |
+| 进度 | P1 ✅（e0ae5270 + afc4dc0d）；P2 ✅（v28b）；页面审查 ✅（v28c，见 IMPLEMENTATION.md v28c 小节；待用户快进主线并触发构建）；下一步 P3 | git log |
 
 ## P1（最优先）：处理过时内容 —— ✅ 已完成
 目的：让后续会话不再被互相冲突的旧规则卡住。只改文档，不改代码。
@@ -61,7 +62,8 @@
 **需求：** 用户可以选择：① 是否重新分区；② 如何分区（分区数量、大小）；③ 把系统安装到哪个分区。
 
 **已有基础（只做规划，从未写盘）：**
-- firmware.html 上有 `installTarget` 下拉框，main.js 会把它作为 `target` 字段随 POST /result 提交；
+- （v28c 起）firmware.html 原有的 `installTarget` 下拉框从未真正显示过（main.js 重绘时被销毁），已随页面重做删除；main.js `continue()` 已恢复成上游原文，不再提交 `target`。后端 `/result` 仍然接受 `target` 字段（缺省为 part3）。P3 要在原版卡片里加选项，需要通过 apply.js 的包装来实现；
+- 模拟器 `tests/host/web-emu/` 可以用来在浏览器里端到端验证 P3 页面；
 - `/result` 支持 `mode=repartition` 和 `sizes` 字段；`pa220_web_build_repartition_table` 生成拟议的分区布局，响应里返回 `"repartition":{"proposed":true,…}`。
 
 **设计约束（写进设计文档）：**
@@ -83,6 +85,7 @@
 | — | c82f981e | 测试桩 cmd_tbl_s 的 usage 字段挪到 cmd 之后 | 47287839435 成功 → 45c07fbd / ef321026 | 未验证 |
 | v28 | 1bf96c92 | initramfs / ptable / cdt | 未构建 | 不可烧录，已被 v28b 取代 |
 | v28b | 见 git log（`fix(pa220): drop cdt, remove raw ptable write (v28b)`） | 删除 cdt；ptable/cdt 上传类型一律拒绝，不写盘 | 未构建 | 未验证 |
+| v28c | 见 git log（`fix(pa220): uBootKit flashing display + page audit fixes (v28c)`） | 刷写显示按原版；U-Boot 自动重启；initramfs ELF + 命令顺序；env 列表；cmdlist；/index.html | 未构建 | 未验证 |
 
 ## 3. 已知的坑（都已发生过）
 - main.js 会重绘页面，静态面板会被销毁。

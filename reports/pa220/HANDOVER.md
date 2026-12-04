@@ -71,7 +71,9 @@
 | **v27** | **cc366bf2**（文档 bdae0f19） | 未单独构建 | 未单独构建 | 圆形进度；uboot 页去掉自定义升级功能；设备验证：未验证 |
 | — | c82e78fc | 47282328535 失败（cli-hooks） | — | 网页终端 + MAC 管理；设备验证：— |
 | — | c82f981e / publish **45c07fbd** | **47287839435** 成功 | **ef321026dafeb1fb… / 1,548,392 / aa504280** | 测试桩 cmd_tbl_s 的 usage 字段挪到 cmd 之后；设备验证：未验证 |
-| v28 | 1bf96c92 | 未构建 | — | initramfs / ptable / cdt；设备验证：不可烧录，待 P2 |
+| v28 | 1bf96c92 | 未构建 | — | initramfs / ptable / cdt；设备验证：不可烧录，已被 v28b 取代 |
+| v28b | 2cb86388 | 未构建 | — | 删除 cdt；ptable/cdt 上传类型一律拒绝；设备验证：未验证 |
+| v28c | 见 git log（v28c） | 未构建 | — | 刷写显示按 uBootKit 原版重做（apply.js，进度在卡片内）；U-Boot 更新并重启生效；initramfs 接受 MIPS ELF，命令顺序修正；env 只列已设置变量；webterm cmdlist 不再截断；/index.html；详见 K8/IMPLEMENTATION.md v28c；设备验证：未验证 |
 
 v8–v18 的服务生命周期教训（静默丢弃→RST→年龄门→相位锁→状态不变式→显式提示）已收敛进 v20/v21，与本根因无关，细节见 IMPLEMENTATION.md。
 
