@@ -28,7 +28,7 @@
 | 设备上实际运行的 U-Boot | 未知（v28c 未烧录、未验证） | — |
 | 设备 eMMC 状态 | 未重新分区（出厂 8 分区，见 HANDOVER §1）；OpenWrt initramfs-kernel 原始镜像在 p3 | 用户报告 |
 | 设备 bootcmd | `mmc read 0x21000000 0x7A21c0 0x17138 && bootoctlinux 0x21000000 numcores=4 endbootargs mem=0` | 用户报告 |
-| 进度 | P1 ✅；P2 ✅（v28b）；页面重做 + 全页面审查 ✅（v28c，已构建）；P3-0 ✅（并入 v28c）；**下一步 P3-1** | git log |
+| 进度 | P1 ✅；P2 ✅（v28b）；页面重做 + 全页面审查 ✅（v28c，已构建）；P3-0 ✅（并入 v28c）；P3-1/P3-2 ✅（后端 `/repart/plan`、`/repart/apply`，host 测试，未上设备）；**下一步 P3-3** | git log |
 
 ## 2. v28c 包含什么（详见 IMPLEMENTATION.md v28c 小节）
 - firmware / uboot / initramfs 页改为 uBootKit 原版空壳；`apply.js` 在原版卡片内完成 plan → 令牌 → apply，圆形进度，原版完成态。写入只由用户点击触发。
@@ -45,9 +45,10 @@
   5. 环境变量页添加 / 删除；网页终端输入 `help`。
 
 ## 3. 下一步：P3（重分区与目标分区）
-- 设计：`reports/pa220/K9/REPARTITION-DESIGN.md`（r2）。用户已授权“酌情编写”。§7 中只剩 Q6（p1 是否一律保留，默认保留）和可选的 EBR 读回，都不阻塞。
+- 设计：`reports/pa220/K9/REPARTITION-DESIGN.md`（**r3**）。用户已授权“酌情编写”。Q6 已答复：不保留 p1，恢复出厂 = 整盘备份写回（§8，新需求，分段上传，设计中）。
+- 已完成 P3-1/P3-2：`cmd_pa220_web.c` 中 `pa220_web_repart_*`；测试 `tests/host/http_lifecycle/test_repart.c`（已加入 `run.sh`，75 项）。`/result` 的 part2 保护改为“实时表里还有起点 3968 的分区才拒绝”（`pa220_web_factory_p2_present`）。
 - 关键事实（r2 新增）：原作者（sdzbzyh/pa220-openwrt）的持久化安装把 root 写死为 `/dev/mmcblk0p2`（内核 cmdline 以 `-` 开头，替换 U-Boot 参数），并要求“没有 p3”。这和保留 part2 冲突，而且需要 mkfs，U-Boot 做不到。所以 P3 做的是“原始镜像写入用户选择的分区 + 按 LBA 引导 + 可选的受保护重分区”；持久化安装仍走“加载 Initramfs → pa220-install”。
-- 顺序：P3-1 纯函数（布局 → MBR/EBR）+ 单元测试 → P3-2 `/repart/plan`、`/repart/apply` → P3-3 `/result` 扩展 + `set_bootcmd` → P3-4 模拟器真实 MBR → P3-5 页面 → P3-6 构建 + 设备清单。每步跑 8 组测试后推送。
+- 顺序：~~P3-1~~ → ~~P3-2~~ → P3-3 `/result` 扩展 + `set_bootcmd` → P3-4 模拟器真实 MBR → P3-5 页面 → P3-6 构建 + 设备清单 → R-1..R-4 整盘写回。每步跑 8 组测试后推送。
 
 ## 4. 版本谱系（v24 之后）
 | 版本 | 提交 | 内容 | CI / 固件 | 设备验证 |

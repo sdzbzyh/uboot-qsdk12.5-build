@@ -393,6 +393,11 @@ struct pa220_web_form_fields {
 	/* K7.5(C): /uboot/apply gated write fields. */
 	char confirm[40];
 	char offset[24];
+	/* P3: /repart/plan fields. */
+	char region[8];
+	char sizes[96];
+	char types[64];
+	char allow_p2[8];
 	/* K8.5: /env/set|unset|reset fields. */
 	char ename[32];
 	char evalue[256];
@@ -641,6 +646,18 @@ static void pa220_web_parse_form_fields(const u8 *body, u32 len,
 		} else if (!memcmp(fn, "target", 6) && fn[6] == '"') {
 			dest = f->target;
 			dest_cap = sizeof(f->target);
+		} else if (!memcmp(fn, "region", 6) && fn[6] == '"') {
+			dest = f->region;
+			dest_cap = sizeof(f->region);
+		} else if (!memcmp(fn, "sizes", 5) && fn[5] == '"') {
+			dest = f->sizes;
+			dest_cap = sizeof(f->sizes);
+		} else if (!memcmp(fn, "types", 5) && fn[5] == '"') {
+			dest = f->types;
+			dest_cap = sizeof(f->types);
+		} else if (!memcmp(fn, "allow_p2", 8) && fn[8] == '"') {
+			dest = f->allow_p2;
+			dest_cap = sizeof(f->allow_p2);
 		} else if (!memcmp(fn, "start", 5) && fn[5] == '"') {
 			dest = f->start;
 			dest_cap = sizeof(f->start);
@@ -1596,6 +1613,647 @@ static int pa220_web_build_initramfs_result(void)
 						 pa220_web_json_buf, n);
 }
 
+/* ==================================================================
+ * P3: repartition (reports/pa220/K9/REPARTITION-DESIGN.md).
+ *
+ * POST /repart/plan builds the new MBR (+ EBR chain for logical
+ * partitions) in RAM and validates it by parsing the planned sectors
+ * overlaid on the live disk with the same pa220_partition_scan() the
+ * inventory uses -- the parsed result is the "proposed" table shown to
+ * the user.  Nothing is written.
+ *
+ * POST /repart/apply (confirm token) re-checks that the live table is
+ * unchanged, writes the EBR chain last-to-first, then LBA 0 (the commit
+ * point: before it the old table is still the valid one), then wipes a
+ * converted GPT, reading every sector back.  Finally the disk is
+ * rescanned and must equal the proposed table exactly.
+ *
+ * Regions (what is kept, where the new partitions start):
+ *   1  p1-p3 kept; new partitions start where p3 ends.
+ *   2  p1-p2 kept; the first new partition starts where p2 ends (the
+ *      factory p3 start, so an LBA-based bootcmd stays valid).
+ *   3  whole disk from LBA 2048 (part2 and p1 released; needs
+ *      allow_p2=1).  A GPT (or stale GPT headers) is wiped.
+ * LBA 0 bytes 0..445 (boot code, disk signature) are always preserved.
+ * ================================================================== */
+#define PA220_WEB_REPART_MAX_NEW 8u
+#define PA220_WEB_REPART_ALIGN 2048ULL
+#define PA220_WEB_GPT_SECTORS 33ULL
+
+struct pa220_web_repart_plan {
+	u8 valid;
+	u8 applied;
+	u8 region;
+	u8 gpt_wipe;
+	u32 ebr_count;
+	u64 capacity;
+	u64 ebr_lba[PA220_WEB_REPART_MAX_NEW];
+	char token[24];
+	struct pa220_partition_table before;
+	struct pa220_partition_table proposed;
+};
+static struct pa220_web_repart_plan pa220_web_repart;
+static union {
+	u8 b[512];
+	u64 align;
+} pa220_web_repart_mbr;
+static union {
+	u8 b[PA220_WEB_REPART_MAX_NEW][512];
+	u64 align;
+} pa220_web_repart_ebr;
+static union {
+	u8 b[512];
+	u64 align;
+} pa220_web_repart_io;
+
+static u64 pa220_web_repart_align(u64 v)
+{
+	return (v + PA220_WEB_REPART_ALIGN - 1ULL) / PA220_WEB_REPART_ALIGN *
+	       PA220_WEB_REPART_ALIGN;
+}
+
+static void pa220_web_put_le32(u8 *p, u32 v)
+{
+	p[0] = (u8)v;
+	p[1] = (u8)(v >> 8);
+	p[2] = (u8)(v >> 16);
+	p[3] = (u8)(v >> 24);
+}
+
+/* One MBR/EBR entry; CHS fields carry the "use LBA" marker. */
+static void pa220_web_repart_entry(u8 *e, u8 type, u64 start, u64 sectors)
+{
+	memset(e, 0, 16);
+	e[1] = 0xfe;
+	e[2] = 0xff;
+	e[3] = 0xff;
+	e[4] = type;
+	e[5] = 0xfe;
+	e[6] = 0xff;
+	e[7] = 0xff;
+	pa220_web_put_le32(e + 8, (u32)start);
+	pa220_web_put_le32(e + 12, (u32)sectors);
+}
+
+struct pa220_web_repart_reader {
+	block_dev_desc_t *d;
+	int overlay;
+};
+
+/* Sector reader for pa220_partition_scan(); with overlay set, the
+ * planned sectors shadow the disk (the plan is parsed before writing). */
+static int pa220_web_repart_read(void *ctx, uint64_t lba,
+				 uint8_t sector[512])
+{
+	struct pa220_web_repart_reader *r = ctx;
+	u32 i;
+
+	if (r->overlay) {
+		if (lba == 0) {
+			memcpy(sector, pa220_web_repart_mbr.b, 512);
+			return 0;
+		}
+		for (i = 0; i < pa220_web_repart.ebr_count; i++) {
+			if (lba == pa220_web_repart.ebr_lba[i]) {
+				memcpy(sector, pa220_web_repart_ebr.b[i], 512);
+				return 0;
+			}
+		}
+		if (pa220_web_repart.gpt_wipe &&
+		    (lba <= PA220_WEB_GPT_SECTORS ||
+		     lba >= pa220_web_repart.capacity -
+			    PA220_WEB_GPT_SECTORS)) {
+			memset(sector, 0, 512);
+			return 0;
+		}
+	}
+	if (!r->d || lba >= (uint64_t)r->d->lba ||
+	    r->d->block_read(r->d->dev, (lbaint_t)lba, 1,
+			     pa220_web_repart_io.b) != 1)
+		return -1;
+	memcpy(sector, pa220_web_repart_io.b, 512);
+	return 0;
+}
+
+static int pa220_web_repart_scan(int overlay,
+				 struct pa220_partition_table *out)
+{
+	struct pa220_web_repart_reader r;
+
+	r.d = pa220_web_mmc_dev();
+	r.overlay = overlay;
+	if (!r.d || r.d->blksz != 512 || !r.d->block_read || !r.d->lba) {
+		memset(out, 0, sizeof(*out));
+		out->status = PA220_PT_IO;
+		return -1;
+	}
+	return pa220_partition_scan(pa220_web_repart_read, &r,
+				    (uint64_t)r.d->lba, out);
+}
+
+/* Same status, format and partition list (order included). */
+static int pa220_web_repart_same(const struct pa220_partition_table *a,
+				 const struct pa220_partition_table *b)
+{
+	u32 i;
+
+	if (a->status != b->status || a->format != b->format ||
+	    a->count != b->count || a->capacity != b->capacity)
+		return 0;
+	for (i = 0; i < a->count && i < PA220_PART_MAX; i++) {
+		const struct pa220_partition *x = &a->parts[i];
+		const struct pa220_partition *y = &b->parts[i];
+
+		if (x->index != y->index || x->kind != y->kind ||
+		    x->type != y->type || x->start_lba != y->start_lba ||
+		    x->sectors != y->sectors)
+			return 0;
+	}
+	return 1;
+}
+
+static const struct pa220_partition *pa220_web_repart_find(
+	const struct pa220_partition_table *t, u32 index, u8 kind)
+{
+	u32 i;
+
+	for (i = 0; i < t->count && i < PA220_PART_MAX; i++)
+		if (t->parts[i].index == index && t->parts[i].kind == kind)
+			return &t->parts[i];
+	return NULL;
+}
+
+/* Comma separated list: decimal (sizes, MiB) or hex (types). */
+static int pa220_web_repart_list(const char *s, u64 *vals, u32 max,
+				 u32 *count, int hex)
+{
+	u32 n = 0;
+
+	*count = 0;
+	if (!*s)
+		return 0;
+	for (;;) {
+		u64 v = 0;
+		u32 digits = 0;
+
+		for (;;) {
+			int d;
+
+			if (*s >= '0' && *s <= '9')
+				d = *s - '0';
+			else if (hex && *s >= 'a' && *s <= 'f')
+				d = *s - 'a' + 10;
+			else if (hex && *s >= 'A' && *s <= 'F')
+				d = *s - 'A' + 10;
+			else
+				break;
+			v = v * (hex ? 16ULL : 10ULL) + (u64)d;
+			if (++digits > 9)
+				return -1;
+			s++;
+		}
+		if (!digits || n >= max)
+			return -1;
+		vals[n++] = v;
+		if (!*s)
+			break;
+		if (*s != ',')
+			return -1;
+		s++;
+	}
+	*count = n;
+	return 0;
+}
+
+static int pa220_web_repart_is_gpt_header(block_dev_desc_t *d, u64 lba)
+{
+	if (lba >= (u64)d->lba ||
+	    d->block_read(d->dev, (lbaint_t)lba, 1,
+			  pa220_web_repart_io.b) != 1)
+		return 0;
+	return !memcmp(pa220_web_repart_io.b, "EFI PART", 8);
+}
+
+/* Build the plan into pa220_web_repart*; NULL on success, else the
+ * user-facing reason.  live = the current table (any status). */
+static const char *pa220_web_repart_build(
+	const struct pa220_web_form_fields *f,
+	const struct pa220_partition_table *live, block_dev_desc_t *d)
+{
+	u64 mib[PA220_WEB_REPART_MAX_NEW], type[PA220_WEB_REPART_MAX_NEW];
+	u64 dstart[PA220_WEB_REPART_MAX_NEW], dsec[PA220_WEB_REPART_MAX_NEW];
+	u64 cap, cursor, keep_end = 0, ext_start = 0, start, sectors;
+	u32 n, nt, keep, slots, prim, logical, i, crc;
+	u8 *m = pa220_web_repart_mbr.b;
+	int region;
+
+	memset(&pa220_web_repart, 0, sizeof(pa220_web_repart));
+	if (!f->region[0] || f->region[1] || f->region[0] < '1' ||
+	    f->region[0] > '3')
+		return "region must be 1, 2 or 3";
+	region = f->region[0] - '0';
+	if (region == 3 && strcmp(f->allow_p2, "1"))
+		return "region 3 overwrites part2: allow_p2=1 is required";
+	if (pa220_web_repart_list(f->sizes, mib, PA220_WEB_REPART_MAX_NEW,
+				  &n, 0) || !n)
+		return "sizes: 1 to 8 comma separated MiB values";
+	if (pa220_web_repart_list(f->types, type, PA220_WEB_REPART_MAX_NEW,
+				  &nt, 1))
+		return "types: comma separated hex partition types";
+	if (nt && nt != n)
+		return "types must list one type per partition";
+	for (i = 0; i < n; i++) {
+		if (!nt)
+			type[i] = 0x83;
+		if (type[i] != 0x83 && type[i] != 0x82)
+			return "only types 83 (Linux) and 82 (swap)";
+		if (!mib[i] && i + 1 != n)
+			return "0 (rest of the disk) is only valid last";
+	}
+	cap = (u64)d->lba;
+	if (cap > 0xffffffffULL)
+		return "disk too large for an MBR table";
+	if (d->block_read(d->dev, 0, 1, pa220_web_repart_io.b) != 1)
+		return "cannot read LBA 0";
+	memcpy(m, pa220_web_repart_io.b, 512);
+	if (m[510] != 0x55 || m[511] != 0xaa)
+		memset(m, 0, 446); /* no valid sector 0: no boot code */
+	memset(m + 446, 0, 64);
+	m[510] = 0x55;
+	m[511] = 0xaa;
+
+	keep = region == 1 ? 3u : (region == 2 ? 2u : 0u);
+	if (keep) {
+		if (live->status != PA220_PT_OK ||
+		    live->format != PA220_PT_DOS_MBR)
+			return "regions 1 and 2 need a readable MBR table";
+		for (i = 1; i <= keep; i++) {
+			const struct pa220_partition *p =
+				pa220_web_repart_find(live, i,
+						      PA220_PART_PRIMARY);
+			if (!p)
+				return "a partition to keep is missing";
+			if (p->start_lba + p->sectors > keep_end)
+				keep_end = p->start_lba + p->sectors;
+			/* kept entries are copied byte for byte */
+			memcpy(m + 446 + 16 * (i - 1),
+			       pa220_web_repart_io.b + 446 + 16 * (i - 1), 16);
+		}
+		cursor = keep_end;
+	} else {
+		cursor = PA220_WEB_REPART_ALIGN;
+		pa220_web_repart.gpt_wipe = (u8)(
+			pa220_web_repart_io.b[450] == 0xee ||
+			pa220_web_repart_is_gpt_header(d, 1) ||
+			pa220_web_repart_is_gpt_header(d, cap - 1ULL));
+	}
+	slots = 4u - keep;
+	prim = n <= slots ? n : slots - 1u;
+	logical = n - prim;
+
+	for (i = 0; i < prim; i++) {
+		start = (i == 0 && keep) ? cursor :
+			pa220_web_repart_align(cursor);
+		if (start >= cap)
+			return "the layout does not fit on the disk";
+		sectors = mib[i] ? mib[i] * 2048ULL : cap - start;
+		if (sectors < PA220_WEB_REPART_ALIGN || start + sectors > cap)
+			return "the layout does not fit on the disk";
+		pa220_web_repart_entry(m + 446 + 16 * (keep + i),
+				       (u8)type[i], start, sectors);
+		cursor = start + sectors;
+	}
+	for (i = 0; i < logical; i++) {
+		u64 ebr;
+
+		if (i == 0)
+			ext_start = (prim == 0 && keep) ? cursor :
+				    pa220_web_repart_align(cursor);
+		ebr = i == 0 ? ext_start : pa220_web_repart_align(cursor);
+		start = pa220_web_repart_align(ebr + 1ULL);
+		if (start >= cap)
+			return "the layout does not fit on the disk";
+		sectors = mib[prim + i] ? mib[prim + i] * 2048ULL :
+			  cap - start;
+		if (sectors < PA220_WEB_REPART_ALIGN || start + sectors > cap)
+			return "the layout does not fit on the disk";
+		if (pa220_web_repart.gpt_wipe &&
+		    ebr >= cap - PA220_WEB_GPT_SECTORS)
+			return "the layout does not fit on the disk";
+		pa220_web_repart.ebr_lba[i] = ebr;
+		dstart[i] = start;
+		dsec[i] = sectors;
+		cursor = start + sectors;
+	}
+	if (logical) {
+		pa220_web_repart_entry(m + 446 + 16 * 3, 0x05, ext_start,
+				       cursor - ext_start);
+		for (i = 0; i < logical; i++) {
+			u8 *e = pa220_web_repart_ebr.b[i];
+			u64 ebr = pa220_web_repart.ebr_lba[i];
+
+			memset(e, 0, 512);
+			pa220_web_repart_entry(e + 446, (u8)type[prim + i],
+					       dstart[i] - ebr, dsec[i]);
+			if (i + 1 < logical) {
+				u64 next = pa220_web_repart.ebr_lba[i + 1];
+
+				pa220_web_repart_entry(e + 462, 0x05,
+					next - ext_start,
+					dstart[i + 1] + dsec[i + 1] - next);
+			}
+			e[510] = 0x55;
+			e[511] = 0xaa;
+		}
+	}
+	pa220_web_repart.ebr_count = logical;
+	pa220_web_repart.capacity = cap;
+	pa220_web_repart.region = (u8)region;
+
+	/* The planned sectors must parse back into exactly this layout. */
+	if (pa220_web_repart_scan(1, &pa220_web_repart.proposed) ||
+	    pa220_web_repart.proposed.status != PA220_PT_OK ||
+	    pa220_web_repart.proposed.count != keep + n)
+		return "the planned table failed validation";
+
+	crc = pa220_web_crc32(0, m, 512);
+	for (i = 0; i < logical; i++) {
+		crc = pa220_web_crc32(crc, pa220_web_repart_ebr.b[i], 512);
+		crc = pa220_web_crc32(crc,
+			(const u8 *)&pa220_web_repart.ebr_lba[i], 8);
+	}
+	crc = pa220_web_crc32(crc, &pa220_web_repart.gpt_wipe, 1);
+	crc = pa220_web_crc32(crc, &pa220_web_repart.region, 1);
+	sprintf(pa220_web_repart.token, "REPART-%08x", crc);
+	pa220_web_repart.before = *live;
+	pa220_web_repart.valid = 1;
+	return NULL;
+}
+
+static u32 pa220_web_repart_json_table(u32 n, const char *key,
+				       const struct pa220_partition_table *t)
+{
+	u32 i;
+
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  ",\"%s\":[", key);
+	for (i = 0; t->status == PA220_PT_OK && i < t->count &&
+		    i < PA220_PART_MAX; i++) {
+		const struct pa220_partition *p = &t->parts[i];
+
+		n = pa220_web_json_append(pa220_web_json_buf,
+			sizeof(pa220_web_json_buf), n,
+			"%s{\"index\":%u,\"kind\":\"%s\",\"type\":\"0x%02x\","
+			"\"start_lba\":%llu,\"sectors\":%llu}",
+			i ? "," : "", p->index,
+			p->kind == PA220_PART_PRIMARY ? "PRIMARY" :
+			p->kind == PA220_PART_LOGICAL ? "LOGICAL" : "GPT",
+			p->type, (unsigned long long)p->start_lba,
+			(unsigned long long)p->sectors);
+	}
+	return pa220_web_json_append(pa220_web_json_buf,
+				     sizeof(pa220_web_json_buf), n, "]");
+}
+
+static int pa220_web_repart_respond(u32 n)
+{
+	if (n >= sizeof(pa220_web_json_buf) - 1)
+		return pa220_web_build_fail_json("unknown",
+						 "response too large");
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 pa220_web_json_buf, n);
+}
+
+static const char *pa220_web_repart_format_name(
+	const struct pa220_partition_table *t)
+{
+	if (t->status != PA220_PT_OK)
+		return t->status == PA220_PT_UNKNOWN ? "none" : "unreadable";
+	return t->format == PA220_PT_GPT ? "GPT" : "DOS/MBR";
+}
+
+/* POST /repart/plan: build + validate the new table; nothing written. */
+static int pa220_web_build_repart_plan(void)
+{
+	struct pa220_web_form_fields fields;
+	static struct pa220_partition_table live;
+	block_dev_desc_t *d;
+	const char *err;
+	u32 n = 0, i, first;
+
+	pa220_web_parse_form_fields(pa220_web_result_capture,
+				    pa220_web_upload_received, &fields);
+	d = pa220_web_mmc_dev();
+	if (!d || d->blksz != 512 || !d->block_read || !d->block_write ||
+	    !d->lba)
+		return pa220_web_build_fail_json("storage_unavailable",
+						 "eMMC not available");
+	if (pa220_web_repart_scan(0, &live) && live.status == PA220_PT_IO)
+		return pa220_web_build_fail_json("storage_unavailable",
+						 "partition table unreadable");
+	err = pa220_web_repart_build(&fields, &live, d);
+	if (err) {
+		memset(&pa220_web_repart, 0, sizeof(pa220_web_repart));
+		printf("[web] repart plan refused: %s\n", err);
+		return pa220_web_build_fail_json("invalid_layout", err);
+	}
+	printf("[web] repart plan: region %u, %u partitions, %u ebr, "
+	       "gpt_wipe=%u confirm=%s\n", pa220_web_repart.region,
+	       pa220_web_repart.proposed.count, pa220_web_repart.ebr_count,
+	       pa220_web_repart.gpt_wipe, pa220_web_repart.token);
+	n = pa220_web_json_append(pa220_web_json_buf,
+		sizeof(pa220_web_json_buf), n,
+		"{\"status\":\"success\",\"info\":{\"region\":%u,"
+		"\"capacity_sectors\":%llu,\"format\":\"%s\"",
+		pa220_web_repart.region,
+		(unsigned long long)pa220_web_repart.capacity,
+		pa220_web_repart_format_name(&live));
+	n = pa220_web_repart_json_table(n, "current", &live);
+	n = pa220_web_repart_json_table(n, "proposed",
+					&pa220_web_repart.proposed);
+	/* Current partitions that do not survive unchanged. */
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  ",\"affected\":[");
+	first = 1;
+	for (i = 0; live.status == PA220_PT_OK && i < live.count &&
+		    i < PA220_PART_MAX; i++) {
+		const struct pa220_partition *p = &live.parts[i];
+		const struct pa220_partition *q =
+			pa220_web_repart_find(&pa220_web_repart.proposed,
+					      p->index, p->kind);
+
+		if (q && q->start_lba == p->start_lba &&
+		    q->sectors == p->sectors && q->type == p->type)
+			continue;
+		n = pa220_web_json_append(pa220_web_json_buf,
+					  sizeof(pa220_web_json_buf), n,
+					  "%s%u", first ? "" : ",", p->index);
+		first = 0;
+	}
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  "],\"writes\":[{\"lba\":0,\"what\":\"mbr\"}");
+	for (i = 0; i < pa220_web_repart.ebr_count; i++)
+		n = pa220_web_json_append(pa220_web_json_buf,
+			sizeof(pa220_web_json_buf), n,
+			",{\"lba\":%llu,\"what\":\"ebr\"}",
+			(unsigned long long)pa220_web_repart.ebr_lba[i]);
+	n = pa220_web_json_append(pa220_web_json_buf,
+		sizeof(pa220_web_json_buf), n,
+		"],\"gpt_wipe\":%u,\"min_target_sectors\":%u,"
+		"\"confirm\":\"%s\"}}",
+		pa220_web_repart.gpt_wipe,
+		pa220_web_install_valid ?
+		(pa220_web_install_bytes + 511u) / 512u : 0u,
+		pa220_web_repart.token);
+	return pa220_web_repart_respond(n);
+}
+
+/* Write one sector and read it back byte for byte. */
+static int pa220_web_repart_write_verify(block_dev_desc_t *d, u64 lba,
+					 const u8 *data)
+{
+	memcpy(pa220_web_repart_io.b, data, 512);
+	if (d->block_write(d->dev, (lbaint_t)lba, 1,
+			   pa220_web_repart_io.b) != 1)
+		return -1;
+	memset(pa220_web_repart_io.b, 0xa5, 512);
+	if (d->block_read(d->dev, (lbaint_t)lba, 1,
+			  pa220_web_repart_io.b) != 1 ||
+	    memcmp(pa220_web_repart_io.b, data, 512))
+		return -2;
+	return 0;
+}
+
+/* The factory PAN-OS rollback slot (part2 at its factory LBA range) is
+ * still in the live table.  Once a confirmed region-3 repartition has
+ * replaced it, its sectors belong to the new layout. */
+static int pa220_web_factory_p2_present(void)
+{
+	static struct pa220_partition_table t;
+	u32 i;
+
+	if (pa220_web_repart_scan(0, &t) || t.status != PA220_PT_OK)
+		return 1; /* unknown: stay protective */
+	for (i = 0; i < t.count && i < PA220_PART_MAX; i++)
+		if (t.parts[i].start_lba == PA220_WEB_P2_START_LBA)
+			return 1;
+	return 0;
+}
+
+static int pa220_web_repart_applied_response(int replay)
+{
+	u32 n = 0;
+
+	n = pa220_web_json_append(pa220_web_json_buf,
+		sizeof(pa220_web_json_buf), n,
+		"{\"status\":\"success\",\"info\":{\"verified\":1,"
+		"\"replay\":%u,\"region\":%u,\"p2_released\":%u",
+		(u32)replay, pa220_web_repart.region,
+		(u32)!pa220_web_factory_p2_present());
+	n = pa220_web_repart_json_table(n, "table",
+					&pa220_web_repart.proposed);
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, "}}");
+	return pa220_web_repart_respond(n);
+}
+
+/* POST /repart/apply: write the planned table (token-gated). */
+static int pa220_web_build_repart_apply(void)
+{
+	static const u8 zero[512];
+	struct pa220_web_form_fields fields;
+	static struct pa220_partition_table now;
+	block_dev_desc_t *d;
+	char msg[96];
+	u64 lba;
+	u32 i;
+	int rc;
+
+	pa220_web_parse_form_fields(pa220_web_result_capture,
+				    pa220_web_upload_received, &fields);
+	printf("[web] repart apply: recv confirm=%s\n",
+	       fields.confirm[0] ? fields.confirm : "<empty>");
+	d = pa220_web_mmc_dev();
+	if (!d || d->blksz != 512 || !d->block_read || !d->block_write)
+		return pa220_web_apply_fail("repart", "storage_unavailable",
+					    "eMMC not available");
+	if (pa220_web_repart.applied && fields.confirm[0] &&
+	    !strcmp(fields.confirm, pa220_web_repart.token)) {
+		/* the done response was lost: confirm, never rewrite */
+		if (!pa220_web_repart_scan(0, &now) &&
+		    pa220_web_repart_same(&now, &pa220_web_repart.proposed))
+			return pa220_web_repart_applied_response(1);
+		return pa220_web_apply_fail("repart", "table_changed",
+			"the table changed after it was written");
+	}
+	if (!pa220_web_repart.valid)
+		return pa220_web_apply_fail("repart", "not_planned",
+					    "no repartition plan");
+	if (strcmp(fields.confirm, pa220_web_repart.token))
+		return pa220_web_apply_fail("repart", "confirm_mismatch",
+			"type the confirm token exactly as shown");
+	pa220_web_repart_scan(0, &now);
+	if (!pa220_web_repart_same(&now, &pa220_web_repart.before) ||
+	    (u64)d->lba != pa220_web_repart.capacity) {
+		pa220_web_repart.valid = 0;
+		return pa220_web_apply_fail("repart", "table_changed",
+			"the partition table changed since planning");
+	}
+	pa220_web_repart.valid = 0; /* one shot, whatever happens next */
+	/* EBR chain first (unreferenced until LBA 0 points at it). */
+	for (i = pa220_web_repart.ebr_count; i-- > 0;) {
+		lba = pa220_web_repart.ebr_lba[i];
+		rc = pa220_web_repart_write_verify(d, lba,
+						   pa220_web_repart_ebr.b[i]);
+		if (rc) {
+			sprintf(msg, "ebr lba %llu %s; old table unchanged",
+				(unsigned long long)lba,
+				rc == -1 ? "write failed" : "read-back differs");
+			return pa220_web_apply_fail("repart",
+				rc == -1 ? "write_failed" : "verify_failed", msg);
+		}
+		printf("[web] repart: ebr lba=%llu ok\n",
+		       (unsigned long long)lba);
+	}
+	/* Commit point. */
+	rc = pa220_web_repart_write_verify(d, 0, pa220_web_repart_mbr.b);
+	if (rc)
+		return pa220_web_apply_fail("repart",
+			rc == -1 ? "write_failed" : "verify_failed",
+			"LBA 0 write failed: the partition table is in an "
+			"unknown state, plan again");
+	printf("[web] repart: mbr committed\n");
+	if (pa220_web_repart.gpt_wipe) {
+		for (lba = 1; lba <= PA220_WEB_GPT_SECTORS; lba++)
+			if (pa220_web_repart_write_verify(d, lba, zero))
+				return pa220_web_apply_fail("repart",
+					"write_failed",
+					"MBR written; GPT wipe failed");
+		for (lba = pa220_web_repart.capacity - PA220_WEB_GPT_SECTORS;
+		     lba < pa220_web_repart.capacity; lba++)
+			if (pa220_web_repart_write_verify(d, lba, zero))
+				return pa220_web_apply_fail("repart",
+					"write_failed",
+					"MBR written; GPT wipe failed");
+		printf("[web] repart: gpt headers wiped\n");
+	}
+	if (pa220_web_repart_scan(0, &now) ||
+	    !pa220_web_repart_same(&now, &pa220_web_repart.proposed))
+		return pa220_web_apply_fail("repart", "verify_failed",
+			"the rescanned table differs from the plan");
+	/* Any armed image plan used the old table's LBAs. */
+	pa220_web_mmc_armed = 0;
+	pa220_web_mmc_done_ok = 0;
+	pa220_web_repart.applied = 1;
+	printf("[web] repart: table verified (%u partitions)\n",
+	       pa220_web_repart.proposed.count);
+	return pa220_web_repart_applied_response(0);
+}
+
 /* POST /result: uBootKit continue-step contract carrying the PA-220 dry-run
  * install plan.  Parses the captured form fields, re-validates the uploaded
  * image, scans the live inventory and runs the manifest-gated planner.
@@ -1716,7 +2374,7 @@ static int pa220_web_build_result_response(void)
 	 * repartition flow, whatever partition number the form names. */
 	if (plan.items[0].target_start_lba < PA220_WEB_P2_END_LBA &&
 	    plan.items[0].target_start_lba + plan.items[0].target_sectors >
-	    PA220_WEB_P2_START_LBA) {
+	    PA220_WEB_P2_START_LBA && pa220_web_factory_p2_present()) {
 		printf("[web] result refused: target p%u overlaps factory part2\n",
 		       plan.items[0].partition_index);
 		return pa220_web_build_fail_json("unknown",
@@ -2717,6 +3375,20 @@ static int pa220_web_upload_begin(const struct http_request *q)
 		pa220_web_upload_base = pa220_web_result_capture;
 		return 0;
 	}
+	/* P3: POST /repart/plan and /repart/apply carry small forms. */
+	if ((pa220_web_request_uri_len(q) == 12 &&
+	     !memcmp(q->uri, "/repart/plan", 12)) ||
+	    (pa220_web_request_uri_len(q) == 13 &&
+	     !memcmp(q->uri, "/repart/apply", 13))) {
+		if (memcmp(q->method, "POST", 4) || q->method[4])
+			return 0; /* the dispatcher answers 405 */
+		pa220_web_upload_active = 2;
+		pa220_web_upload_extract_boundary(q);
+		if (cl > PA220_WEB_RESULT_CAPTURE_MAX)
+			return -1; /* 413: form capture overflow */
+		pa220_web_upload_base = pa220_web_result_capture;
+		return 0;
+	}
 	/* K8 v27: POST /webterm/exec carries the small "cmd" form field;
 	 * the command runs after the drain. */
 	if (pa220_web_request_uri_len(q) == 13 &&
@@ -3669,6 +4341,22 @@ static int pa220_web_build_request_response(void)
 			return pa220_web_build_method_error(q, 405);
 		}
 		if (pa220_web_build_mmc_apply())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	/* P3: repartition plan / gated apply. */
+	if ((uri_len == 12 && !memcmp(q->uri, "/repart/plan", 12)) ||
+	    (uri_len == 13 && !memcmp(q->uri, "/repart/apply", 13))) {
+		int plan = uri_len == 12;
+
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /repart/%s rejected: method not POST\n",
+			       plan ? "plan" : "apply");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (plan ? pa220_web_build_repart_plan() :
+			   pa220_web_build_repart_apply())
 			return pa220_web_build_error_response();
 		return 0;
 	}
