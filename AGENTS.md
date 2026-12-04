@@ -1,70 +1,37 @@
-# Repository Agent Instructions
+# Repository Agent Instructions（2026-12-04 重写，取代旧版）
 
-These instructions apply to every assistant session working in this repository. Read this file before making changes.
+本文件是本仓库唯一现行的 AI 会话规则。`doc/`、`reports/` 下的其他文档都是**历史资料**，其中的“不得 / 必须 / 禁止”只对当时的阶段有效，不再自动生效；仍然有效的规则已收录在本文件中。
 
-## GitHub and local Debian workflow
+## 入口
+1. 先读本文件，再读 `reports/pa220/K8/` 下最新的 RESUME 接续文档（扩展名 md），按其中的优先级执行。
+2. 需要背景时，按需检索 HANDOVER / IMPLEMENTATION / 历史文档，不要通读。
 
-The canonical shared state is the GitHub repository `sdzbzyh/uboot-qsdk12.5-build`, branch `feature/pa220-ubootkit-web`. Do not assume the local Debian checkout is synchronized with GitHub.
+## 分支与发布
+- 主线：`arena/c9552be4-uboot-qsdk12-5-build`。各会话只提交、推送**自己的** `arena/<id>` 分支（`git push origin HEAD` 在远端新建同名分支是正常现象），由用户快进同步到主线。
+- 不强制推送；不用 `git reset --hard`、`git clean -fd`；不合并 PR #1。
+- 只暂存本次改动的文件，不用 `git add -A`。
+- 推送后用 `git ls-remote` 确认远端等于本地 HEAD。本地提交不等于已发布。
+- 固件构建：`gh workflow run pa220-p5-2c-octeon.yml -R sdzbzyh/uboot-qsdk12.5-build --ref <分支>`。推送不会自动触发构建。CI 成功后会自动把可烧录固件提交回该分支（`artifacts/pa220/builds/latest/`）。
 
-### Before every GitHub write
+## 防循环
+- 需要核实时直接调用工具，最多一次。不要在思考里反复确认“要不要查”。查不到就标“未验证”，继续往下做。
+- 同一动作失败 2 次：停止，把原始错误贴给用户，等用户决定。
+- 规则之间出现冲突时：不要自行权衡，直接问用户。
 
-1. Fetch/read the current remote branch HEAD immediately before writing.
-2. Preserve unrelated commits and working-tree changes. Never force-push.
-3. After writing, read the changed file(s) back from GitHub and verify their contents and the resulting branch state.
-4. If another session advances the branch during the operation, fetch again and reconcile; do not overwrite it.
+## 读取限制
+- 超过 200 KB 的文件不整篇读取，只用 grep/head 检索。包括：`*.har`、`*.log`、`*.pcapng`、`*disassembly*`、`PA220-Test/`、`reports/**/evidence/`、`artifacts/`。
+- `u-boot/net/pa220_fsdata.c` 是由 `scripts/generate-pa220-fsdata.py` 生成的，不要阅读；看差异只用 `--stat`。
+- 给用户的命令里，文件扩展名放进变量（如 `SH=.sh`），避免聊天界面把文件名改写成链接。
 
-### Preferred way to publish local Debian results
+## 工程规则（现行）
+- 后端只改 `u-boot/common/cmd_pa220_web.c`。构建时它会被直接复制，覆盖补丁结果，因此补丁 0018 是多余的。
+- C89/GNU89，GCC 零警告（隐式声明视为错误）。串口插桩每个事件一行，以 `[web]` 为前缀。
+- 改页面资源（`assets/pa220-fsdata/`）后必须重新生成 pa220_fsdata.c。
+- `main.js` 是 uBootKit 原版前端，除了让侧边栏与原版对齐，不做修改。它的 `appInit` 会用 `body.innerHTML` 重绘页面，页面里的静态面板必须能在活的 DOM 中重建（参考 ensureApplyPanel）。
+- 刷写进度一律用 uBootKit 圆形进度（`.bar-circle` + `--percent`），不加线性进度条。
+- 推送前跑 `pa220-p5-2c-octeon.yml` 里的全部 8 组测试：http-lifecycle、service-sanitized、timewait-sanitized、dhcpd-core、dhcpd-adapter、command-dispatch、cli-hooks、ubootenter。
 
-When a task requires execution in the Debian environment, make the command save its source, logs, and evidence directly under the designated repository path (normally `reports/pa220/<phase>/`). If the local checkout has a valid `origin` and the intended branch, the command should stage only the exact generated files, commit them, and attempt a normal push. Never stage the whole working tree indiscriminately.
-
-If a normal push is rejected as non-fast-forward:
-
-1. Do not force-push, reset, discard, or recreate the local commit. The local commit is preserved.
-2. Fetch the intended branch:
-   ```sh
-   git fetch origin feature/pa220-ubootkit-web
-   ```
-3. Inspect the local commit and working tree. If rebase is blocked because untracked local files would be overwritten by files present in the remote commit, preserve only those colliding untracked files outside the checkout, retaining their relative paths. Use a unique backup directory under `/tmp`; for example:
-   ```sh
-   BACKUP="/tmp/pa220-p5-rebase-backup-<local-commit>"
-   mkdir -p "$BACKUP"
-   # For each exact conflicting untracked path:
-   mkdir -p "$BACKUP/$(dirname "$path")"
-   mv "$path" "$BACKUP/$path"
-   ```
-   Do not delete these files, do not move unrelated files, and do not assume that a whole directory is safe to move.
-4. Rebase the preserved local commit onto the fetched remote branch:
-   ```sh
-   git rebase origin/feature/pa220-ubootkit-web
-   ```
-5. Only if rebase succeeds, push normally:
-   ```sh
-   git push origin HEAD:refs/heads/feature/pa220-ubootkit-web
-   ```
-6. Keep the backup until the resulting remote files have been checked. Do not copy old colliding files over newer remote-tracked versions. If rebase conflicts or fails for any reason, stop and inspect the state; do not run destructive cleanup or force-push.
-7. Verify the push by reading the exact resulting files and current branch HEAD from GitHub. A local commit or successful local file creation is not proof of remote publication.
-
-### Proven recovery sequence (2026-11-20)
-
-The following sequence successfully published local commit `537087c2`:
-
-- Normal push was rejected because GitHub had advanced to `a37608b6`.
-- `git fetch origin feature/pa220-ubootkit-web` retrieved the newer remote commit.
-- Rebase initially stopped because four untracked local files collided with paths now tracked remotely:
-  - `patches/pa220/0002-pa220-board-clock-readonly-diagnostics.patch`
-  - `reports/pa220/P5-1A.3/11-host-harness-inspection.txt`
-  - `reports/pa220/P5-1A.3/12-host-stub-details.txt`
-  - `reports/pa220/P5-1A.3/16-host-protocol-verification.txt`
-- Those exact files were moved, not deleted, to `/tmp/pa220-p5-rebase-backup-537087c2/`, preserving relative paths.
-- Rebase onto `origin/feature/pa220-ubootkit-web` then succeeded, followed by a normal non-forced push.
-- GitHub branch subsequently advanced to `534b76d537d69a4bbc686ca1cd34338a14e5991e`.
-
-This is a proven recovery procedure, not a command to move the same paths blindly in future sessions. First inspect the actual current branch, untracked paths, and exact rebase error; back up only files that truly collide.
-
-## Safety rules for shell commands
-
-- Avoid `exit`, `exec`-replacing-shell patterns, and `set -e` in interactive user terminal instructions; prior commands using them caused terminal sessions to close unexpectedly.
-- Preserve diagnostic output and failure state. Use explicit conditional branches rather than terminating the interactive shell.
-- Never use `git reset --hard`, `git clean -fd`, or force-push as a shortcut.
-- Do not ask the user to manually inspect, copy, or upload repository files when GitHub integration can read or write them directly.
-- Never claim that a local file has been published until GitHub confirms it.
+## 设备安全（现行）
+- 任何持久化写入（eMMC / SPI / EEPROM）都必须走 plan → 确认令牌 → apply → 回读校验，并由用户在页面上明确触发。不得在 `/result` 当场写入。
+- eMMC part2（出厂 sysroot，LBA 3968 起）是回滚通道，除非用户在重分区流程中明确选择，否则不得写入。
+- SPI 里 U-Boot 区域是 `0x250000 + 0x180000`。写入不得越过这个窗口。
