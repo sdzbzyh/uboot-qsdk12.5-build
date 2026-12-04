@@ -1,0 +1,115 @@
+U-Boot 2013.07 (Build time: Dec 04 2026 - 01:50:06)
+
+Octeon unique ID: 020000710919f31e0597
+Using DRAM size from environment: 8192 MBytes
+Board: Palo Alto Networks PA-220 (SDK U-Boot)
+PA220 board revision major:1, minor:1, serial #: 012801031163
+OCTEON CN7130-AAP pass 1.2, Core clock: 1000 MHz, IO clock: 500 MHz, DDR clock: 800 MHz (1600 Mhz DDR)
+Base DRAM address used by u-boot: 0x20e000000, size: 0x2000000
+DRAM: 8 GiB
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+CPLD:  version 7, reg 5 = 0x00, reg d = 0x31 (cfg 0x300a0001b04 tim 0x406780014d690100)
+Configuring DLM0 for QSGMII/QSGMII
+MMC:   Octeon MMC/SD0: 0
+Net:   octeth0, octeth1, octeth2, octeth3, octeth4, octeth5, octeth6, octeth7, octrgmii0 [PRIME]
+Type the command 'usb start' to scan for USB storage devices.
+
+Hit any key to stop autoboot:  5 Node 0 Interface 0 has 4 ports (QSGMII)
+Node 0 Interface 1 has 4 ports (QSGMII)
+Node 0 Interface 2 has 4 ports (NPI)
+Node 0 Interface 3 has 4 ports (LOOP)
+Node 0 Interface 4 has 1 ports (AGL)
+pa220 ubootenter: listening on MGT octrgmii0 UDP 37541 for UBOOT:ABORT
+octrgmii0: Down (port 24) (AGL)
+ 0 
+pa220 ubootenter: window closed (autoboot aborted by UBOOT:ABORT)
+pa-220# octrgmii0: Up 1000 Mbps Full duplex (port 24) (AGL)
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] new SYN port 1322 supersedes slot (port 1321 state 6 served 1) -- adopting, RST to old port
+[web] stray segment port 1321 state 2 flags 0x14 len 0 -- RST
+[web] new SYN port 1324 -- pending (slot state 2 served 0 req 0 ready 0 rxpend 0)
+[web] new SYN port 1328 -- pending (slot state 2 served 0 req 0 ready 0 rxpend 0)
+[web] new SYN port 1332 -- pending (slot state 3 served 0 req 0 ready 0 rxpend 0)
+[web] new SYN port 1336 -- pending (slot state 3 served 0 req 0 ready 0 rxpend 0)
+[web] stray segment port 1349 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 1351 -- pending (slot state 2 served 0 req 0 ready 0 rxpend 0)
+[web] new SYN port 1354 -- pending (slot state 2 served 0 req 0 ready 0 rxpend 0)
+[web] stray segment port 1354 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 1710 -- pending (slot state 2 served 0 req 0 ready 0 rxpend 0)
+[web] new SYN port 1714 -- pending (slot state 2 served 0 req 0 ready 0 rxpend 0)
+[web] new SYN port 2089 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] stray segment port 2089 state 3 flags 0x02 len 0 -- RST
+[web] uboot plan armed total=1542184 confirm=APPLY-050ecafa
+[web] uboot apply: recv confirm=APPLY-050ecafa offset=0x0
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] uboot apply off=0 chunk=65536
+[web] uboot apply: recv confirm=APPLY-050ecafa offset=0x10000
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] uboot apply off=65536 chunk=65536
+[web] uboot apply: recv confirm=APPLY-050ecafa offset=0x20000
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] uboot apply off=131072 chunk=65536
+[web] uboot apply: recv confirm=APPLY-050ecafa offset=0x30000
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] uboot apply off=196608 chunk=65536
+[web] uboot apply: recv confirm=APPLY-050ecafa offset=0x40000
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] uboot apply off=262144 chunk=65536
+[web] uboot apply: recv confirm=APPLY-050ecafa offset=0x50000
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] uboot apply off=327680 chunk=65536
+[web] uboot apply: recv confirm=APPLY-050ecafa offset=0x60000
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] uboot apply off=393216 chunk=65536
+[web] uboot apply: recv confirm=APPLY-050ecafa offset=0x70000
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] uboot apply off=458752 chunk=65536
+[web] uboot apply: recv confirm=APPLY-050ecafa offset=0x80000
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] uboot apply off=524288 chunk=65536
+[web] uboot apply: recv confirm=APPLY-050ecafa offset=0x90000
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] uboot apply off=589824 chunk=65536
+[web] uboot apply: recv confirm=APPLY-050ecafa offset=0xa0000
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] uboot apply off=655360 chunk=65536
+[web] uboot apply: recv confirm=APPLY-050ecafa offset=0xb0000
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] uboot apply off=720896 chunk=65536
+[web] uboot apply: recv confirm=APPLY-050ecafa offset=0xc0000
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] uboot apply off=786432 chunk=65536
+[web] uboot apply: recv confirm=APPLY-050ecafa offset=0xd0000
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] uboot apply off=851968 chunk=65536
+[web] uboot apply: recv confirm=APPLY-050ecafa offset=0xe0000
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] uboot apply off=917504 chunk=65536
+[web] uboot apply: recv confirm=APPLY-050ecafa offset=0xf0000
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] uboot apply off=983040 chunk=65536
+[web] uboot apply: recv confirm=APPLY-050ecafa offset=0x100000
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] uboot apply off=1048576 chunk=65536
+[web] uboot apply: recv confirm=APPLY-050ecafa offset=0x110000
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] uboot apply off=1114112 chunk=65536
+[web] uboot apply: recv confirm=APPLY-050ecafa offset=0x120000
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] uboot apply off=1179648 chunk=65536
+[web] uboot apply: recv confirm=APPLY-050ecafa offset=0x130000
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] uboot apply off=1245184 chunk=65536
+[web] uboot apply: recv confirm=APPLY-050ecafa offset=0x140000
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] uboot apply off=1310720 chunk=65536
+[web] uboot apply: recv confirm=APPLY-050ecafa offset=0x150000
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] uboot apply off=1376256 chunk=65536
+[web] uboot apply: recv confirm=APPLY-050ecafa offset=0x160000
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] uboot apply off=1441792 chunk=65536
+[web] uboot apply: recv confirm=APPLY-050ecafa offset=0x170000
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] uboot apply off=1507328 chunk=34856 final
+[web] uboot window verified crc=050ecafa
