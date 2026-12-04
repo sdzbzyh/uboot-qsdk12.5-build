@@ -80,6 +80,7 @@
 | **v25** | **69f2d1d5** + 文档 16240d5d / publish **40882218** | **47095841912** | **38d923cb8f4e9b35 / 1,540,488 (0x178188) / 623970ec** | 四缺陷修复（§4b）：假完成提示、写速度 bulk erase、guard 刷窗+done 幂等 replay、network 端点 |
 | **v26** | **3d557c7d** + 文档 7765cec5 / publish **bbc5607a** | **47136089174** | **aa960d72dc34a57a / 1,541,256 (0x178488) / 4f8abc1d** | 两缺陷再修（§4c）：写路径 512KiB 对齐 staging+擦除组 collateral+计时插桩；uboot 页 armed 自动开写 |
 | **v26b** | **4100fd2b** / publish **5089d0a1** | **47246377594** | **48af5f653874fb41… / 1,542,184 (0x178828) / 50ecafa** | v26 设备复测（§4d）：缺陷①确认修复；缺陷②根因=main.js 重渲染销毁 #ubootApply 面板→v26b ensureApplyPanel+token 前置+空 token 守卫+页面版本标记；jsdom 仿真验证 |
+| **v27** | **cc366bf2**（待发布） | 待触发 | 待构建 | 长期 UI 约束落地（§7）：所有页面刷写进度统一 uBootKit 圆形进度；/uboot.html 去自定义升级功能、沿用 uBootKit 逻辑；host 全回归+jsdom 仿真绿 |
 
 v8–v18 的服务生命周期教训（静默丢弃→RST→年龄门→相位锁→状态不变式→显式提示）已收敛进 v20/v21，与本根因无关，细节见 IMPLEMENTATION.md。
 

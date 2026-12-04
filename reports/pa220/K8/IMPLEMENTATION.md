@@ -835,3 +835,46 @@ uboot.html + mock server 的 /uboot/plan、/uboot/apply 契约）：armed 后自
 **待办**：v26b 已构建发布——CI **47246377594 GREEN**，publish **5089d0a1**，
 BIN **48af5f653874fb41… / 1,542,184 (0x178828) / crc32 50ecafa**（+928 B vs v26）。
 烧录后设备复测；烧前硬刷新页面确认 `[page v26b]`。
+
+## v27 —— 长期 UI 约束落地（用户 2026-12-04 裁定，v27 起生效）
+
+**输入**：用户裁定两条**长期 UI 约束**（适用 /uboot.html、/firmware.html
+及后续新增页面），并批准 v26 线告一段落、进入 v27 落实：
+
+1. **任何页面不得使用额外进度条**；刷写进度显示一律用 **uBootKit 圆形
+   进度**（`.bar-circle` + `--percent` CSS 变量，见 main.js
+   FileUploadComponent / updateProgress，CSS 见 style.css 的
+   `.bar-circle`/`::before`/`::after`）。
+2. **/uboot.html 去掉升级功能**（确认门禁、应用按钮、线性进度条），
+   **沿用 uBootKit 页面逻辑**（统一上传管理器、armed 自动开写、圆形
+   进度）。服务端 /uboot/plan + /uboot/apply 契约不变。
+
+**改动**（commit 71abc2f0，重生成 fsdata sha256=0b59016e…）：
+
+- **firmware.html**（三处）：静态标记、ensureApplyPanel 重建字符串中的
+  线性条（`backup-progress-bar-wrapper`/`mmcBarFill`）→ 圆形进度
+  `mmcBarCircle`（`.bar-circle` + `--percent: 0`，配 `progress-status`
+  文本）；applyChunks 中 `$("mmcBarFill").style.width = pct+"%"` →
+  `$("mmcBarCircle").style.setProperty("--percent", pct)`。
+- **uboot.html**：静态 #ubootApply 面板删除确认门禁输入、应用按钮、
+  线性条，改为计划信息 + 圆形进度（`ubootBarCircle`）+ 进度文本 +
+  状态；删除 `onApplyClick`（无按钮可绑）；`ensureApplyPanel` 重建
+  字符串同步精简；`showPanel` 删除 `ubootConfirm` 预填（token 不再
+  展示/转录，页面不再承担门禁）；`pollPlan` 非 armed 分支的面板隐藏
+  逻辑简化（不再判 `ubootConfirm`）；`applyChunks` 的
+  `$("ubootBarFill").style.width` → `$("ubootBarCircle").style
+  .setProperty("--percent", pct)`；`PAGE_VERSION` 版本标记随升级
+  功能一并清理（计划行不再带 `[page …]`）。
+- **uboot-sim 探针**：改为验证圆形进度元素存在（`bar_circle=YES`）、
+  `confirm_input=removed`，断言适配新页面。
+
+**验证**：host 全回归 8 套件 PASS（FSDATA 68 checks、UBOOT 79、
+EMMC 73、WEBENV 108、BACKUP 40、UPLOAD 45 等 0 失败）；browser-sim
+uboot-sim PASS（armed 后 24/24 块自动开写、0 空 0 错、
+`bar_circle=YES`、`confirm_input=removed`），mmc 仿真走通（142 次
+apply）。
+
+**发布**：CI 构建需先合并 PR #1（将 pa220-p5-2c-octeon.yml 引入
+main，解决 workflow_dispatch 422——该 workflow 只在 arena 分支，
+GitHub 只为默认分支上的 workflow 注册触发器）。合并后对 arena 分支
+workflow_dispatch 触发构建与 BIN 发布，谱系回填后更新本节。
