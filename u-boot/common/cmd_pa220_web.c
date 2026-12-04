@@ -1120,7 +1120,7 @@ static int pa220_web_build_uboot_apply(void)
 /* ================= K8: eMMC install writer =================
  * The /result dry-run plan stays read-only by contract; arming only
  * records state.  Writing happens exclusively through POST /mmc/apply,
- * one 128 KiB chunk per call, each call re-checking the literal token
+ * one 512 KiB chunk per call (v26), each call re-checking the literal token
  * the plan handed out and verifying the chunk by readback; the final
  * call CRC-checks the whole written region.  The first device-side run
  * stays under the DECISIONS.md:274 per-item authorisation protocol. */

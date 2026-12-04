@@ -187,6 +187,42 @@ payload 尾后组内 64 扇区 0xff。
 
 ---
 
+## 4d. v26 设备复测结果（2026-12-04，com16_v26.log + 192.168.1.1_v26.har）
+
+**缺陷①（写速度）：设备确认修复。** 串口实测（eMMC 48MiB 镜像）：
+
+- `mmc region erase lba=8004032 sectors=94520` → `mmc region erased (110ms)`
+- `mmc head collateral saved lba=8003584 sectors=448` → 擦后 `mmc head collateral restored`
+- **93 块全部走完**（92×512KiB 满块 + 尾块 159,608B=312 扇区），每块
+  `write=14~15ms verify=16~17ms`（≈35MB/s；v25 为 2.65s/128KiB ≈ 48KB/s，
+  **提速 ~700 倍**）——判别式结论：v25 慢因确为未对齐逐扇区 bounce 路径，
+  512KiB 对齐 staging 修复成立
+- `mmc region verified crc=5b58e78e` + 尾后 `replay done -- plan already complete`（幂等 replay 生效）
+
+**缺陷②（uboot 页）：v26 未修好，根因与修复（v26b）如下。** 设备实测：
+`/uboot/plan` 139 次（12 次 not_armed + 127 次 armed 410B），`/uboot/apply`
+**127 次全部 `confirm=<empty>` 被拒**，0 次成功写入。v26 页面逻辑在隔离复查
+下正确（host 套件全绿），但设备上跑的页面在运行时被破坏：
+
+- **根因**：`uboot.html` 的 `<body onload="appInit('uboot')">` 触发 main.js
+  重渲染 `document.body.innerHTML`，**静态 `#ubootApply` 面板被销毁**——
+  这是 v24 在 firmware.html 修过的同款缺陷（ensureApplyPanel），uboot 页
+  从未修。面板缺失 → `showPanel()` 第一句 `if (!panel) return` 提前返回，
+  **token 永不赋值** → `pollPlan` 每次武装轮询都重触发 `applyChunks()`，
+  以空 confirm 连发 127 次（与 HAR 1:1 交替、offset 恒 0x0 完全吻合）。
+- **v26b 修复**（uboot.html，fsdata 已重生成）：
+  1. `ensureApplyPanel()`：面板缺失时在 live DOM 重建 `#ubootApply`
+     （含进度条/状态行）并重绑按钮——照 firmware.html v24 修复同款；
+  2. token/windowSize 在面板检查**之前**落位（面板缺失也不丢 token）；
+  3. `applyChunks(token)` 显式传 token + 空 token 守卫（拒绝空发）；
+  4. `PAGE_VERSION="v26b"` 版本标记（计划行可见，便于设备取证核对页面版本）。
+- **仿真验证**（tests/host/browser-sim/uboot-sim.js，jsdom 跑真实页面）：
+  armed 后自动开写，24/24 块走完，服务端收到的 confirm **全为
+  `APPLY-4f8abc1d`、0 空 0 错**，面板显示 `[page v26b]`、状态
+  "U-Boot written and verified"。**需新 BIN 烧录后设备复测**（§7.4）。
+
+---
+
 ## 5. 烧录与 v24 复测程序
 
 ### 5.1 产物取证（烧前必做）
@@ -223,7 +259,7 @@ reset
 [web] mmc region erased (XXms)                                          ← erase 完成
 [web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x0                 ← ★决胜行：自动开写
 [web] mmc apply off=0 chunk=524288 lba=8004032 write=XXms verify=XXms   ← ★v26：每块计时判别行
-…（v26 起 94520 扇区=92×512KiB 满块 + 尾块 328 扇区=167,936B；offset 步长 0x80000）
+…（v26 起 94520 扇区=92×512KiB 满块 + 尾块 312 扇区=159,744B；offset 步长 0x80000）
 [web] mmc region verified crc=5b58e78e                                  ← 全区回读 CRC 通过
 [web] auto_reboot: reset follows once the apply response drains         ← 勾选自动重启时
 ```
@@ -270,12 +306,19 @@ bootoctlinux 0x21000000 numcores=4 endbootargs mem=0
 
 ## 7. 剩余待办（优先级序）
 
-1. **v26 设备复测**（§5.3 判据：每块 write/verify 计时拆分、collateral 行、uboot 页自动开写）——本交接的第一件事。
+1. ~~v26 设备复测~~ → **已完成（2026-12-04，§4d）**：缺陷①写速度设备确认修复
+   （14~15ms/512KiB）；缺陷②uboot 页未修好（面板被 main.js 重渲染销毁→空
+   confirm 127 次），v26b 修复已落地并仿真验证，**待新 BIN 设备复测**。
 2. **part3 闭环**（§6）。
 3. **自动启动**：verified 后设备目前停串口等手动引导。落地方式（二选一）：
    控制台 `setenv bootcmd 'mmc read 0x21000000 0x7A2420 0x17138 && bootoctlinux 0x21000000 numcores=4 endbootargs mem=0'` + `setenv bootdelay 3` + `saveenv`；
    或并入 env 页能力（env 页代码已实现，见下）。
-4. **U-Boot 页 web 升级**（`/uboot/plan`→`/uboot/apply`，写 SPI custom 区）：v26 已修页面缺陷（armed 自动开写）+ v25 幂等 replay + guard 刷窗；armed→verified 需设备走通一次；串口判据 `uboot apply: recv …` / `uboot window verified crc=…`；成功后 `sf read 0x20010000 0x250000 <len>` + crc32 对账。
+4. **U-Boot 页 web 升级**（`/uboot/plan`→`/uboot/apply`，写 SPI custom 区）：
+   v26b 已修根因（ensureApplyPanel 重建被 main.js 销毁的面板 + token 前置落位 +
+   空 token 守卫 + 页面版本标记，§4d）+ v25 幂等 replay + guard 刷窗；
+   armed→verified 需**新 BIN** 设备走通一次；串口判据 `uboot apply: recv …` /
+   `uboot window verified crc=…`；成功后 `sf read 0x20010000 0x250000 <len>` + crc32 对账。
+   **烧前务必硬刷新页面（Ctrl+F5）**，确认计划行含 `[page v26b]`。
 5. **env 编辑页面**：~~未做~~ → **代码已实现**（main.js envManager + 7 个 /env/* 端点，WEBENV 套件覆盖），设备端随 v25 复测确认即可。
 6. **装机选项收尾**：installTarget 选择器已 populated；"是否重分区"分支的服务端实现（repartition 字段已在 /result 契约里，`"repartition":null` 现值=不重分区）需设备验证。
 7. K9 发布报告（K8 关闭判据见 IMPLEMENTATION.md 末尾）。

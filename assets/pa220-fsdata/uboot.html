@@ -110,6 +110,11 @@
 
 <script>
 (function () {
+    /* v26b: page version marker -- visible in the plan line and the DOM so a
+     * device session can tell which page build actually ran (a stale cached
+     * page was the v26 retest failure: it posted /uboot/apply with an empty
+     * confirm 127 times; the shipped page always carries the armed token). */
+    var PAGE_VERSION = "v26b";
     var applyState = { armed: false, token: "", windowSize: 0, busy: false };
 
     function $(id) { return document.getElementById(id); }
@@ -120,14 +125,70 @@
         if (el) el.textContent = t(key) + (extra ? " " + extra : "");
     }
 
+    /* v26b: main.js's appInit('uboot') re-renders document.body and
+     * destroys the static #ubootApply panel (the same defect class v24
+     * fixed on the firmware page with ensureApplyPanel).  Without the
+     * panel, showPanel() returned before latching the token and the
+     * auto-start posted /uboot/apply with an empty confirm on every
+     * armed poll (127 refusals in the v26 device retest).  Rebuild the
+     * panel in the live post-render DOM on demand and rebind the button. */
+    function onApplyClick() {
+        if (applyState.busy || !applyState.armed) return;
+        if ($("ubootConfirm").value.trim() !== applyState.token) {
+            setStatus("uboot.apply.fail",
+                      t("uboot.apply.confirm_mismatch"));
+            return;
+        }
+        applyState.finished = false;
+        applyChunks(applyState.token);
+    }
+
+    function ensureApplyPanel() {
+        if ($("ubootApply")) return;
+        var host = document.querySelector(".main") || document.body;
+        if (!host) return;
+        var wrap = document.createElement("div");
+        wrap.innerHTML =
+            '<div id="ubootApply" style="display: none;">' +
+            '<div id="ubootPlanInfo" class="result-info"></div>' +
+            '<div class="form-row form-row-2">' +
+            '<div class="field">' +
+            '<label for="ubootConfirm" data-i18n="uboot.apply.token"></label>' +
+            '<input id="ubootConfirm" class="field-control" type="text"' +
+            ' autocomplete="off" spellcheck="false"></div>' +
+            '<div class="field">' +
+            '<label for="ubootApplyBtn">&nbsp;</label>' +
+            '<button type="button" id="ubootApplyBtn" class="button"' +
+            ' data-i18n="uboot.apply.start"></button></div></div>' +
+            '<div class="backup-progress-bar-wrapper">' +
+            '<div class="backup-progress-bar-track">' +
+            '<div class="backup-progress-bar-fill" id="ubootBarFill"' +
+            ' style="width: 0%;"></div></div>' +
+            '<span class="backup-progress-bar-text" id="ubootBarText">0%' +
+            '</span></div>' +
+            '<div id="ubootStatus" class="result-info"></div></div>';
+        host.appendChild(wrap.firstChild);
+        var btn = $("ubootApplyBtn");
+        if (btn) {
+            if (typeof t === "function")
+                btn.textContent = t("uboot.apply.start");
+            btn.addEventListener("click", onApplyClick);
+        }
+    }
+
     function showPanel(info) {
-        var panel = $("ubootApply");
-        if (!panel) return;
+        ensureApplyPanel();
+        /* Record the plan state BEFORE the panel check: the token must be
+         * latched even if the panel element is missing from the DOM (stale
+         * page / partial render), so the auto-start below never posts an
+         * empty confirm. */
         applyState.armed = true;
         applyState.token = info.install.confirm;
         applyState.windowSize = info.install.window_size;
+        var panel = $("ubootApply");
+        if (!panel) return;
         $("ubootPlanInfo").textContent =
-            t("uboot.apply.ready") + " [" +
+            t("uboot.apply.ready") + " [page " + PAGE_VERSION + "] [" +
             hex(info.install.window_base) + " +" + hex(info.install.window_size) +
             "] RAM CRC " + info.install.ram_crc +
             " · " + t("uboot.apply.token") + " " + info.install.confirm;
@@ -155,8 +216,13 @@
                      * v25 device session logged 22 armed /uboot/plan
                      * polls and zero /uboot/apply calls: waiting for
                      * the button broke the flow the firmware page
-                     * already automated). */
-                    if (!applyState.finished) applyChunks();
+                     * already automated).  The token is passed
+                     * explicitly and the empty-token case is refused:
+                     * the v26 retest showed a stale page posting
+                     * /uboot/apply with an empty confirm on every poll
+                     * (127 refusals), which this guard makes impossible. */
+                    if (!applyState.finished && applyState.token)
+                        applyChunks(applyState.token);
                 }
             } else if (!applyState.busy) {
                 applyState.armed = false;
@@ -170,13 +236,20 @@
         }).catch(function () {});
     }
 
-    function applyChunks() {
+    function applyChunks(token) {
         var offset = 0, tries = 0;
+        var confirm = token || applyState.token;
 
+        /* Never post without the literal token: an empty confirm is
+         * always refused by the server and only spams the serial log. */
+        if (!confirm) {
+            setStatus("uboot.apply.fail", "no confirm token");
+            return;
+        }
         applyState.busy = true;
         function step() {
             var fd = new FormData();
-            fd.append("confirm", applyState.token);
+            fd.append("confirm", confirm);
             fd.append("offset", hex(offset));
             fetch("/uboot/apply", { method: "POST", body: fd })
                 .then(function (r) { return r.json(); })
@@ -222,19 +295,9 @@
     }
 
     window.addEventListener("load", function () {
-        var btn = $("ubootApplyBtn");
-        if (btn) {
-            btn.addEventListener("click", function () {
-                if (applyState.busy || !applyState.armed) return;
-                if ($("ubootConfirm").value.trim() !== applyState.token) {
-                    setStatus("uboot.apply.fail",
-                              t("uboot.apply.confirm_mismatch"));
-                    return;
-                }
-                applyState.finished = false;
-                applyChunks();
-            });
-        }
+        /* The static panel may already be gone (main.js re-render); make
+         * sure it exists and the button is bound before polling starts. */
+        ensureApplyPanel();
         setInterval(pollPlan, 1000);
     });
 })();

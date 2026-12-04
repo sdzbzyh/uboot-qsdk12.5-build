@@ -750,7 +750,7 @@ payload_offset/payload_size/payload_crc/ram_crc/applied/confirm 与 JS 期望逐
 ### 修复（本轮 commit，全套件绿）
 
 1. **cmd_pa220_web.c 写路径**：
-   - `PA220_WEB_MMC_CHUNK_SECTORS` 256u→**1024u**（512KiB；写调用 96→48 次。
+   - `PA220_WEB_MMC_CHUNK_SECTORS` 256u→**1024u**（512KiB；写调用 370→93 次。
      1MiB 否决：按 2.65s/128KiB 外推最坏块 ~22s，逼近 30s TCP idle guard）；
    - `pa220_web_mmc_stage` **512KiB 8 字节对齐 union**：整块 memcpy+尾零填充→
      **单次 block_write**（消逐扇区 bounce 路径）；
@@ -790,3 +790,47 @@ payload_offset/payload_size/payload_crc/ram_crc/applied/confirm 与 JS 期望逐
 |---|---|---|
 | 几十~几百 ms | v25 慢因=未对齐逐扇区写路径，修复成立 | 收速度数据，走 part3 闭环 |
 | 仍 ~10s+/512KiB | 卡 program 路径本身慢 | 深挖 mmc_write busy 轮询/卡 HS 模式/DDR |
+
+## v26b —— v26 设备复测：缺陷①确认修复，缺陷②根因深挖与修复
+
+**设备复测证据**（2026-12-04，`reports/pa220/K8/evidence/com16_v26.log` +
+`192.168.1.1_v26.har`）：
+
+1. **缺陷①（写速度）：确认修复。** eMMC 48MiB 镜像 93 块全部走完
+   （92×512KiB + 尾 159,608B），每块 `write=14~15ms verify=16~17ms`
+   （≈35MB/s；v25 为 2.65s/128KiB ≈ 48KB/s）。erase 110ms；
+   `mmc head collateral saved lba=8003584 sectors=448` → verified 后
+   `mmc head collateral restored`；`mmc region verified crc=5b58e78e`；
+   尾后 `replay done -- plan already complete`。判别式结论：v25 慢因=
+   未对齐逐扇区 bounce 路径，512KiB 对齐 staging 修复成立。
+2. **缺陷②（uboot 页）：v26 未修好。** HAR：`/uboot/plan` 139 次
+   （12×not_armed 86B + 127×armed 410B），`/uboot/apply` **127 次全部
+   confirm 为空被拒**，0 次成功写入；串口同步 127 条
+   `confirm_mismatch`。请求体逐条核对：confirm 字段恒为空、offset 恒 0x0，
+   与 armed 轮询 1:1 交替——页面每轮都重触发 applyChunks 且 token 为空。
+
+**根因（v26 复查漏掉的运行时缺陷）**：`uboot.html` 的
+`<body onload="appInit('uboot')">` 触发 main.js 重渲染
+`document.body.innerHTML`，**静态 `#ubootApply` 面板被销毁**——v24 在
+firmware.html 用 `ensureApplyPanel()` 修过的同款缺陷，uboot 页从未修。
+面板缺失 → `showPanel()` 首句 `if (!panel) return` 提前返回 → token 永不
+赋值 → `pollPlan` 每次武装轮询重触发 `applyChunks()` 发空 confirm。
+v26 页面逻辑在隔离复查与 host 套件下均正确，但 host 套件不覆盖 main.js
+的运行时重渲染，jsdom 仿真才复现。
+
+**修复（v26b，uboot.html + fsdata 重生成 sha256=c4bbc907…）**：
+1. `ensureApplyPanel()`：面板缺失时在 live DOM（`.main`/body）重建
+   `#ubootApply` 全套元素并重绑按钮（照 firmware.html v24 同款）；
+2. token/windowSize 在面板检查**之前**落位（面板缺失也不丢 token）；
+3. `applyChunks(token)` 显式传 token + 空 token 守卫（拒绝空发，
+   空发只可能来自页面缺陷，服务端拒绝只会刷串口）；
+4. `PAGE_VERSION="v26b"`：计划行显示 `[page v26b]`，设备取证可直接
+   核对运行的页面版本。
+
+**仿真验证**（新增 `tests/host/browser-sim/uboot-sim.js`，jsdom 驱动真实
+uboot.html + mock server 的 /uboot/plan、/uboot/apply 契约）：armed 后自动
+开写，24/24 块走完，服务端收到的 confirm 全为 `APPLY-4f8abc1d`
+（0 空 0 错），面板 `[page v26b]`、状态 "U-Boot written and verified"。
+同时修复 mock-server.js 的 `const path` 重复声明（该文件此前无法启动）。
+**待办**：v26b 需新 BIN（fsdata 变更）烧录后设备复测；烧前硬刷新页面
+确认 `[page v26b]`。
