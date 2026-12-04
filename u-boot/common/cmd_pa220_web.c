@@ -307,6 +307,10 @@ static u32 pa220_web_uboot_payload_crc;    /* dcrc from the header */
  * prefix below the planned span belongs to the PREVIOUS partition
  * and must be saved and restored around the erase. */
 #define PA220_WEB_MMC_ERASE_GROUP_SECTORS 1024u
+/* Factory eMMC part2 (PAN-OS sysroot0, rollback slot): LBA 3968,
+ * 8000064 sectors.  /result refuses any target overlapping it. */
+#define PA220_WEB_P2_START_LBA 3968ULL
+#define PA220_WEB_P2_END_LBA (3968ULL + 8000064ULL)
 static u8 pa220_web_mmc_armed;
 static u64 pa220_web_mmc_start_lba;
 static u64 pa220_web_mmc_sectors;      /* payload sectors (ceil) */
@@ -383,7 +387,6 @@ struct pa220_web_form_fields {
 	char auto_reboot[16];
 	char mode[16];
 	char target[16];
-	char sizes[128];
 	/* K7.5(A): /backup range window fields (decimal or 0x hex). */
 	char start[24];
 	char size[24];
@@ -576,56 +579,6 @@ static u32 pa220_web_format_mask(enum pa220_image_format f)
 	}
 }
 
-/* Proposed layout for the repartition option (plan-only; nothing is ever
- * written by this build).  sizes = comma separated MB values, 1..4 primary
- * Linux (0x83) partitions on the DOS/MBR layout, first start LBA 16 like
- * the factory table. */
-static int pa220_web_build_repartition_table(const char *sizes, u64 capacity,
-	struct pa220_partition_table *out)
-{
-	u64 start = 16;
-	u32 count = 0;
-	const char *p = sizes;
-
-	memset(out, 0, sizeof(*out));
-	out->status = PA220_PT_OK;
-	out->format = PA220_PT_DOS_MBR;
-	out->capacity = capacity;
-	if (!sizes || !capacity)
-		return -1;
-	while (*p && count < 4) {
-		u64 mb = 0;
-		u64 sectors;
-
-		while (*p >= '0' && *p <= '9') {
-			mb = mb * 10ULL + (u64)(*p - '0');
-			if (mb > 4294967295ULL)
-				return -1;
-			p++;
-		}
-		if (!mb)
-			return -1;
-		sectors = mb * 2048ULL; /* 1 MB = 2048 sectors of 512B */
-		if (start + sectors > capacity || count >= PA220_PART_MAX)
-			return -1;
-		out->parts[count].index = count + 1;
-		out->parts[count].kind = PA220_PART_PRIMARY;
-		out->parts[count].type = 0x83;
-		out->parts[count].start_lba = start;
-		out->parts[count].sectors = sectors;
-		start += sectors + 8;
-		count++;
-		if (*p == ',')
-			p++;
-		else
-			break;
-	}
-	if (!count || *p)
-		return -1;
-	out->count = count;
-	return 0;
-}
-
 /* Iterate name/value pairs of a captured small multipart form body
  * (POST /result).  Values are bounded text; binary parts are not expected
  * and simply yield truncated values. */
@@ -688,9 +641,6 @@ static void pa220_web_parse_form_fields(const u8 *body, u32 len,
 		} else if (!memcmp(fn, "target", 6) && fn[6] == '"') {
 			dest = f->target;
 			dest_cap = sizeof(f->target);
-		} else if (!memcmp(fn, "sizes", 5) && fn[5] == '"') {
-			dest = f->sizes;
-			dest_cap = sizeof(f->sizes);
 		} else if (!memcmp(fn, "start", 5) && fn[5] == '"') {
 			dest = f->start;
 			dest_cap = sizeof(f->start);
@@ -854,8 +804,10 @@ static int pa220_web_build_storage_response(void)
 					  (unsigned long long)
 					  (p->sectors / 2048ULL));
 	}
+	/* v28c: closes partitions[], info{}, root{} -- was "]}]" (invalid
+	 * JSON since K5; no page parsed it until the P3 target picker). */
 	n = pa220_web_json_append(pa220_web_json_buf,
-				  sizeof(pa220_web_json_buf), n, "]}]");
+				  sizeof(pa220_web_json_buf), n, "]}}");
 	return pa220_web_build_buffered_response(&pa220_web_parser.request,
 						 200, "application/json",
 						 pa220_web_json_buf, n);
@@ -1646,20 +1598,19 @@ static int pa220_web_build_initramfs_result(void)
 
 /* POST /result: uBootKit continue-step contract carrying the PA-220 dry-run
  * install plan.  Parses the captured form fields, re-validates the uploaded
- * image, scans the live inventory (or builds the proposed repartition
- * layout), and runs the manifest-gated planner.  Nothing is written. */
+ * image, scans the live inventory and runs the manifest-gated planner.
+ * Nothing is written here; eMMC writes happen only in POST /mmc/apply. */
 static int pa220_web_build_result_response(void)
 {
 	struct pa220_web_form_fields fields;
 	struct pa220_install_manifest manifest = pa220_web_manifest;
-	struct pa220_partition_table live, plan_table;
+	struct pa220_partition_table live;
 	struct pa220_image_info image;
 	struct pa220_plan_component comp;
 	struct pa220_target_selection selection;
 	struct pa220_install_plan plan;
 	enum pa220_plan_status status;
 	u32 target = 0, i, n = 0;
-	int repartition = 0;
 	u64 capacity;
 
 	if (!pa220_web_install_valid || !pa220_web_install_base ||
@@ -1668,8 +1619,16 @@ static int pa220_web_build_result_response(void)
 						 "no validated upload in RAM");
 	pa220_web_parse_form_fields(pa220_web_result_capture,
 				    pa220_web_upload_received, &fields);
-	if (strcmp(fields.mode, "repartition") == 0)
-		repartition = 1;
+	/* v28c: the v24 plan-only repartition mode is removed.  It armed a
+	 * write against a proposed table that was never written (sizes
+	 * 100,100 + target 2 -> LBA 204824, inside the factory part2).
+	 * Repartitioning is P3 (reports/pa220/K9/REPARTITION-DESIGN.md). */
+	if (fields.mode[0] && strcmp(fields.mode, "existing")) {
+		printf("[web] result refused: install mode %s unsupported\n",
+		       fields.mode);
+		return pa220_web_build_fail_json("unknown",
+						 "install mode not supported");
+	}
 	for (i = 0; fields.target[i]; i++) {
 		if (fields.target[i] < '0' || fields.target[i] > '9')
 			return pa220_web_build_fail_json("unknown",
@@ -1726,14 +1685,6 @@ static int pa220_web_build_result_response(void)
 		return pa220_web_build_fail_json("storage_unavailable",
 						 "partition inventory unreadable");
 	capacity = live.capacity;
-	if (repartition) {
-		if (pa220_web_build_repartition_table(fields.sizes, capacity,
-						      &plan_table))
-			return pa220_web_build_fail_json("unknown",
-							 "invalid repartition layout");
-	} else {
-		plan_table = live;
-	}
 
 	memset(&comp, 0, sizeof(comp));
 	memcpy(comp.name, "firmware", sizeof("firmware"));
@@ -1754,12 +1705,23 @@ static int pa220_web_build_result_response(void)
 	memcpy(selection.component_name, "firmware", sizeof("firmware"));
 	selection.partition_index = target;
 
-	status = pa220_install_plan_build(&manifest, &plan_table,
+	status = pa220_install_plan_build(&manifest, &live,
 					  comp.size_bytes, &comp, 1,
 					  &selection, 1, &plan);
 	if (status != PA220_PLAN_OK)
 		return pa220_web_build_fail_json("unknown",
 						 pa220_plan_status_name(status));
+	/* v28c (AGENTS.md): the factory part2 sectors [3968, 8004032) are
+	 * the PAN-OS rollback slot -- never a write target outside the P3
+	 * repartition flow, whatever partition number the form names. */
+	if (plan.items[0].target_start_lba < PA220_WEB_P2_END_LBA &&
+	    plan.items[0].target_start_lba + plan.items[0].target_sectors >
+	    PA220_WEB_P2_START_LBA) {
+		printf("[web] result refused: target p%u overlaps factory part2\n",
+		       plan.items[0].partition_index);
+		return pa220_web_build_fail_json("unknown",
+						 "target overlaps protected part2");
+	}
 	/* K8: arm the chunked eMMC writer (state only -- the /result JSON
 	 * below stays byte-identical to the frozen contract). */
 	pa220_web_mmc_arm(&image, &plan, (u32)comp.source_offset,
@@ -1786,7 +1748,7 @@ static int pa220_web_build_result_response(void)
 				  pa220_web_install_bytes,
 				  pa220_image_format_name(image.format),
 				  manifest.manifest_id,
-				  repartition ? "repartition" : "existing",
+				  "existing",
 				  image.board_compatible,
 				  image.crc_valid,
 				  (unsigned long long)capacity,
@@ -1801,35 +1763,10 @@ static int pa220_web_build_result_response(void)
 				  plan.items[0].source_offset,
 				  (unsigned long long)
 				  plan.items[0].source_size);
-	if (repartition) {
-		n = pa220_web_json_append(pa220_web_json_buf,
-					  sizeof(pa220_web_json_buf), n,
-					  ",\"repartition\":{\"proposed\":true,"
-					  "\"parts\":[");
-		for (i = 0; i < plan_table.count; i++) {
-			const struct pa220_partition *p =
-				&plan_table.parts[i];
-
-			if (i)
-				n = pa220_web_json_append(pa220_web_json_buf,
-					sizeof(pa220_web_json_buf), n, ",");
-			n = pa220_web_json_append(pa220_web_json_buf,
-				sizeof(pa220_web_json_buf), n,
-				"{\"index\":%u,\"start_lba\":%llu,"
-				"\"sectors\":%llu,\"mb\":%llu}",
-				p->index,
-				(unsigned long long)p->start_lba,
-				(unsigned long long)p->sectors,
-				(unsigned long long)(p->sectors / 2048ULL));
-		}
-		n = pa220_web_json_append(pa220_web_json_buf,
-					  sizeof(pa220_web_json_buf), n,
-					  "]}");
-	} else {
-		n = pa220_web_json_append(pa220_web_json_buf,
-					  sizeof(pa220_web_json_buf), n,
-					  ",\"repartition\":null");
-	}
+	/* "repartition":null stays: part of the frozen v24 /result contract. */
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  ",\"repartition\":null");
 	n = pa220_web_json_append(pa220_web_json_buf,
 				  sizeof(pa220_web_json_buf), n, "}}}");
 	return pa220_web_build_buffered_response(&pa220_web_parser.request,

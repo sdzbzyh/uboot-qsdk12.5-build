@@ -71,7 +71,7 @@ struct http_handler_info {
  u8 server_ip[4];
  /* K4: outcome of the RAM upload drain for the current request. */
  u8 upload_result; /* 0 none, 1 success, 2 fail */
- u8 upload_image;  /* 0 raw, 1 elf */
+ u8 upload_image;  /* 0 raw, 1 elf, 2 initramfs */
  u8 upload_fail_type; /* 0 unknown, 1 part_not_found, 2 file_too_big */
  u32 upload_bytes;
  char upload_name[HTTP_HANDLER_TEXT_MAX];

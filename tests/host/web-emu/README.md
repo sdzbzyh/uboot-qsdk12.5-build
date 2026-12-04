@@ -6,8 +6,9 @@ uBootKit pages can be driven by a real browser, end to end, without a
 device.  Each HTTP connection is replayed through the same fake NIC the
 host tests use (`tests/host/http_lifecycle/test_foreground.c`).
 
-Fakes: sparse 27.56 GiB eMMC (factory MBR: p1 16/3952, p2 3968/8000064,
-p3 8004032/8000064, p5 16004112/41798640), 16 MiB SPI (writes outside
+Fakes: sparse 27.56 GiB eMMC with the factory partition inventory (p1 16/3952,
+p2 3968/8000064, p3 8004032/8000064, p4 extended, logical p5 16004112/24000048,
+p6 40004176/8000048, p7 48004240/3952 swap, p8 48008208/9794544), 16 MiB SPI (writes outside
 the U-Boot window 0x250000+0x180000 are logged as warnings), env, MAC
 EEPROM (10 addresses), 8 GiB RAM.  `do_reset` and the initramfs
 `bootoctlinux` are logged, not executed.  The command table is empty, so

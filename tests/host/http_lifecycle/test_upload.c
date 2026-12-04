@@ -276,6 +276,10 @@ int main(void)
  UPC(up_contains("\"capacity_sectors\":57802752"));
  UPC(up_contains("\"index\":2,\"kind\":\"PRIMARY\""));
  UPC(up_contains("\"start_lba\":3968"));
+ /* v28c: well-formed close (was "]}]"); p8 is the last entry. */
+ UPC(up_contains("\"index\":8,\"kind\":\"LOGICAL\""));
+ UPC(up_contains("\"mb\":4782}]}}"));
+ UPC(!up_contains("}]}]"));
 
  /* K5-2: POST /result without a validated upload fails honestly. */
  mlen = up_build_result_form("existing", "2", NULL);
@@ -313,8 +317,24 @@ int main(void)
  UPC(up_contains("\"type\":\"elf\""));
  UPC(memcmp(upload_sink, elf_file, sizeof(elf_file)) == 0);
 
- /* K5-4: POST /result plans the install into the selected partition. */
+ /* v28c: part2 (factory rollback slot, LBA 3968) is never a target;
+  * the refusal arms nothing. */
  mlen = up_build_result_form("existing", "2", NULL);
+ sprintf(head,
+         "POST /result HTTP/1.1\r\nHost: h\r\n"
+         "Content-Type: multipart/form-data; boundary=7f3b9e2a\r\n"
+         "Content-Length: %u\r\n\r\n", mlen);
+ up_set_wire(head, up_body, mlen);
+ if (up_exchange("v28c-result-part2-refused")) return 1;
+ UPC(up_contains("\"status\":\"fail\""));
+ UPC(up_contains("target overlaps protected part2"));
+ UPC(!up_contains("\"install\""));
+ up_set_wire("GET /mmc/plan HTTP/1.1\r\nHost: h\r\n\r\n", NULL, 0);
+ if (up_exchange("v28c-part2-not-armed")) return 1;
+ UPC(up_contains("not_armed"));
+
+ /* K5-4: POST /result plans the install into the selected partition. */
+ mlen = up_build_result_form("existing", "3", NULL);
  sprintf(head,
          "POST /result HTTP/1.1\r\nHost: h\r\n"
          "Content-Type: multipart/form-data; boundary=7f3b9e2a\r\n"
@@ -325,8 +345,8 @@ int main(void)
  UPC(up_contains("\"type\":\"ELF64\""));
  UPC(up_contains("\"manifest\":\"pa220-web-install-v1\""));
  UPC(up_contains("\"mode\":\"existing\""));
- UPC(up_contains("\"target_partition\":2"));
- UPC(up_contains("\"target_start_lba\":3968"));
+ UPC(up_contains("\"target_partition\":3"));
+ UPC(up_contains("\"target_start_lba\":8004032"));
  UPC(up_contains("\"target_sectors\":8000064"));
  UPC(up_contains("\"required_sectors\":192"));
  UPC(up_contains("\"repartition\":null"));
@@ -344,7 +364,7 @@ int main(void)
  UPC(up_contains("TARGET_MISMATCH"));
 
  /* K5-7: the frozen uBootKit main.js posts only auto_reboot; the
-	 * default target partition (2) must complete the continue contract. */
+	 * default target partition (3) must complete the continue contract. */
  {
   static const char mainjs_body[] =
    "--7f3b9e2a\r\n"
@@ -363,20 +383,19 @@ int main(void)
  UPC(up_contains("\"target_partition\":3"));
  UPC(up_contains("\"reboot\":false"));
 
- /* K5-6: repartition mode plans against the proposed layout (plan-only). */
- mlen = up_build_result_form("repartition", "2", "2048,2048,1024");
+ /* K5-6 (v28c): the v24 plan-only repartition mode is removed -- it
+  * armed a write against a table that was never written.  Refused
+  * outright; repartitioning is P3. */
+ mlen = up_build_result_form("repartition", "5", "2048,2048,1024");
  sprintf(head,
          "POST /result HTTP/1.1\r\nHost: h\r\n"
          "Content-Type: multipart/form-data; boundary=7f3b9e2a\r\n"
          "Content-Length: %u\r\n\r\n", mlen);
  up_set_wire(head, up_body, mlen);
  if (up_exchange("k5-result-repartition")) return 1;
- UPC(up_contains("\"status\":\"success\""));
- UPC(up_contains("\"mode\":\"repartition\""));
- UPC(up_contains("\"proposed\":true"));
- UPC(up_contains("\"start_lba\":16"));
- UPC(up_contains("\"mb\":2048"));
- UPC(up_contains("\"mb\":1024"));
+ UPC(up_contains("\"status\":\"fail\""));
+ UPC(up_contains("install mode not supported"));
+ UPC(!up_contains("\"proposed\""));
 
  /* 2. Truncated body (FIN before Content-Length bytes arrived). */
  mlen = up_build_multipart("XBOUND123", "vmlinux.oct3-mp",

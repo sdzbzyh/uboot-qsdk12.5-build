@@ -153,12 +153,19 @@ struct block_dev_desc *pa220_host_mmc_dev(void)
 	return &emu_mmc;
 }
 
-static const struct { u32 idx; u64 start, sectors; } emu_layout[] = {
-	{ 1, 16, 3952 },
-	{ 2, 3968, 8000064 },
-	{ 3, 8004032, 8000064 },
-	{ 5, 16004112, 41798640 },
+/* Factory PA-220 eMMC (origin/main emmc-sfdisk.txt + the device MBR read
+ * back on 2026-12-04): p1-p3 primary, p4 extended 16004096/41798656,
+ * p5-p8 logical (p7 = swap). */
+static const struct { u32 idx; u64 start, sectors; u8 type; } emu_layout[] = {
+	{ 1, 16, 3952, 0x83 },
+	{ 2, 3968, 8000064, 0x83 },
+	{ 3, 8004032, 8000064, 0x83 },
+	{ 5, 16004112, 24000048, 0x83 },
+	{ 6, 40004176, 8000048, 0x83 },
+	{ 7, 48004240, 3952, 0x82 },
+	{ 8, 48008208, 9794544, 0x83 },
 };
+#define EMU_LAYOUT_COUNT (sizeof(emu_layout) / sizeof(emu_layout[0]))
 int pa220_host_storage_scan(struct pa220_partition_table *out)
 {
 	u32 i;
@@ -167,15 +174,15 @@ int pa220_host_storage_scan(struct pa220_partition_table *out)
 	out->status = PA220_PT_OK;
 	out->format = PA220_PT_DOS_MBR;
 	out->capacity = EMU_MMC_SECTORS;
-	for (i = 0; i < 4; i++) {
+	for (i = 0; i < EMU_LAYOUT_COUNT; i++) {
 		out->parts[i].index = emu_layout[i].idx;
 		out->parts[i].start_lba = emu_layout[i].start;
 		out->parts[i].sectors = emu_layout[i].sectors;
-		out->parts[i].type = 0x83;
+		out->parts[i].type = emu_layout[i].type;
 		out->parts[i].kind = emu_layout[i].idx >= 5 ?
 				     PA220_PART_LOGICAL : PA220_PART_PRIMARY;
 	}
-	out->count = 4;
+	out->count = EMU_LAYOUT_COUNT;
 	return 0;
 }
 

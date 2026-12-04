@@ -599,8 +599,6 @@ static void build_upload(struct http_writer *w,
   writer_cstr(w,",\"type\":");
   if (info->upload_image==1) writer_cstr(w,"\"elf\"");
   else if (info->upload_image==2) writer_cstr(w,"\"initramfs\"");
-  else if (info->upload_image==3) writer_cstr(w,"\"ptable\"");
-  else if (info->upload_image==4) writer_cstr(w,"\"cdt\"");
   else writer_cstr(w,"\"raw\"");
   writer_cstr(w,"}}");
  } else {
