@@ -4,8 +4,8 @@
 typedef struct cmd_tbl_s cmd_tbl_t;
 struct cmd_tbl_s {
  const char *name;
- const char *usage;
  int (*cmd)(cmd_tbl_t *, int, int, char * const []);
+ const char *usage;
 };
 #define CMD_RET_USAGE 2
 #define CMD_RET_FAILURE 1
