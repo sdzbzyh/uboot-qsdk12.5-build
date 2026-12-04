@@ -21,8 +21,15 @@
 #include <net/pa220_fsdata.h>
 #include <watchdog.h>
 #include <asm/global_data.h>
+#include <u-boot/md5.h>
+#include <capture.h>
 
 DECLARE_GLOBAL_DATA_PTR;
+
+/* K8 v27: EEPROM TLV MAC writer (arch/mips/cpu/octeon/commands/
+ * cmd_octeon_tlveeprom.c).  No header declares it; the symbol is
+ * non-static and linked into the Octeon command build. */
+extern int write_tlv_tuple(octeon_eeprom_header_t *tlv_hdr_ptr);
 
 #define PA220_WEB_TCP_PORT             80
 #define PA220_WEB_CLOSE_RETRY_MS       1000U
@@ -224,6 +231,10 @@ static u8 pa220_web_upload_image;
 static u8 pa220_web_upload_fail_type;
 static u32 pa220_web_upload_bytes;
 static char pa220_web_upload_name[HTTP_HANDLER_TEXT_MAX];
+/* K8 v27: /webterm/upload captures a generic file into RAM (same drain
+ * as the firmware /upload) but must NOT arm the firmware install plan;
+ * this flag routes the drain finish to the webterm file-info parser. */
+static u8 pa220_web_webterm_upload;
 
 /* K5: validated upload outcome persists across the per-connection reset so
  * the separate POST /result connection can plan against it.  The payload
@@ -372,6 +383,11 @@ struct pa220_web_form_fields {
 	char ipaddr[16];
 	char netmask[16];
 	char serverip[16];
+	/* K8 v27: /mac/set field (frozen main.js macManager).  MACs are
+	 * ';'-separated "XX:XX:XX:XX:XX:XX" strings. */
+	char mac_data[512];
+	/* K8 v27: /webterm/exec field (frozen main.js webTerminalManager). */
+	char cmd[256];
 };
 
 #include <mmc.h> /* host: shim in tests/host/http_lifecycle/include */
@@ -687,6 +703,12 @@ static void pa220_web_parse_form_fields(const u8 *body, u32 len,
 		} else if (!memcmp(fn, "serverip", 8) && fn[8] == '"') {
 			dest = f->serverip;
 			dest_cap = sizeof(f->serverip);
+		} else if (!memcmp(fn, "mac_data", 8) && fn[8] == '"') {
+			dest = f->mac_data;
+			dest_cap = sizeof(f->mac_data);
+		} else if (!memcmp(fn, "cmd", 3) && fn[3] == '"') {
+			dest = f->cmd;
+			dest_cap = sizeof(f->cmd);
 		}
 		/* value runs to the next CRLF--boundary */
 		vstart = hdr_end;
@@ -1746,6 +1768,7 @@ static void pa220_web_upload_state_clear(void)
 	pa220_web_upload_fail_type = 0;
 	pa220_web_upload_bytes = 0;
 	memset(pa220_web_upload_name, 0, sizeof(pa220_web_upload_name));
+	pa220_web_webterm_upload = 0;
 }
 static u32 pa220_web_write_retry_deadline;
 static u32 pa220_web_close_retry_deadline;
@@ -2402,6 +2425,83 @@ static void pa220_web_upload_finish(void)
 }
 
 /*
+ * K8 v27: /webterm/upload file-info parser.  Identical multipart payload
+ * extraction to pa220_web_upload_finish (filename + raw payload at the
+ * sink base) but it deliberately does NOT arm the firmware install plan:
+ * a web terminal file upload is informational only.
+ */
+static void pa220_web_webterm_upload_finish(void)
+{
+	u32 total = pa220_web_upload_received;
+	u8 *body = pa220_web_upload_base;
+	u16 blen = pa220_web_upload_boundary_len;
+	u32 scan_end, p, payload_start = 0, payload_end = 0, file_size;
+
+	pa220_web_upload_result = 2;
+	pa220_web_upload_fail_type = 1;
+	pa220_web_upload_bytes = 0;
+	if (!body || !blen || total != pa220_web_upload_expected ||
+	    total < (u32)(blen + 8U))
+		return;
+
+	scan_end = total < 2048U ? total : 2048U;
+	for (p = 0; p + 4 <= scan_end; p++)
+		if (body[p] == '\r' && body[p + 1] == '\n' &&
+		    body[p + 2] == '\r' && body[p + 3] == '\n')
+			break;
+	if (p + 4 > scan_end)
+		return;
+	payload_start = p + 4;
+
+	{
+		u32 start = total > 1024U ? total - 1024U : 0;
+		u32 found = 0;
+
+		if (start < payload_start)
+			start = payload_start;
+		for (p = start; p + (u32)blen + 6U <= total; p++) {
+			if (body[p] == '\r' && body[p + 1] == '\n' &&
+			    body[p + 2] == '-' && body[p + 3] == '-' &&
+			    !memcmp(body + p + 4, pa220_web_upload_boundary,
+				    blen) &&
+			    body[p + 4 + blen] == '-' &&
+			    body[p + 5 + blen] == '-') {
+				found = 1;
+				payload_end = p;
+				break;
+			}
+		}
+		if (!found)
+			return;
+	}
+	if (payload_end <= payload_start)
+		return;
+	file_size = payload_end - payload_start;
+
+	{
+		const char *fn = pa220_web_ci_find(
+			(const char *)body, (u16)payload_start, "filename=\"");
+		u16 i;
+
+		if (fn) {
+			const char *v = fn + 10;
+
+			for (i = 0; i < HTTP_HANDLER_TEXT_MAX - 1 &&
+				    &v[i] < (const char *)body + payload_start &&
+				    v[i] != '"';
+			     i++)
+				pa220_web_upload_name[i] = v[i];
+			pa220_web_upload_name[i] = '\0';
+		}
+	}
+
+	memmove(body, body + payload_start, file_size);
+	pa220_web_upload_bytes = file_size;
+	pa220_web_upload_result = 1;
+	pa220_web_upload_fail_type = 0;
+}
+
+/*
  * Decide the sink for the announced body.  Returns 0 when the drain may
  * proceed, -1 when the request must be answered with 413 without draining.
  */
@@ -2500,6 +2600,58 @@ static int pa220_web_upload_begin(const struct http_request *q)
 		pa220_web_upload_base = pa220_web_result_capture;
 		return 0;
 	}
+	/* K8 v27: POST /webterm/exec carries the small "cmd" form field;
+	 * the command runs after the drain. */
+	if (pa220_web_request_uri_len(q) == 13 &&
+	    !memcmp(q->uri, "/webterm/exec", 13)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4])
+			return 0; /* the dispatcher answers 405 */
+		pa220_web_upload_active = 2;
+		pa220_web_upload_extract_boundary(q);
+		if (cl > PA220_WEB_RESULT_CAPTURE_MAX)
+			return -1; /* 413: form capture overflow */
+		pa220_web_upload_base = pa220_web_result_capture;
+		return 0;
+	}
+
+	/* K8 v27: POST /mac/set carries the small "mac_data" form field. */
+	if (pa220_web_request_uri_len(q) == 8 &&
+	    !memcmp(q->uri, "/mac/set", 8)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4])
+			return 0; /* the dispatcher answers 405 */
+		pa220_web_upload_active = 2;
+		pa220_web_upload_extract_boundary(q);
+		if (cl > PA220_WEB_RESULT_CAPTURE_MAX)
+			return -1; /* 413: form capture overflow */
+		pa220_web_upload_base = pa220_web_result_capture;
+		return 0;
+	}
+
+	/* K8 v27: POST /webterm/upload captures a generic file into RAM
+	 * (same drain as /upload) but is informational only -- the webterm
+	 * finish parser extracts name/size without arming the install plan. */
+	if (pa220_web_request_uri_len(q) == 15 &&
+	    !memcmp(q->uri, "/webterm/upload", 15)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4])
+			return 0; /* the dispatcher answers 405 */
+		pa220_web_upload_active = 1;
+		pa220_web_upload_result = 2;
+		pa220_web_upload_fail_type = 1;
+		pa220_web_upload_extract_boundary(q);
+		if (!pa220_web_upload_boundary_len || !cl)
+			return 0; /* sink stays NULL: finish reports the framing failure */
+		pa220_web_webterm_upload = 1;
+#ifdef PA220_WEB_HOST_TEST
+		if (pa220_host_upload_reserve(cl, &base))
+			return -1;
+#else
+		if (pa220_web_upload_reserve_ram(cl, &base))
+			return -1;
+#endif
+		pa220_web_upload_base = base;
+		return 0;
+	}
+
 	if (pa220_web_request_uri_len(q) != 7 ||
 	    memcmp(q->uri, "/upload", 7))
 		return 0; /* null drain: count bytes, no RAM sink */
@@ -2543,8 +2695,12 @@ static void pa220_web_drain_chunk(const u8 *data, u16 len, u32 now)
 	if (pa220_web_drain_remaining)
 		return;
 	pa220_web_drain_active = 0;
-	if (pa220_web_upload_active == 1)
-		pa220_web_upload_finish();
+	if (pa220_web_upload_active == 1) {
+		if (pa220_web_webterm_upload)
+			pa220_web_webterm_upload_finish();
+		else
+			pa220_web_upload_finish();
+	}
 	(void)pa220_web_build_request_response();
 }
 
@@ -2991,6 +3147,292 @@ static int pa220_web_build_network_reset(void)
 	return pa220_web_build_env_ok();
 }
 
+/* ================= K8 v27: MAC (EEPROM TLV backend) =================
+ * The PA-220 stores its MAC descriptor as an EEPROM TLV tuple of type
+ * EEPROM_MAC_ADDR_TYPE (octeon_eeprom_mac_addr_t: header + base[6] +
+ * count).  At boot __octeon_board_get_mac_addr() loads it into
+ * gd->arch.mac_desc, so /mac/info reads that RAM copy directly.  /mac/set
+ * rewrites the tuple through the existing write_tlv_tuple() helper and
+ * refreshes gd->arch.mac_desc so the running system uses the new base.
+ * The frontend contract (frozen main.js macManager):
+ *   GET  /mac/info  -> {"part_name":"...","macs":["AA:BB:...",...]}
+ *   POST /mac/set   -> field mac_data = ';'-separated MACs, body "ok"
+ */
+
+/* Parse one hex byte "XX" (case-insensitive) at *sp; advance on success. */
+static int pa220_web_mac_hex_byte(const char **sp, unsigned char *out)
+{
+	const char *p = *sp;
+	unsigned v = 0;
+	int i;
+
+	for (i = 0; i < 2; i++) {
+		char c = *p++;
+
+		if (c >= '0' && c <= '9')
+			v = v * 16u + (unsigned)(c - '0');
+		else if (c >= 'a' && c <= 'f')
+			v = v * 16u + (unsigned)(c - 'a' + 10);
+		else if (c >= 'A' && c <= 'F')
+			v = v * 16u + (unsigned)(c - 'A' + 10);
+		else
+			return -1;
+	}
+	*out = (unsigned char)v;
+	*sp = p;
+	return 0;
+}
+
+/* Validate and parse a "XX:XX:XX:XX:XX:XX" MAC into 6 bytes. */
+static int pa220_web_mac_parse(const char *s, unsigned char out[6])
+{
+	const char *p = s;
+	int i;
+
+	if (!s)
+		return -1;
+	for (i = 0; i < 6; i++) {
+		if (i) {
+			if (*p != ':')
+				return -1;
+			p++; /* consume the separator */
+		}
+		if (pa220_web_mac_hex_byte(&p, &out[i]))
+			return -1;
+	}
+	if (*p != '\0')
+		return -1;
+	return 0;
+}
+
+static int pa220_web_build_mac_info(void)
+{
+	const unsigned char *base = gd->arch.mac_desc.mac_addr_base;
+	unsigned int count = gd->arch.mac_desc.count;
+	u32 n = 0;
+	unsigned int i;
+
+	/* Always surface at least the base MAC so the page has data. */
+	if (!count)
+		count = 1;
+	if (count > 16)
+		count = 16;
+
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  "{\"part_name\":\"EEPROM\",\"macs\":[");
+	for (i = 0; i < count; i++) {
+		unsigned char mac[6];
+
+		memcpy(mac, base, 6);
+		/* Subsequent MACs increment the last octet (Octeon base+index
+		 * convention, kept simple for the bounded web list). */
+		mac[5] = (unsigned char)(base[5] + i);
+		n = pa220_web_json_append(pa220_web_json_buf,
+					  sizeof(pa220_web_json_buf), n,
+					  "%s\"%02X:%02X:%02X:%02X:%02X:%02X\"",
+					  i ? "," : "",
+					  mac[0], mac[1], mac[2],
+					  mac[3], mac[4], mac[5]);
+	}
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, "]}");
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						  200, "application/json",
+						  pa220_web_json_buf, n);
+}
+
+static int pa220_web_build_mac_set(void)
+{
+	struct pa220_web_form_fields fields;
+	octeon_eeprom_mac_addr_t mac;
+	const char *p;
+	unsigned int count = 0;
+	unsigned char first[6];
+
+	pa220_web_parse_form_fields(pa220_web_result_capture,
+				    pa220_web_upload_received, &fields);
+	if (!fields.mac_data[0])
+		return pa220_web_build_fail_json("no_mac_data",
+						 "mac_data field is required");
+
+	/* Validate every ';'-separated MAC; the first becomes the base. */
+	memset(&mac, 0, sizeof(mac));
+	for (p = fields.mac_data;;) {
+		const char *end = strchr(p, ';');
+		unsigned char bytes[6];
+
+		if (end)
+			*((char *)end) = '\0';
+		if (pa220_web_mac_parse(p, bytes)) {
+			if (end)
+				*((char *)end) = ';';
+			return pa220_web_build_fail_json("invalid_mac",
+						       "malformed MAC address");
+		}
+		if (!count)
+			memcpy(first, bytes, 6);
+		count++;
+		if (!end)
+			break;
+		*((char *)end) = ';';
+		p = end + 1;
+		if (!*p)
+			break;
+	}
+	if (!count || count > 16)
+		return pa220_web_build_fail_json("invalid_mac_count",
+					       "MAC count out of range");
+
+	mac.header.type = EEPROM_MAC_ADDR_TYPE;
+	mac.header.length = sizeof(octeon_eeprom_mac_addr_t);
+	mac.header.checksum = 0;
+	mac.header.major_version = OCTEON_EEPROM_MAC_ADDR_MAJOR_VER;
+	mac.header.minor_version = OCTEON_EEPROM_MAC_ADDR_MINOR_VER;
+	memcpy(mac.mac_addr_base, first, 6);
+	mac.count = (uint8_t)count;
+
+	if (write_tlv_tuple(&mac.header)) {
+		printf("[web] mac set: write_tlv_tuple failed\n");
+		return pa220_web_build_fail_json("eeprom_write_failed",
+					       "EEPROM write rejected");
+	}
+	/* Refresh the in-RAM descriptor so the running system adopts it. */
+	memcpy(gd->arch.mac_desc.mac_addr_base, first, 6);
+	gd->arch.mac_desc.count = (uint8_t)count;
+	printf("[web] mac set base=%02X:%02X:%02X:%02X:%02X:%02X count=%u saved\n",
+	       first[0], first[1], first[2], first[3], first[4], first[5],
+	       count);
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						  200, "text/plain", "ok", 2);
+}
+
+/* ================= K8 v27: web terminal =================
+ * Contract (frozen main.js webTerminalManager):
+ *   GET  /webterm/cmdlist -> {"cmdlist":[{"name":..,"usage":..},...]}
+ *   POST /webterm/exec    -> field cmd, body = command output (text/plain)
+ *   POST /webterm/upload  -> field file, body = file info (text/plain)
+ */
+
+static int pa220_web_build_webterm_cmdlist(void)
+{
+	cmd_tbl_t *cmd_start = ll_entry_start(cmd_tbl_t, cmd);
+	const int cmd_items = ll_entry_count(cmd_tbl_t, cmd);
+	u32 n = 0;
+	int i;
+
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  "{\"cmdlist\":[");
+	for (i = 0; i < cmd_items; i++) {
+		n = pa220_web_json_append(pa220_web_json_buf,
+					  sizeof(pa220_web_json_buf), n,
+					  "%s{\"name\":\"%s\",\"usage\":\"%s\"}",
+					  i ? "," : "",
+					  cmd_start[i].name,
+					  cmd_start[i].usage ? cmd_start[i].usage : "");
+	}
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, "]}");
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						  200, "application/json",
+						  pa220_web_json_buf, n);
+}
+
+#define PA220_WEB_WEBTERM_OUT_MAX 16666
+static char pa220_web_webterm_out[PA220_WEB_WEBTERM_OUT_MAX];
+static char pa220_web_webterm_last[256];
+
+static int pa220_web_webterm_run_command(void *arg)
+{
+	return run_command((const char *)arg, 0);
+}
+
+static int pa220_web_build_webterm_exec(void)
+{
+	struct pa220_web_form_fields fields;
+	size_t out_len = 0;
+	int ret;
+
+	pa220_web_parse_form_fields(pa220_web_result_capture,
+				    pa220_web_upload_received, &fields);
+	if (!fields.cmd[0]) {
+		/* Empty/cancel tokens: no command to run.  The UI echoes the
+		 * prompt itself, so return an empty body. */
+		return pa220_web_build_buffered_response(
+			&pa220_web_parser.request, 200, "text/plain", "", 0);
+	}
+
+	if (!strcmp(fields.cmd, "__CANCEL_REPEAT__")) {
+		pa220_web_webterm_last[0] = '\0';
+		return pa220_web_build_buffered_response(
+			&pa220_web_parser.request, 200, "text/plain", "", 0);
+	}
+
+	if (!strcmp(fields.cmd, "__DO_REPEAT__")) {
+		if (!pa220_web_webterm_last[0])
+			return pa220_web_build_buffered_response(
+				&pa220_web_parser.request, 200,
+				"text/plain", "", 0);
+		strcpy(fields.cmd, pa220_web_webterm_last);
+	} else {
+		strncpy(pa220_web_webterm_last, fields.cmd,
+			sizeof(pa220_web_webterm_last) - 1);
+		pa220_web_webterm_last[sizeof(pa220_web_webterm_last) - 1] = '\0';
+	}
+
+	ret = call_func_capture(pa220_web_webterm_run_command, fields.cmd,
+				pa220_web_webterm_out,
+				sizeof(pa220_web_webterm_out), &out_len);
+	if (ret < 0)
+		printf("[web] webterm exec: run_command failed (%d)\n", ret);
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						  200, "text/plain",
+						  pa220_web_webterm_out,
+						  (u32)out_len);
+}
+
+static int pa220_web_build_webterm_upload(void)
+{
+	static char body[512];
+	unsigned char md5_sum[16];
+	u32 n = 0;
+	u32 i;
+
+	if (pa220_web_upload_result != 1 || !pa220_web_upload_bytes) {
+		n = (u32)snprintf(body, sizeof(body),
+				 "upload failed (no file received)\n");
+		return pa220_web_build_buffered_response(
+			&pa220_web_parser.request, 200, "text/plain",
+			body, n);
+	}
+
+	md5((unsigned char *)pa220_web_upload_base,
+	    (int)pa220_web_upload_bytes, md5_sum);
+
+	n += (u32)snprintf(body + n, sizeof(body) - n,
+			   "\n==================================\n");
+	n += (u32)snprintf(body + n, sizeof(body) - n,
+			   " [FILE] %s\n",
+			   pa220_web_upload_name[0] ?
+			   pa220_web_upload_name : "(unnamed)");
+	n += (u32)snprintf(body + n, sizeof(body) - n,
+			   " [SIZE] %u (0x%x bytes)\n",
+			   (unsigned)pa220_web_upload_bytes,
+			   (unsigned)pa220_web_upload_bytes);
+	n += (u32)snprintf(body + n, sizeof(body) - n,
+			   " [ADDR] 0x%lx\n",
+			   (unsigned long)pa220_web_upload_base);
+	n += (u32)snprintf(body + n, sizeof(body) - n, " [ MD5] ");
+	for (i = 0; i < 16 && n + 4 < sizeof(body); i++)
+		n += (u32)snprintf(body + n, sizeof(body) - n, "%02x",
+				   md5_sum[i] & 0xFF);
+	n += (u32)snprintf(body + n, sizeof(body) - n,
+			   "\n==================================\n");
+	return pa220_web_build_buffered_response(
+		&pa220_web_parser.request, 200, "text/plain", body, n);
+}
+
 static int pa220_web_build_request_response(void)
 {
 	const struct pa220_fsdata_asset *asset;
@@ -3178,7 +3620,61 @@ static int pa220_web_build_request_response(void)
 			return pa220_web_build_error_response();
 		return 0;
 	}
-
+	/* K8 v27: web terminal command enumeration (uBootKit contract). */
+	if (uri_len == 16 && !memcmp(q->uri, "/webterm/cmdlist", 16)) {
+		if (memcmp(q->method, "GET", 3) || q->method[3]) {
+			printf("[web] /webterm/cmdlist rejected: method not GET\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_webterm_cmdlist())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	/* K8 v27: web terminal command execution (sync, captured output). */
+	if (uri_len == 13 && !memcmp(q->uri, "/webterm/exec", 13)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /webterm/exec rejected: method not POST\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_webterm_exec())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	/* K8 v27: web terminal file upload (informational file info). */
+	if (uri_len == 15 && !memcmp(q->uri, "/webterm/upload", 15)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /webterm/upload rejected: method not POST\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_webterm_upload())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	/* K8 v27: MAC descriptor inspection (EEPROM TLV backend). */
+	if (uri_len == 9 && !memcmp(q->uri, "/mac/info", 9)) {
+		if (memcmp(q->method, "GET", 3) || q->method[3]) {
+			printf("[web] /mac/info rejected: method not GET\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_mac_info())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	/* K8 v27: MAC descriptor write (EEPROM TLV backend). */
+	if (uri_len == 8 && !memcmp(q->uri, "/mac/set", 8)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /mac/set rejected: method not POST\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_mac_set())
+			return pa220_web_build_error_response();
+		return 0;
+	}
 
 	if (http_handler_get_device_info(&pa220_web_info))
 		memset(&pa220_web_info, 0, sizeof(pa220_web_info));
@@ -4532,3 +5028,54 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 	puts("\npa220 web: foreground service stopped by user\n");
 	return pa220_web_stop();
 }
+
+/*
+ * K8 v27: host-test stubs for the device-only symbols the new webterm/mac
+ * endpoints call.  The real definitions live in the device tree (capture.c,
+ * lib_md5.c, command.c, cmd_octeon_tlveeprom.c); the host harness includes
+ * this file directly and needs weak stand-ins so the test binaries link.
+ * PA220_WEB_HOST_TEST is never defined in a device build, so these never
+ * shadow the real symbols there.  Every host harness build defines at
+ * least one of the PA220_*_HOST_TEST macros; the device build defines
+ * none, so the combined guard below is host-only.
+ */
+#if defined(PA220_WEB_HOST_TEST) || defined(PA220_IMAGE_HOST_TEST) || \
+    defined(PA220_PARTITION_HOST_TEST) || defined(PA220_INSTALL_PLAN_HOST_TEST)
+__attribute__((weak)) int call_func_capture(int (*func)(void *), void *arg,
+					    char *buf, size_t buf_size,
+					    size_t *len)
+{
+	int ret;
+
+	(void)buf_size;
+	buf[0] = '\0';
+	ret = func(arg);
+	if (len)
+		*len = 0;
+	return ret;
+}
+
+__attribute__((weak)) int run_command(const char *cmd, int flag)
+{
+	(void)cmd;
+	(void)flag;
+	return 0;
+}
+
+__attribute__((weak)) void md5(unsigned char *input, int len,
+			       unsigned char output[16])
+{
+	int i;
+
+	for (i = 0; i < 16; i++)
+		output[i] = 0;
+	(void)input;
+	(void)len;
+}
+
+__attribute__((weak)) int write_tlv_tuple(octeon_eeprom_header_t *tlv_hdr_ptr)
+{
+	(void)tlv_hdr_ptr;
+	return 0;
+}
+#endif /* PA220_WEB_HOST_TEST */

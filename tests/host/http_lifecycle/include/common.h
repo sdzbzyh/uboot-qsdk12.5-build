@@ -8,4 +8,5 @@
 #include <linux/types.h>
 typedef unsigned char uchar;
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
+int run_command(const char *cmd, int flag);
 #endif

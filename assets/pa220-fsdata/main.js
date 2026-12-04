@@ -386,8 +386,10 @@ class SidebarManager {
                 items: [
                     { path: "/settings.html", labelKey: "nav.settings", id: "settings" },
                     { path: "/network.html", labelKey: "nav.network", id: "network" },
-                    { path: "/backup.html", labelKey: "nav.backup", id: "backup" },
+                    { path: "/mac.html", labelKey: "nav.mac", id: "mac" },
                     { path: "/env.html", labelKey: "nav.env", id: "env" },
+                    { path: "/backup.html", labelKey: "nav.backup", id: "backup" },
+                    { path: "/webterm.html", labelKey: "nav.webterm", id: "webterm" },
                 ]
             }
         };

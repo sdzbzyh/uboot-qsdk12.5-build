@@ -74,7 +74,16 @@ static void test_fsdata_table(void)
  a = find_str("/env.html");
  CHECK(a && (a->flags & PA220_FSDATA_FLAG_GZIP));
  CHECK(a && a->data[0] == 0x1f && a->data[1] == 0x8b);
- CHECK(find_str("/webterm.html") == NULL);
+ /* K8.6: mac page -- EEPROM TLV backend exists. */
+ CHECK(find_str("/mac.html") != NULL);
+ a = find_str("/mac.html");
+ CHECK(a && (a->flags & PA220_FSDATA_FLAG_GZIP));
+ CHECK(a && a->data[0] == 0x1f && a->data[1] == 0x8b);
+ /* K8.6: webterm page -- command list/exec/upload backends exist. */
+ CHECK(find_str("/webterm.html") != NULL);
+ a = find_str("/webterm.html");
+ CHECK(a && (a->flags & PA220_FSDATA_FLAG_GZIP));
+ CHECK(a && a->data[0] == 0x1f && a->data[1] == 0x8b);
  /* exact-match semantics: no prefix, suffix, or case tolerance */
  CHECK(find_str("/style") == NULL);
  CHECK(find_str("/style.cs") == NULL);

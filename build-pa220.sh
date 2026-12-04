@@ -179,6 +179,7 @@ fi
 # is modified by the integration build.
 mkdir -p "$UBOOT_DIR/include/net"
 cp "$ROOT_DIR/u-boot/common/cmd_pa220_web.c" "$UBOOT_DIR/common/cmd_pa220_web.c"
+cp "$ROOT_DIR/u-boot/common/capture.c" "$UBOOT_DIR/common/capture.c"
 cp "$ROOT_DIR/u-boot/net/tcp.c" "$ROOT_DIR/u-boot/net/tcp_ipv4_tx.c" \
    "$ROOT_DIR/u-boot/net/http_request.c" "$ROOT_DIR/u-boot/net/http_handler.c" \
    "$ROOT_DIR/u-boot/net/http_handler_uboot.c" \
@@ -194,6 +195,7 @@ cp "$ROOT_DIR/u-boot/include/net/tcp.h" \
    "$ROOT_DIR/u-boot/include/net/pa220_maintenance.h" \
    "$ROOT_DIR/u-boot/include/net/pa220_ubootenter.h" \
    "$ROOT_DIR/u-boot/include/net/pa220_fsdata.h" "$UBOOT_DIR/include/net/"
+cp "$ROOT_DIR/u-boot/include/capture.h" "$UBOOT_DIR/include/capture.h"
 mkdir -p "$UBOOT_DIR/arch/mips/cpu/octeon" \
          "$UBOOT_DIR/arch/mips/include/asm/arch-octeon"
 cp "$ROOT_DIR/u-boot/arch/mips/cpu/octeon/octeon_load_range.c" \
