@@ -1,0 +1,867 @@
+U-Boot 2013.07 (Build time: Dec 03 2026 - 15:16:06)
+
+Octeon unique ID: 020000710919f31e0597
+Using DRAM size from environment: 8192 MBytes
+Board: Palo Alto Networks PA-220 (SDK U-Boot)
+PA220 board revision major:1, minor:1, serial #: 012801031163
+OCTEON CN7130-AAP pass 1.2, Core clock: 1000 MHz, IO clock: 500 MHz, DDR clock: 800 MHz (1600 Mhz DDR)
+Base DRAM address used by u-boot: 0x20e000000, size: 0x2000000
+DRAM: 8 GiB
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+CPLD:  version 7, reg 5 = 0x00, reg d = 0x31 (cfg 0x300a0001b04 tim 0x406780014d690100)
+Configuring DLM0 for QSGMII/QSGMII
+MMC:   Octeon MMC/SD0: 0
+Net:   octeth0, octeth1, octeth2, octeth3, octeth4, octeth5, octeth6, octeth7, octrgmii0 [PRIME]
+Type the command 'usb start' to scan for USB storage devices.
+
+Hit any key to stop autoboot:  5 Node 0 Interface 0 has 4 ports (QSGMII)
+Node 0 Interface 1 has 4 ports (QSGMII)
+Node 0 Interface 2 has 4 ports (NPI)
+Node 0 Interface 3 has 4 ports (LOOP)
+Node 0 Interface 4 has 1 ports (AGL)
+pa220 ubootenter: listening on MGT octrgmii0 UDP 37541 for UBOOT:ABORT
+octrgmii0: Down (port 24) (AGL)
+ 0 
+pa220 ubootenter: window closed (autoboot aborted by UBOOT:ABORT)
+pa-220# octrgmii0: Up 1000 Mbps Full duplex (port 24) (AGL)
+[web] stray segment port 11860 state 3 flags 0x02 len 0 -- RST
+SF: Detected W25Q128BV with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+[web] stray segment port 11868 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 11869 supersedes slot (port 11860 state 8 served 1) -- adopting, RST to old port
+[web] new SYN port 11870 -- pending (slot state 2 served 0 req 0 ready 0 rxpend 0)
+[web] stray segment port 11860 state 2 flags 0x10 len 0 -- RST
+[web] new SYN port 11868 supersedes slot (port 11869 state 7 served 1) -- adopting, RST to old port
+[web] new SYN port 11878 -- pending (slot state 2 served 0 req 0 ready 0 rxpend 0)
+[web] new SYN port 11886 supersedes slot (port 11878 state 7 served 1) -- adopting, RST to old port
+[web] new SYN port 11887 -- pending (slot state 2 served 0 req 0 ready 0 rxpend 0)
+[web] new SYN port 11889 supersedes slot (port 11886 state 7 served 1) -- adopting, RST to old port
+[web] new SYN port 11891 -- pending (slot state 3 served 0 req 0 ready 0 rxpend 0)
+[web] new SYN port 11922 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 11923 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 11922 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] stray segment port 11923 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 11929 state 3 flags 0x02 len 0 -- RST
+[web] uboot plan armed total=1541256 confirm=APPLY-4f8abc1d
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] new SYN port 11943 supersedes slot (port 11942 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 11942 state 2 flags 0x10 len 0 -- RST
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] new SYN port 11958 supersedes slot (port 11957 state 8 served 1) -- adopting, RST to old port
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] stray segment port 11957 state 3 flags 0x10 len 0 -- RST
+[web] new SYN port 11960 supersedes slot (port 11959 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 11959 state 2 flags 0x10 len 0 -- RST
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] new SYN port 11978 supersedes slot (port 11977 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 11977 state 2 flags 0x10 len 0 -- RST
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] new SYN port 11993 supersedes slot (port 11992 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 11992 state 2 flags 0x10 len 0 -- RST
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] new SYN port 12038 supersedes slot (port 12037 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12037 state 2 flags 0x10 len 0 -- RST
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] new SYN port 12105 supersedes slot (port 12104 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12104 state 2 flags 0x10 len 0 -- RST
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] new SYN port 12107 supersedes slot (port 12106 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12106 state 2 flags 0x10 len 0 -- RST
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] new SYN port 12120 supersedes slot (port 12119 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12119 state 2 flags 0x10 len 0 -- RST
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+<INTERRUPT>
+pa-220# [web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] new SYN port 12199 supersedes slot (port 12198 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12198 state 2 flags 0x10 len 0 -- RST
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] new SYN port 12259 supersedes slot (port 12258 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12258 state 2 flags 0x10 len 0 -- RST
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] new SYN port 12277 supersedes slot (port 12276 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12276 state 2 flags 0x10 len 0 -- RST
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] new SYN port 12284 supersedes slot (port 12283 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12283 state 2 flags 0x10 len 0 -- RST
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] new SYN port 12295 supersedes slot (port 12294 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12294 state 2 flags 0x10 len 0 -- RST
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] new SYN port 12301 supersedes slot (port 12300 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12300 state 3 flags 0x10 len 0 -- RST
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] new SYN port 12342 supersedes slot (port 12341 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12341 state 2 flags 0x10 len 0 -- RST
+[web] uboot apply: recv confirm=<empty> offset=0x0
+[web] uboot apply failed: confirm_mismatch (type the confirm token exactly as shown)
+[web] new SYN port 12344 supersedes slot (port 12343 state 7 served 1) -- adopting, RST to old port
+[web] new SYN port 12345 -- pending (slot state 2 served 0 req 0 ready 0 rxpend 0)
+[web] new SYN port 12347 supersedes slot (port 12344 state 7 served 1) -- adopting, RST to old port
+[web] new SYN port 12349 -- pending (slot state 3 served 0 req 0 ready 0 rxpend 0)
+[web] stray segment port 12350 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12353 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12349 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12349 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12394 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12396 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12394 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12399 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12396 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12399 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12394 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12400 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12403 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12396 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12400 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12403 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12399 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12400 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12403 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12394 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12396 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12399 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12400 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12403 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12394 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12396 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12399 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12400 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12403 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12423 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12426 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12423 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12428 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12426 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12428 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12423 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12430 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12432 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12426 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12430 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12432 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12428 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12430 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12432 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12423 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12426 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12428 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12430 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12432 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12423 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12426 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12428 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12430 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12432 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12455 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12455 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12457 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12457 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12460 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12460 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12455 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12461 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12464 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12457 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12461 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12464 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12460 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12461 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12464 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12455 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12457 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12460 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12461 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12464 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12455 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12457 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12460 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12461 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12464 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12485 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12487 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12485 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12490 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12487 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12490 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12485 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12492 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12493 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12487 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12492 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12493 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12490 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12492 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12493 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12485 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12487 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12490 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12492 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12493 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12485 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12487 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12490 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12492 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12493 -- pending (slot state 3 served 0 req 1 ready 0 rxpend 0)
+[web] new SYN port 12514 -- pending (slot state 3 served 0 req 0 ready 0 rxpend 0)
+[web] new SYN port 12515 supersedes slot (port 12513 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12513 state 2 flags 0x10 len 0 -- RST
+[web] new SYN port 12517 supersedes slot (port 12515 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12515 state 2 flags 0x10 len 0 -- RST
+[web] new SYN port 12520 supersedes slot (port 12518 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12518 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12521 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12522 supersedes slot (port 12520 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12520 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12514 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12523 supersedes slot (port 12522 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12522 state 2 flags 0x10 len 0 -- RST
+[web] new SYN port 12524 supersedes slot (port 12523 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12523 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12521 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12525 supersedes slot (port 12524 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12524 state 2 flags 0x10 len 0 -- RST
+[web] new SYN port 12514 -- pending (slot state 3 served 0 req 0 ready 0 rxpend 0)
+[web] new SYN port 12526 -- pending (slot state 3 served 0 req 0 ready 0 rxpend 0)
+[web] new SYN port 12528 supersedes slot (port 12527 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12527 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12521 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12529 supersedes slot (port 12528 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12528 state 2 flags 0x10 len 0 -- RST
+[web] new SYN port 12530 supersedes slot (port 12529 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12529 state 2 flags 0x10 len 0 -- RST
+[web] new SYN port 12532 supersedes slot (port 12530 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12530 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12521 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12533 supersedes slot (port 12532 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12532 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12526 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12534 supersedes slot (port 12533 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12533 state 2 flags 0x10 len 0 -- RST
+[web] new SYN port 12535 supersedes slot (port 12534 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12534 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12536 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12521 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12537 supersedes slot (port 12535 state 8 served 1) -- adopting, RST to old port
+[web] new SYN port 12538 -- pending (slot state 2 served 0 req 0 ready 0 rxpend 0)
+[web] stray segment port 12535 state 2 flags 0x10 len 0 -- RST
+[web] new SYN port 12539 supersedes slot (port 12537 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12537 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12526 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12540 supersedes slot (port 12539 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12539 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12536 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12542 supersedes slot (port 12540 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12540 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12543 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12544 supersedes slot (port 12542 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12542 state 2 flags 0x10 len 0 -- RST
+[web] new SYN port 12545 supersedes slot (port 12544 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12544 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12526 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12536 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12547 supersedes slot (port 12545 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12545 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12538 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12548 supersedes slot (port 12547 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12547 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12543 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12549 supersedes slot (port 12548 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12548 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12526 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12550 supersedes slot (port 12549 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12549 state 3 flags 0x10 len 0 -- RST
+[web] stray segment port 12551 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12536 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12538 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12552 supersedes slot (port 12550 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12550 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12543 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12553 supersedes slot (port 12552 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12552 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12551 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12554 supersedes slot (port 12553 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12553 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12536 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12538 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12555 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12557 supersedes slot (port 12554 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12554 state 3 flags 0x10 len 0 -- RST
+[web] stray segment port 12514 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12558 supersedes slot (port 12557 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12557 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12543 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12559 supersedes slot (port 12558 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12558 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12551 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12555 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12538 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12562 -- pending (slot state 2 served 0 req 0 ready 0 rxpend 0)
+[web] new SYN port 12563 supersedes slot (port 12561 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12561 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12514 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12564 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12565 supersedes slot (port 12563 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12563 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12543 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12566 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12567 supersedes slot (port 12565 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12565 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12551 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12555 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12568 supersedes slot (port 12567 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12567 state 2 flags 0x10 len 0 -- RST
+[web] new SYN port 12564 -- pending (slot state 2 served 0 req 0 ready 0 rxpend 0)
+[web] new SYN port 12569 supersedes slot (port 12568 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12568 state 2 flags 0x10 len 0 -- RST
+[web] new SYN port 12570 supersedes slot (port 12569 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12569 state 3 flags 0x10 len 0 -- RST
+[web] stray segment port 12566 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12562 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12571 supersedes slot (port 12570 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12570 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12551 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12555 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12572 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12573 supersedes slot (port 12571 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12571 state 2 flags 0x10 len 0 -- RST
+[web] new SYN port 12575 supersedes slot (port 12573 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12573 state 2 flags 0x10 len 0 -- RST
+[web] new SYN port 12576 supersedes slot (port 12575 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12575 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12566 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12562 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12555 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12577 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12578 supersedes slot (port 12576 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12576 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12572 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12579 supersedes slot (port 12578 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12578 state 2 flags 0x10 len 0 -- RST
+[web] new SYN port 12581 supersedes slot (port 12579 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12579 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12566 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12562 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12577 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12582 supersedes slot (port 12581 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12581 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12572 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12584 supersedes slot (port 12582 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12582 state 2 flags 0x10 len 0 -- RST
+[web] new SYN port 12585 supersedes slot (port 12584 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12584 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12564 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12566 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12562 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12586 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12587 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12577 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12588 supersedes slot (port 12585 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12585 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12572 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12589 supersedes slot (port 12588 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12588 state 2 flags 0x10 len 0 -- RST
+[web] new SYN port 12590 supersedes slot (port 12589 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12589 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12586 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12587 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12591 supersedes slot (port 12590 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12590 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12564 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12577 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12572 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12592 supersedes slot (port 12591 state 8 served 1) -- adopting, RST to old port
+[web] new SYN port 12593 -- pending (slot state 2 served 0 req 0 ready 0 rxpend 0)
+[web] stray segment port 12591 state 2 flags 0x10 len 0 -- RST
+[web] new SYN port 12595 supersedes slot (port 12592 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12592 state 2 flags 0x10 len 0 -- RST
+[web] new SYN port 12596 supersedes slot (port 12595 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12595 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12586 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12597 supersedes slot (port 12596 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12596 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12564 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12598 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12587 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12601 -- pending (slot state 2 served 0 req 0 ready 0 rxpend 0)
+[web] stray segment port 12598 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12587 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12603 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12601 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12601 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12610 supersedes slot (port 12609 state 7 served 1) -- adopting, RST to old port
+[web] mmc plan armed lba=8004032 sectors=94520 confirm=APPLY-5b58e78e
+[web] stray segment port 12766 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12767 state 3 flags 0x02 len 0 -- RST
+[web] stray segment port 12766 state 3 flags 0x02 len 0 -- RST
+[web] new SYN port 12770 supersedes slot (port 12763 state 7 served 1) -- adopting, RST to old port
+[web] new SYN port 12771 supersedes slot (port 12770 state 8 served 1) -- adopting, RST to old port
+[web] stray segment port 12770 state 2 flags 0x10 len 0 -- RST
+[web] stray segment port 12766 state 3 flags 0x02 len 0 -- RST
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x0
+[web] mmc region erase lba=8004032 sectors=94520
+[web] mmc head collateral saved lba=8003584 sectors=448
+
+
+Caution!  Your device's erase group is 0x400
+The erase range would be changed to 0x7a2000~0x7b93ff
+
+[web] mmc region erased (110ms)
+[web] mmc apply off=0 chunk=524288 lba=8004032 write=14ms verify=17ms
+[web] new SYN port 12776 supersedes slot (port 12766 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x80000
+[web] mmc apply off=524288 chunk=524288 lba=8005056 write=15ms verify=16ms
+[web] new SYN port 12780 supersedes slot (port 12776 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x100000
+[web] mmc apply off=1048576 chunk=524288 lba=8006080 write=15ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x180000
+[web] mmc apply off=1572864 chunk=524288 lba=8007104 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x200000
+[web] mmc apply off=2097152 chunk=524288 lba=8008128 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x280000
+[web] mmc apply off=2621440 chunk=524288 lba=8009152 write=14ms verify=16ms
+[web] new SYN port 12797 supersedes slot (port 12793 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x300000
+[web] mmc apply off=3145728 chunk=524288 lba=8010176 write=53ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x380000
+[web] mmc apply off=3670016 chunk=524288 lba=8011200 write=14ms verify=17ms
+[web] new SYN port 12805 supersedes slot (port 12801 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x400000
+[web] mmc apply off=4194304 chunk=524288 lba=8012224 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x480000
+[web] mmc apply off=4718592 chunk=524288 lba=8013248 write=14ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x500000
+[web] mmc apply off=5242880 chunk=524288 lba=8014272 write=15ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x580000
+[web] mmc apply off=5767168 chunk=524288 lba=8015296 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x600000
+[web] mmc apply off=6291456 chunk=524288 lba=8016320 write=14ms verify=16ms
+[web] new SYN port 12828 supersedes slot (port 12822 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x680000
+[web] mmc apply off=6815744 chunk=524288 lba=8017344 write=14ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x700000
+[web] mmc apply off=7340032 chunk=524288 lba=8018368 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x780000
+[web] mmc apply off=7864320 chunk=524288 lba=8019392 write=14ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x800000
+[web] mmc apply off=8388608 chunk=524288 lba=8020416 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x880000
+[web] mmc apply off=8912896 chunk=524288 lba=8021440 write=14ms verify=16ms
+[web] new SYN port 12848 supersedes slot (port 12843 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x900000
+[web] mmc apply off=9437184 chunk=524288 lba=8022464 write=14ms verify=16ms
+[web] new SYN port 12852 supersedes slot (port 12848 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x980000
+[web] mmc apply off=9961472 chunk=524288 lba=8023488 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0xa00000
+[web] mmc apply off=10485760 chunk=524288 lba=8024512 write=15ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0xa80000
+[web] mmc apply off=11010048 chunk=524288 lba=8025536 write=14ms verify=17ms
+[web] new SYN port 12863 supersedes slot (port 12860 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0xb00000
+[web] mmc apply off=11534336 chunk=524288 lba=8026560 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0xb80000
+[web] mmc apply off=12058624 chunk=524288 lba=8027584 write=14ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0xc00000
+[web] mmc apply off=12582912 chunk=524288 lba=8028608 write=15ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0xc80000
+[web] mmc apply off=13107200 chunk=524288 lba=8029632 write=14ms verify=17ms
+[web] new SYN port 12880 supersedes slot (port 12876 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0xd00000
+[web] mmc apply off=13631488 chunk=524288 lba=8030656 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0xd80000
+[web] mmc apply off=14155776 chunk=524288 lba=8031680 write=14ms verify=17ms
+[web] new SYN port 12891 supersedes slot (port 12887 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0xe00000
+[web] mmc apply off=14680064 chunk=524288 lba=8032704 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0xe80000
+[web] mmc apply off=15204352 chunk=524288 lba=8033728 write=14ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0xf00000
+[web] mmc apply off=15728640 chunk=524288 lba=8034752 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0xf80000
+[web] mmc apply off=16252928 chunk=524288 lba=8035776 write=14ms verify=17ms
+[web] new SYN port 12908 supersedes slot (port 12903 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1000000
+[web] mmc apply off=16777216 chunk=524288 lba=8036800 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1080000
+[web] mmc apply off=17301504 chunk=524288 lba=8037824 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1100000
+[web] mmc apply off=17825792 chunk=524288 lba=8038848 write=14ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1180000
+[web] mmc apply off=18350080 chunk=524288 lba=8039872 write=14ms verify=17ms
+[web] new SYN port 12925 supersedes slot (port 12919 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1200000
+[web] mmc apply off=18874368 chunk=524288 lba=8040896 write=14ms verify=16ms
+[web] new SYN port 12929 supersedes slot (port 12925 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1280000
+[web] mmc apply off=19398656 chunk=524288 lba=8041920 write=14ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1300000
+[web] mmc apply off=19922944 chunk=524288 lba=8042944 write=15ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1380000
+[web] mmc apply off=20447232 chunk=524288 lba=8043968 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1400000
+[web] mmc apply off=20971520 chunk=524288 lba=8044992 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1480000
+[web] mmc apply off=21495808 chunk=524288 lba=8046016 write=14ms verify=16ms
+[web] new SYN port 12949 supersedes slot (port 12943 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1500000
+[web] mmc apply off=22020096 chunk=524288 lba=8047040 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1580000
+[web] mmc apply off=22544384 chunk=524288 lba=8048064 write=14ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1600000
+[web] mmc apply off=23068672 chunk=524288 lba=8049088 write=15ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1680000
+[web] mmc apply off=23592960 chunk=524288 lba=8050112 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1700000
+[web] mmc apply off=24117248 chunk=524288 lba=8051136 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1780000
+[web] mmc apply off=24641536 chunk=524288 lba=8052160 write=14ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1800000
+[web] mmc apply off=25165824 chunk=524288 lba=8053184 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1880000
+[web] mmc apply off=25690112 chunk=524288 lba=8054208 write=14ms verify=17ms
+[web] new SYN port 12989 supersedes slot (port 12985 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1900000
+[web] mmc apply off=26214400 chunk=524288 lba=8055232 write=15ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1980000
+[web] mmc apply off=26738688 chunk=524288 lba=8056256 write=14ms verify=17ms
+[web] new SYN port 12999 supersedes slot (port 12995 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1a00000
+[web] mmc apply off=27262976 chunk=524288 lba=8057280 write=15ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1a80000
+[web] mmc apply off=27787264 chunk=524288 lba=8058304 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1b00000
+[web] mmc apply off=28311552 chunk=524288 lba=8059328 write=14ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1b80000
+[web] mmc apply off=28835840 chunk=524288 lba=8060352 write=14ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1c00000
+[web] mmc apply off=29360128 chunk=524288 lba=8061376 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1c80000
+[web] mmc apply off=29884416 chunk=524288 lba=8062400 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1d00000
+[web] mmc apply off=30408704 chunk=524288 lba=8063424 write=14ms verify=16ms
+[web] new SYN port 13030 supersedes slot (port 13026 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1d80000
+[web] mmc apply off=30932992 chunk=524288 lba=8064448 write=14ms verify=17ms
+[web] new SYN port 13035 supersedes slot (port 13030 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1e00000
+[web] mmc apply off=31457280 chunk=524288 lba=8065472 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1e80000
+[web] mmc apply off=31981568 chunk=524288 lba=8066496 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1f00000
+[web] mmc apply off=32505856 chunk=524288 lba=8067520 write=14ms verify=16ms
+[web] new SYN port 13048 supersedes slot (port 13044 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x1f80000
+[web] mmc apply off=33030144 chunk=524288 lba=8068544 write=14ms verify=17ms
+[web] new SYN port 13053 supersedes slot (port 13048 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2000000
+[web] mmc apply off=33554432 chunk=524288 lba=8069568 write=14ms verify=17ms
+[web] new SYN port 13056 supersedes slot (port 13053 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2080000
+[web] mmc apply off=34078720 chunk=524288 lba=8070592 write=15ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2100000
+[web] mmc apply off=34603008 chunk=524288 lba=8071616 write=14ms verify=17ms
+[web] new SYN port 13065 supersedes slot (port 13061 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2180000
+[web] mmc apply off=35127296 chunk=524288 lba=8072640 write=15ms verify=16ms
+[web] new SYN port 13068 supersedes slot (port 13065 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2200000
+[web] mmc apply off=35651584 chunk=524288 lba=8073664 write=14ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2280000
+[web] mmc apply off=36175872 chunk=524288 lba=8074688 write=14ms verify=17ms
+[web] new SYN port 13078 supersedes slot (port 13072 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2300000
+[web] mmc apply off=36700160 chunk=524288 lba=8075712 write=60ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2380000
+[web] mmc apply off=37224448 chunk=524288 lba=8076736 write=14ms verify=17ms
+[web] new SYN port 13086 supersedes slot (port 13081 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2400000
+[web] mmc apply off=37748736 chunk=524288 lba=8077760 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2480000
+[web] mmc apply off=38273024 chunk=524288 lba=8078784 write=14ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2500000
+[web] mmc apply off=38797312 chunk=524288 lba=8079808 write=15ms verify=16ms
+[web] new SYN port 13097 supersedes slot (port 13094 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2580000
+[web] mmc apply off=39321600 chunk=524288 lba=8080832 write=14ms verify=16ms
+[web] new SYN port 13103 supersedes slot (port 13097 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2600000
+[web] mmc apply off=39845888 chunk=524288 lba=8081856 write=14ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2680000
+[web] mmc apply off=40370176 chunk=524288 lba=8082880 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2700000
+[web] mmc apply off=40894464 chunk=524288 lba=8083904 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2780000
+[web] mmc apply off=41418752 chunk=524288 lba=8084928 write=14ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2800000
+[web] mmc apply off=41943040 chunk=524288 lba=8085952 write=14ms verify=17ms
+[web] new SYN port 13123 supersedes slot (port 13118 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2880000
+[web] mmc apply off=42467328 chunk=524288 lba=8086976 write=15ms verify=16ms
+[web] new SYN port 13127 supersedes slot (port 13123 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2900000
+[web] mmc apply off=42991616 chunk=524288 lba=8088000 write=14ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2980000
+[web] mmc apply off=43515904 chunk=524288 lba=8089024 write=14ms verify=17ms
+[web] new SYN port 13135 supersedes slot (port 13131 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2a00000
+[web] mmc apply off=44040192 chunk=524288 lba=8090048 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2a80000
+[web] mmc apply off=44564480 chunk=524288 lba=8091072 write=14ms verify=17ms
+[web] new SYN port 13142 supersedes slot (port 13139 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2b00000
+[web] mmc apply off=45088768 chunk=524288 lba=8092096 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2b80000
+[web] mmc apply off=45613056 chunk=524288 lba=8093120 write=14ms verify=16ms
+[web] new SYN port 13151 supersedes slot (port 13147 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2c00000
+[web] mmc apply off=46137344 chunk=524288 lba=8094144 write=14ms verify=17ms
+[web] new SYN port 13155 supersedes slot (port 13151 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2c80000
+[web] mmc apply off=46661632 chunk=524288 lba=8095168 write=14ms verify=17ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2d00000
+[web] mmc apply off=47185920 chunk=524288 lba=8096192 write=14ms verify=16ms
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2d80000
+[web] mmc apply off=47710208 chunk=524288 lba=8097216 write=15ms verify=16ms
+[web] new SYN port 13166 supersedes slot (port 13164 state 7 served 1) -- adopting, RST to old port
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2e00000
+[web] mmc apply off=48234496 chunk=159608 lba=8098240 write=6ms verify=5ms final
+[web] mmc region verified crc=5b58e78e
+[web] mmc head collateral restored
+[web] listener guard: RST sent after 4000ms idle, state=3 -- recovering
+[web] mmc apply: recv confirm=APPLY-5b58e78e offset=0x2e00000
+[web] mmc apply: replay done -- plan already complete

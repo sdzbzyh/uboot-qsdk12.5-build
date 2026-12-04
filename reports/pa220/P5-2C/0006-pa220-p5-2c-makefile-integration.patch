@@ -1,0 +1,42 @@
+diff --git a/u-boot/common/Makefile b/u-boot/common/Makefile
+index 20a7b7f..caa9774 100644
+--- a/u-boot/common/Makefile
++++ b/u-boot/common/Makefile
+@@ -26,6 +26,7 @@ COBJS-$(CONFIG_SYS_GENERIC_BOARD) += board_r.o
+ 
+ # core command
+ COBJS-y += cmd_boot.o
++COBJS-y += cmd_pa220_web.o
+ COBJS-$(CONFIG_CMD_BOOTM) += cmd_bootm.o
+ COBJS-y += cmd_help.o
+ COBJS-y += cmd_version.o
+@@ -131,6 +132,7 @@ COBJS-$(CONFIG_MP) += cmd_mp.o
+ COBJS-$(CONFIG_CMD_MTDPARTS) += cmd_mtdparts.o
+ COBJS-$(CONFIG_CMD_NAND) += cmd_nand.o
+ COBJS-$(CONFIG_CMD_NET) += cmd_net.o
++COBJS-$(CONFIG_CMD_NET) += cmd_pa220_web.o
+ COBJS-$(CONFIG_CMD_NVME) += cmd_nvme.o
+ COBJS-$(CONFIG_CMD_ONENAND) += cmd_onenand.o
+ COBJS-$(CONFIG_CMD_OTP) += cmd_otp.o
+diff --git a/u-boot/net/Makefile b/u-boot/net/Makefile
+index 4c9a97f..9619991 100644
+--- a/u-boot/net/Makefile
++++ b/u-boot/net/Makefile
+@@ -18,12 +18,17 @@ COBJS-$(CONFIG_CMD_DNS)  += dns.o
+ COBJS-$(CONFIG_CMD_NET)  += eth.o
+ COBJS-$(CONFIG_CMD_LINK_LOCAL) += link_local.o
+ COBJS-$(CONFIG_CMD_NET)  += net.o
++COBJS-$(CONFIG_CMD_NET)  += tcp.o
++COBJS-$(CONFIG_CMD_NET)  += tcp_ipv4_tx.o
++COBJS-$(CONFIG_CMD_NET)  += pa220_ubootenter.o
+ COBJS-$(CONFIG_CMD_NFS)  += nfs.o
+ COBJS-$(CONFIG_CMD_PING) += ping.o
+ COBJS-$(CONFIG_CMD_RARP) += rarp.o
+ COBJS-$(CONFIG_CMD_SNTP) += sntp.o
+ COBJS-$(CONFIG_CMD_NET)  += tftp.o
+ 
++COBJS-$(CONFIG_CMD_NET) += tcp.o tcp_ipv4_tx.o http_request.o http_handler.o http_handler_uboot.o pa220_dhcpd_core.o pa220_dhcpd_adapter.o
++
+ COBJS	:= $(sort $(COBJS-y))
+ SRCS	:= $(COBJS:.o=.c)
+ OBJS	:= $(addprefix $(obj),$(COBJS))

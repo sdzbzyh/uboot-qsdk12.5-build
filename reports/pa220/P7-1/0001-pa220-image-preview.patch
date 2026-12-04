@@ -1,0 +1,32 @@
+diff --git a/u-boot/board/octeon/pa220/pa220_board.c b/u-boot/board/octeon/pa220/pa220_board.c
+index f71f0d8..ad3cc15 100644
+--- a/u-boot/board/octeon/pa220/pa220_board.c
++++ b/u-boot/board/octeon/pa220/pa220_board.c
+@@ -10,6 +10,7 @@
+ 
+ #include <common.h>
+ #include <command.h>
++#include <pa220_image.h>
+ #include <asm/mipsregs.h>
+ #include <asm/arch/octeon_boot.h>
+ #include <asm/arch/octeon_board_common.h>
+@@ -452,6 +453,10 @@ static int do_pa220(cmd_tbl_t *cmdtp, int flag, int argc, char * const argv[])
+ 		return CMD_RET_SUCCESS;
+ 	}
+ 
++	if (argc == 3 && !strcmp(argv[1], "image") &&
++	    !strcmp(argv[2], "preview"))
++		return pa220_image_preview();
++
+ 	return CMD_RET_USAGE;
+ }
+ 
+@@ -461,7 +466,7 @@ static int do_pa220(cmd_tbl_t *cmdtp, int flag, int argc, char * const argv[])
+ #define PA220_WEB_HELP ""
+ #endif
+ 
+-U_BOOT_CMD(pa220, 3, 1, do_pa220,
++U_BOOT_CMD(pa220, 4, 1, do_pa220,
+ 	   "PA-220 read-only maintenance information",
+ 	   "status  - show board, memory, network and CPLD status\n"
+ 	   "pa220 env     - show environment storage and write warning\n"

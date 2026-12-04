@@ -1,0 +1,20 @@
+/*
+ * [E0] K6 会话 A 串口转录（用户聊天粘贴，逐字）。
+ * 用户 2026-12-01 确认：此即完整串口日志（无更多内容）。
+ * 内容显示：UBOOT:ABORT 触发成功、窗口关闭、RAM-only DHCP 启动（pool .100-.107）、
+ * MGT 链路 1000M 全双工 Up。无任何存储写入/擦除字样。
+ */
+
+pa220 ubootenter: listening on MGT octrgmii0 UDP 37541 for UBOOT:ABORT
+
+octrgmii0: Down (port 24) (AGL)
+
+ 0 
+
+pa220 ubootenter: window closed (autoboot aborted by UBOOT:ABORT)
+
+pa220 web: RAM-only DHCP server enabled on MGT octrgmii0
+
+Pool: subnet .100-.107, lease 3600s; use a direct cable or isolated VLAN
+
+pa-220# octrgmii0: Up 1000 Mbps Full duplex (port 24) (AGL)

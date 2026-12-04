@@ -1,0 +1,57 @@
+diff --git a/u-boot/common/Makefile b/u-boot/common/Makefile
+index 20a7b7f..0ac6f88 100644
+--- a/u-boot/common/Makefile
++++ b/u-boot/common/Makefile
+@@ -29,6 +29,7 @@ COBJS-y += cmd_boot.o
+ COBJS-$(CONFIG_CMD_BOOTM) += cmd_bootm.o
+ COBJS-y += cmd_help.o
+ COBJS-y += cmd_version.o
++COBJS-y += capture.o
+ 
+ # environment
+ COBJS-y += env_attr.o
+diff --git a/u-boot/common/console.c b/u-boot/common/console.c
+index cc55068..f357d83 100644
+--- a/u-boot/common/console.c
++++ b/u-boot/common/console.c
+@@ -12,6 +12,7 @@
+ #include <stdio_dev.h>
+ #include <exports.h>
+ #include <environment.h>
++#include <capture.h>
+ 
+ DECLARE_GLOBAL_DATA_PTR;
+ 
+@@ -415,6 +416,10 @@ static inline void print_pre_console_buffer(void) {}
+ 
+ void putc(const char c)
+ {
++	if (gd && (gd->flags & GD_FLG_CAPTURE)) {
++		capture_putc(c);
++		return;
++	}
+ #ifdef CONFIG_SILENT_CONSOLE
+ 	if (gd->flags & GD_FLG_SILENT)
+ 		return;
+@@ -439,6 +444,10 @@ void putc(const char c)
+ 
+ void puts(const char *s)
+ {
++	if (gd && (gd->flags & GD_FLG_CAPTURE)) {
++		capture_puts(s);
++		return;
++	}
+ #ifdef CONFIG_SILENT_CONSOLE
+ 	if (gd->flags & GD_FLG_SILENT)
+ 		return;
+diff --git a/u-boot/include/asm-generic/global_data.h b/u-boot/include/asm-generic/global_data.h
+index 0de0bea..8083a98 100644
+--- a/u-boot/include/asm-generic/global_data.h
++++ b/u-boot/include/asm-generic/global_data.h
+@@ -89,5 +89,6 @@ typedef struct global_data {
+ #define GD_FLG_LOGINIT		0x00020	/* Log Buffer has been initialized */
+ #define GD_FLG_DISABLE_CONSOLE	0x00040	/* Disable console (in & out)	   */
+ #define GD_FLG_ENV_READY	0x00080	/* Env. imported into hash table   */
++#define GD_FLG_CAPTURE		0x02000	/* Capture output */
+ 
+ #endif /* __ASM_GENERIC_GBL_DATA_H */

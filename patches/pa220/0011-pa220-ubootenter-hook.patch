@@ -1,0 +1,78 @@
+diff --git a/u-boot/common/main.c b/u-boot/common/main.c
+index 9b0ddcb..a649c2d 100644
+--- a/u-boot/common/main.c
++++ b/u-boot/common/main.c
+@@ -23,6 +23,9 @@
+ #ifdef CONFIG_OCTEON_PA220
+ #include <net/pa220_maintenance.h>
+ #endif
++#ifdef CONFIG_OCTEON_PA220
++#include <net/pa220_ubootenter.h>
++#endif
+ #include <linux/ctype.h>
+ 
+ DECLARE_GLOBAL_DATA_PTR;
+@@ -230,6 +233,13 @@ static int abortboot_normal(int bootdelay)
+ # endif
+ 				break;
+ 			}
++#ifdef CONFIG_OCTEON_PA220
++			if (pa220_ubootenter_poll()) {
++				abort = 1;
++				bootdelay = 0;
++				break;
++			}
++#endif
+ 			udelay(10000);
+ 		} while (!abort && get_timer(ts) < 1000);
+ 
+@@ -249,11 +259,16 @@ static int abortboot_normal(int bootdelay)
+ 
+ static int abortboot(int bootdelay)
+ {
++	int abort;
+ #ifdef CONFIG_AUTOBOOT_KEYED
+-	return abortboot_keyed(bootdelay);
++	abort = abortboot_keyed(bootdelay);
+ #else
+-	return abortboot_normal(bootdelay);
++	abort = abortboot_normal(bootdelay);
+ #endif
++#ifdef CONFIG_OCTEON_PA220
++	pa220_ubootenter_window_end(abort);
++#endif
++	return abort;
+ }
+ #endif	/* CONFIG_BOOTDELAY */
+ 
+diff --git a/u-boot/include/configs/octeon_pa220.h b/u-boot/include/configs/octeon_pa220.h
+index 74b7456..9c83b54 100644
+--- a/u-boot/include/configs/octeon_pa220.h
++++ b/u-boot/include/configs/octeon_pa220.h
+@@ -219,5 +219,13 @@
+ /* NetReceive feeds netconsole even when it is not selected for stdin.
+  * Defer network-console support until it has its own ownership policy. */
+ #undef CONFIG_NETCONSOLE
++/*
++ * P9-1: uBootEnter-compatible network abort listener (patch 0011).
++ * The listener and the abortboot hooks stay inert unless autoboot is
++ * compiled in: RAM-test builds (patch 0008) undefine CONFIG_BOOTDELAY so
++ * the module falls back to stubs; the product build (patch 0012, applied
++ * only with PA220_PRODUCT_BUILD=1) restores a bounded autoboot window.
++ */
++#define CONFIG_PA220_UBOOTENTER 1
+ 
+ #endif	/* __CONFIG_H__ */
+diff --git a/u-boot/net/Makefile b/u-boot/net/Makefile
+index ba2e5a2..fb6c187 100644
+--- a/u-boot/net/Makefile
++++ b/u-boot/net/Makefile
+@@ -20,6 +20,7 @@ COBJS-$(CONFIG_CMD_LINK_LOCAL) += link_local.o
+ COBJS-$(CONFIG_CMD_NET)  += net.o
+ COBJS-$(CONFIG_CMD_NET)  += tcp.o
+ COBJS-$(CONFIG_CMD_NET)  += tcp_ipv4_tx.o
++COBJS-$(CONFIG_CMD_NET)  += pa220_ubootenter.o
+ COBJS-$(CONFIG_CMD_NFS)  += nfs.o
+ COBJS-$(CONFIG_CMD_PING) += ping.o
+ COBJS-$(CONFIG_CMD_RARP) += rarp.o
+

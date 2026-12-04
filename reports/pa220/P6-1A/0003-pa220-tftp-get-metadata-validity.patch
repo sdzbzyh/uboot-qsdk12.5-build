@@ -1,0 +1,44 @@
+diff --git a/u-boot/net/tftp.c b/u-boot/net/tftp.c
+index 83eb402..0ec98d6 100644
+--- a/u-boot/net/tftp.c
++++ b/u-boot/net/tftp.c
+@@ -766,6 +766,27 @@ TftpTimeout(void)
+ }
+ 
+ 
++static int
++tftp_invalidate_get_metadata(void)
++{
++	int failed = 0;
++
++	/*
++	 * setenv(name, NULL) returns 1 when the variable does not exist.
++	 * Probe first, and attempt both deletions even if the first fails.
++	 */
++	if (getenv("filesize") && setenv("filesize", NULL) != 0)
++		failed = 1;
++	if (getenv("fileaddr") && setenv("fileaddr", NULL) != 0)
++		failed = 1;
++
++	/* Fail closed unless both volatile result markers are now absent. */
++	if (getenv("filesize") || getenv("fileaddr"))
++		failed = 1;
++
++	return failed ? -1 : 0;
++}
++
+ void TftpStart(enum proto_t protocol)
+ {
+ 	char *ep;             /* Environment pointer */
+@@ -858,6 +879,11 @@ void TftpStart(enum proto_t protocol)
+ 	} else
+ #endif
+ 	{
++		if (tftp_invalidate_get_metadata()) {
++			puts("\nTFTP GET: unable to invalidate previous file metadata; refusing request\n");
++			net_set_state(NETLOOP_FAIL);
++			return;
++		}
+ 		printf("Load address: 0x%lx\n", load_addr);
+ 		puts("Loading: *\b");
+ 		TftpState = STATE_SEND_RRQ;

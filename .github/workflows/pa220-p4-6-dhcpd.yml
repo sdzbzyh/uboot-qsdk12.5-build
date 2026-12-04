@@ -1,0 +1,112 @@
+name: PA-220 P4-6 DHCP server Host and OCTEON adapter validation
+on:
+  push:
+    branches: [feature/pa220-ubootkit-web]
+    paths:
+      - 'u-boot/net/pa220_dhcpd_core.c'
+      - 'u-boot/include/net/pa220_dhcpd_core.h'
+      - 'u-boot/net/pa220_dhcpd_adapter.c'
+      - 'u-boot/include/net/pa220_dhcpd_adapter.h'
+      - 'u-boot/common/cmd_pa220_web.c'
+      - 'tests/host/pa220_dhcpd_core/**'
+      - 'tests/host/pa220_dhcpd_adapter/**'
+      - 'scripts/generate-pa220-p5-1d-patch.sh'
+      - 'scripts/generate-pa220-p5-2c-makefile-patch.py'
+      - 'scripts/generate-pa220-p4-6-dhcpd-command-patch.py'
+      - 'tests/host/pa220-command-dispatch/**'
+      - '.github/workflows/pa220-p4-6-dhcpd.yml'
+  pull_request:
+    paths:
+      - 'u-boot/net/pa220_dhcpd_core.c'
+      - 'u-boot/include/net/pa220_dhcpd_core.h'
+      - 'u-boot/net/pa220_dhcpd_adapter.c'
+      - 'u-boot/include/net/pa220_dhcpd_adapter.h'
+      - 'u-boot/common/cmd_pa220_web.c'
+      - 'tests/host/pa220_dhcpd_core/**'
+      - 'tests/host/pa220_dhcpd_adapter/**'
+      - 'scripts/generate-pa220-p5-1d-patch.sh'
+      - 'scripts/generate-pa220-p5-2c-makefile-patch.py'
+      - '.github/workflows/pa220-p4-6-dhcpd.yml'
+      - 'scripts/generate-pa220-p4-6-dhcpd-command-patch.py'
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host DHCP packet/lease core regression
+        run: sh tests/host/pa220_dhcpd_core/run.sh
+      - name: Host UDP adapter payload bounds regression
+        run: sh tests/host/pa220_dhcpd_adapter/run.sh
+      - name: Host command dispatcher regression
+        run: sh tests/host/pa220-command-dispatch/run.sh
+
+  octeon-target:
+    needs: host
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download pinned SDK and compile core plus adapter for OCTEON N32
+        env:
+          GH_TOKEN: ${{ secrets.OCTEON_SDK_READ_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/octeon-download"
+          S="$RUNNER_TEMP/octeon-sdk"
+          R=reports/pa220/P4-6
+          mkdir -p "$D" "$S" "$R"
+          test -n "$GH_TOKEN"
+          gh release download octeon-sdk-5.1.0 --repo sdzbzyh/pa220-toolchains --pattern '*.tar.gz' --pattern '*.sha256' --dir "$D"
+          (cd "$D" && sha256sum -c ./*.sha256)
+          A=$(find "$D" -maxdepth 1 -type f -name '*.tar.gz' -print -quit)
+          test -n "$A"
+          tar -xzf "$A" -C "$S"
+          GCC=$(find "$S" -path '*/bin/mips64-octeon-linux-gnu-gcc' ! -path '*/sys-root/*' -print -quit)
+          test -n "$GCC"
+          TC=$(dirname "$(dirname "$GCC")")
+          echo "$TC/bin" >> "$GITHUB_PATH"
+          export PATH="$TC/bin:$PATH"
+          "$GCC" --version | tee "$R/10-compiler-version.txt"
+          git clone --no-checkout https://github.com/IronDemiGod/pa220-openwrt.git "$RUNNER_TEMP/pa220-source"
+          git -C "$RUNNER_TEMP/pa220-source" checkout --detach 801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8
+          test "$(git -C "$RUNNER_TEMP/pa220-source" rev-parse HEAD)" = 801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8
+          U="$RUNNER_TEMP/pa220-source/u-boot"
+          mkdir -p "$U/include/net"
+          cp u-boot/net/pa220_dhcpd_core.c "$U/net/pa220_dhcpd_core.c"
+          cp u-boot/include/net/pa220_dhcpd_core.h "$U/include/net/pa220_dhcpd_core.h"
+          cp u-boot/net/pa220_dhcpd_adapter.c "$U/net/pa220_dhcpd_adapter.c"
+          cp u-boot/include/net/pa220_dhcpd_adapter.h "$U/include/net/pa220_dhcpd_adapter.h"
+          make -C "$U" octeon_pa220_config HOSTCC="$U/tools/hostcc-gnu89"
+          make -C "$U" V=1 include/generated/generic-asm-offsets.h include/generated/asm-offsets.h HOSTCC="$U/tools/hostcc-gnu89"
+          make -C "$U" V=1 net/pa220_dhcpd_core.o net/pa220_dhcpd_adapter.o HOSTCC="$U/tools/hostcc-gnu89"
+          for O in net/pa220_dhcpd_core net/pa220_dhcpd_adapter; do
+            test -s "$U/$O.o"
+            "$TC/bin/mips64-octeon-linux-gnu-readelf" -h "$U/$O.o" | tee "$R/11-$(basename "$O")-elf-header.txt"
+            "$TC/bin/mips64-octeon-linux-gnu-nm" -u "$U/$O.o" | tee "$R/12-$(basename "$O")-undefined-symbols.txt"
+            if grep -E '(^|[[:space:]])(malloc|calloc|realloc|free)(@|$)' "$R/12-$(basename "$O")-undefined-symbols.txt"; then
+              echo "unexpected dynamic allocation dependency" >&2
+              exit 1
+            fi
+            "$TC/bin/mips64-octeon-linux-gnu-size" "$U/$O.o" | tee "$R/13-$(basename "$O")-size.txt"
+            test -s "$U/$O.su"
+            cp "$U/$O.su" "$R/14-$(basename "$O")-stack-usage.su"
+          done
+          "$GCC" -mabi=n32 -mabicalls -msoft-float -G 0 -nostdlib -Wl,-r "$U/net/pa220_dhcpd_core.o" "$U/net/pa220_dhcpd_adapter.o" -o "$R/15-dhcpd-core-adapter-n32.o"
+          "$TC/bin/mips64-octeon-linux-gnu-readelf" -h "$R/15-dhcpd-core-adapter-n32.o" | tee "$R/16-linked-elf-header.txt"
+          "$TC/bin/mips64-octeon-linux-gnu-nm" -u "$R/15-dhcpd-core-adapter-n32.o" | tee "$R/16-linked-undefined-symbols.txt"
+          if grep -E '(^|[[:space:]])(malloc|calloc|realloc|free)(@|$)' "$R/16-linked-undefined-symbols.txt"; then
+            echo "unexpected allocation symbol in N32 linked core/adapter" >&2
+            exit 1
+          fi
+          "$TC/bin/mips64-octeon-linux-gnu-size" "$R/15-dhcpd-core-adapter-n32.o" | tee "$R/16-linked-size.txt"
+          sha256sum "$U/net/pa220_dhcpd_core.o" "$U/net/pa220_dhcpd_adapter.o" "$R/15-dhcpd-core-adapter-n32.o" | tee "$R/17-sha256.txt"
+          echo "P4_6_DHCP_CORE_AND_ADAPTER_TARGET_GATE=PASS" | tee "$R/18-result.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pa220-p4-6-dhcpd-core-adapter-target
+          path: reports/pa220/P4-6/
+          if-no-files-found: error

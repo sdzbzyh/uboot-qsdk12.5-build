@@ -1,0 +1,215 @@
+diff --git a/u-boot/net/tftp.c b/u-boot/net/tftp.c
+index 0ec98d6..8ee8ede 100644
+--- a/u-boot/net/tftp.c
++++ b/u-boot/net/tftp.c
+@@ -159,6 +159,63 @@ mcast_cleanup(void)
+ 
+ #endif	/* CONFIG_MCAST_TFTP */
+ 
++
++#ifndef CONFIG_PA220_TFTP_MAX_FILE_SIZE
++#define CONFIG_PA220_TFTP_MAX_FILE_SIZE (32UL * 1024UL * 1024UL)
++#endif
++enum { TFTP_GET_IDLE, TFTP_GET_ACTIVE, TFTP_GET_COMPLETE, TFTP_GET_FAILED };
++static int TftpGetState;
++static ulong TftpGetReservedSize, TftpGetReceivedSize;
++static int tftp_invalidate_get_metadata(void);
++static int tftp_get_reserve(void)
++{
++ TftpGetState=TFTP_GET_IDLE; TftpGetReservedSize=0; TftpGetReceivedSize=0; NetBootFileXferSize=0;
++ if (!CONFIG_PA220_TFTP_MAX_FILE_SIZE || octeon_load_range_check((uint64_t)load_addr,(uint64_t)CONFIG_PA220_TFTP_MAX_FILE_SIZE)) { TftpGetState=TFTP_GET_FAILED; return -1; }
++ TftpGetReservedSize=(ulong)CONFIG_PA220_TFTP_MAX_FILE_SIZE; TftpGetState=TFTP_GET_ACTIVE; return 0;
++}
++static int tftp_get_check_block(uint64_t off,unsigned len)
++{
++ if (TftpGetState!=TFTP_GET_ACTIVE || off!=(uint64_t)TftpGetReceivedSize || TftpGetReceivedSize>TftpGetReservedSize || (uint64_t)len>(uint64_t)TftpGetReservedSize-(uint64_t)TftpGetReceivedSize) return -1;
++ return 0;
++}
++static int tftp_get_commit_block(unsigned len)
++{
++ if (tftp_get_check_block((uint64_t)TftpGetReceivedSize,len)) return -1;
++ TftpGetReceivedSize+=(ulong)len; return 0;
++}
++#ifdef CONFIG_TFTP_TSIZE
++static int tftp_get_parse_tsize(const char *p, ulong *size)
++{
++ uint64_t value=0, limit=(uint64_t)CONFIG_PA220_TFTP_MAX_FILE_SIZE;
++ if (!p || !*p || !size) return -1;
++ while (*p) {
++  uint64_t digit;
++  if (*p<'0' || *p>'9') return -1;
++  digit=(uint64_t)(*p-'0');
++  if (digit>limit || value>(limit-digit)/10) return -1;
++  value=value*10+digit; p++;
++ }
++ *size=(ulong)value; return 0;
++}
++#endif
++static int tftp_get_finish(void)
++{
++ if (TftpGetState!=TFTP_GET_ACTIVE || TftpGetReceivedSize>TftpGetReservedSize || NetBootFileXferSize!=TftpGetReceivedSize
++#ifdef CONFIG_TFTP_TSIZE
++ || (TftpTsize && TftpTsize!=TftpGetReceivedSize)
++#endif
++ ) { TftpGetState=TFTP_GET_FAILED; TftpGetReceivedSize=0; TftpGetReservedSize=0; NetBootFileXferSize=0; (void)tftp_invalidate_get_metadata(); net_set_state(NETLOOP_FAIL); return -1; }
++ TftpGetState=TFTP_GET_COMPLETE; return 0;
++}
++static void tftp_get_fail(const char *why)
++{
++ printf("\nTFTP GET failed: %s\n",why); TftpGetState=TFTP_GET_FAILED; TftpGetReceivedSize=0; TftpGetReservedSize=0; NetBootFileXferSize=0; (void)tftp_invalidate_get_metadata(); net_set_state(NETLOOP_FAIL);
++}
++void TftpGetAbort(void)
++{
++ if (TftpGetState == TFTP_GET_ACTIVE) tftp_get_fail("interrupted or aborted");
++}
++
+ static inline int
+ store_block(int block, uchar *src, unsigned len)
+ {
+@@ -205,6 +262,8 @@ store_block(int block, uchar *src, unsigned len)
+ 		goto range_error;
+ 	if (len && octeon_load_range_check(dest64, (uint64_t)len))
+ 		goto range_error;
++	if (TftpGetState == TFTP_GET_ACTIVE && tftp_get_check_block(offset64, len))
++		goto range_error;
+ #else
+ 	offset = block * TftpBlkSize + TftpBlockWrapOffset;
+ 	newsize = offset + len;
+@@ -225,7 +284,8 @@ store_block(int block, uchar *src, unsigned len)
+ 		rc = flash_write((char *)src, dest, len);
+ 		if (rc) {
+ 			flash_perror(rc);
+-			net_set_state(NETLOOP_FAIL);
++			if (TftpGetState == TFTP_GET_ACTIVE) tftp_get_fail("destination write failed");
++			else net_set_state(NETLOOP_FAIL);
+ 			return -1;
+ 		}
+ 	} else
+@@ -243,14 +303,22 @@ store_block(int block, uchar *src, unsigned len)
+ 		ext2_set_bit(block, Bitmap);
+ #endif
+ 
++	if (TftpGetState == TFTP_GET_ACTIVE && tftp_get_commit_block(len)) {
++		tftp_get_fail("received byte count overflow");
++		return -1;
++	}
+ 	if (NetBootFileXferSize < newsize)
+ 		NetBootFileXferSize = newsize;
+ 	return 0;
+ 
+ #ifdef CONFIG_OCTEON_CN70XX
+ range_error:
+-	printf("TFTP: rejecting DATA block (offset overflow or outside __tmp_load)\n");
+-	net_set_state(NETLOOP_FAIL);
++	if (TftpGetState == TFTP_GET_ACTIVE)
++		tftp_get_fail("DATA block exceeds reservation or is non-sequential");
++	else {
++		printf("TFTP: rejecting DATA block (offset overflow or outside __tmp_load)\n");
++		net_set_state(NETLOOP_FAIL);
++	}
+ 	return -1;
+ #endif
+ }
+@@ -322,6 +390,7 @@ static void show_block_marker(void)
+  */
+ static void restart(const char *msg)
+ {
++	if (TftpGetState == TFTP_GET_ACTIVE) { tftp_get_fail(msg); return; }
+ 	printf("\n%s; starting again\n", msg);
+ #ifdef CONFIG_MCAST_TFTP
+ 	mcast_cleanup();
+@@ -371,6 +440,8 @@ static int update_block_number(void)
+ /* The TFTP get or put is complete */
+ static void tftp_complete(void)
+ {
++	if (TftpGetState == TFTP_GET_ACTIVE && tftp_get_finish())
++		return;
+ #ifdef CONFIG_TFTP_TSIZE
+ 	/* Print hash marks for the last packet received */
+ 	while (TftpTsize && TftpNumchars < 49) {
+@@ -514,6 +585,7 @@ static void icmp_handler(unsigned type, unsigned code, unsigned dest,
+ 			 IPaddr_t sip, unsigned src, uchar *pkt, unsigned len)
+ {
+ 	if (type == ICMP_NOT_REACH && code == ICMP_NOT_REACH_PORT) {
++		if (TftpGetState == TFTP_GET_ACTIVE) { tftp_get_fail("network interruption"); return; }
+ 		/* Oh dear the other end has gone away */
+ 		restart("TFTP server died");
+ 	}
+@@ -609,13 +681,25 @@ TftpHandler(uchar *pkt, unsigned dest, IPaddr_t sip, unsigned src,
+ 			}
+ #ifdef CONFIG_TFTP_TSIZE
+ 			if (strcmp((char *)pkt+i, "tsize") == 0) {
+-				TftpTsize = simple_strtoul((char *)pkt+i+6,
++				if (TftpGetState == TFTP_GET_ACTIVE) {
++					ulong parsed_tsize;
++					if (tftp_get_parse_tsize((char *)pkt+i+6, &parsed_tsize)) {
++						tftp_get_fail("invalid or oversized server tsize");
++						return;
++					}
++					TftpTsize = (int)parsed_tsize;
++				} else {
++					TftpTsize = simple_strtoul((char *)pkt+i+6,
+ 							   NULL, 10);
++				}
+ 				debug("size = %s, %d\n",
+ 					 (char *)pkt+i+6, TftpTsize);
+ 			}
+ #endif
+ 		}
++#ifdef CONFIG_TFTP_TSIZE
++		if (TftpGetState == TFTP_GET_ACTIVE && TftpTsize > TftpGetReservedSize) { tftp_get_fail("server tsize exceeds maximum"); break; }
++#endif
+ #ifdef CONFIG_MCAST_TFTP
+ 		parse_multicast_oack((char *)pkt, len-1);
+ 		if ((Multicast) && (!MasterClient))
+@@ -660,7 +744,8 @@ TftpHandler(uchar *pkt, unsigned dest, IPaddr_t sip, unsigned src,
+ 				       "First block is not block 1 (%ld)\n"
+ 				       "Starting again\n\n",
+ 					TftpBlock);
+-				NetStartAgain();
++				if (TftpGetState == TFTP_GET_ACTIVE) tftp_get_fail("first DATA block is not block 1");
++				else NetStartAgain();
+ 				break;
+ 			}
+ 		}
+@@ -724,6 +809,7 @@ TftpHandler(uchar *pkt, unsigned dest, IPaddr_t sip, unsigned src,
+ 		break;
+ 
+ 	case TFTP_ERROR:
++		if (TftpGetState == TFTP_GET_ACTIVE) { tftp_get_fail("server TFTP ERROR"); break; }
+ 		printf("\nTFTP error: '%s' (%d)\n",
+ 		       pkt + 2, ntohs(*(__be16 *)pkt));
+ 
+@@ -813,6 +899,7 @@ void TftpStart(enum proto_t protocol)
+ 	debug("TFTP blocksize = %i, timeout = %ld ms\n",
+ 		TftpBlkSizeOption, TftpTimeoutMSecs);
+ 
++	TftpGetState = TFTP_GET_IDLE;
+ 	TftpRemoteIP = NetServerIP;
+ 	if (BootFile[0] == '\0') {
+ 		sprintf(default_filename, "%02X%02X%02X%02X.img",
+@@ -880,11 +967,14 @@ void TftpStart(enum proto_t protocol)
+ #endif
+ 	{
+ 		if (tftp_invalidate_get_metadata()) {
+-			puts("\nTFTP GET: unable to invalidate previous file metadata; refusing request\n");
+-			net_set_state(NETLOOP_FAIL);
++			tftp_get_fail("unable to invalidate previous file metadata");
+ 			return;
+ 		}
+ 		printf("Load address: 0x%lx\n", load_addr);
++		if (tftp_get_reserve()) {
++			tftp_get_fail("unable to reserve complete maximum file range");
++			return;
++		}
+ 		puts("Loading: *\b");
+ 		TftpState = STATE_SEND_RRQ;
+ 	}
+@@ -954,6 +1044,7 @@ TftpStartServer(void)
+ 	TftpNumchars = 0;
+ #endif
+ 
++	TftpGetState = TFTP_GET_IDLE;
+ 	TftpState = STATE_RECV_WRQ;
+ 	net_set_udp_handler(TftpHandler);
+ 

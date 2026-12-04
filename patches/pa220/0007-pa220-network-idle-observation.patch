@@ -1,0 +1,39 @@
+--- a/u-boot/net/net.c
++++ b/u-boot/net/net.c
+@@ -645,6 +645,25 @@
+ 			IPaddr_t sip, unsigned sport,
+ 			unsigned len)
+ {
++}
++
++/*
++ * Conservative callback/ARP admission check for a future cooperative user.
++ * This is not a lock: callers must separately exclude NetLoop, Ethernet and
++ * all other writers throughout the service lifetime.  Do not call net_init()
++ * before this check, since its first invocation clears handlers and ARP state.
++ */
++int net_pa220_callbacks_idle(void)
++{
++	if ((udp_packet_handler && udp_packet_handler != dummy_handler) ||
++	    (arp_packet_handler && arp_packet_handler != dummy_handler) ||
++	    tcp_packet_handler || timeHandler || NetArpWaitPacketIP)
++		return 0;
++#ifdef CONFIG_CMD_TFTPPUT
++	if (packet_icmp_handler)
++		return 0;
++#endif
++	return 1;
+ }
+ 
+ rxhand_f *net_get_udp_handler(void)
+--- a/u-boot/include/net.h
++++ b/u-boot/include/net.h
+@@ -510,6 +510,8 @@
+ extern uint	NetCksum(uchar *, int);		/* Calculate the checksum */
+ 
+ /* Callbacks */
++/* Observation only; not a network ownership lock. */
++extern int net_pa220_callbacks_idle(void);
+ extern rxhand_f *net_get_udp_handler(void);	/* Get UDP RX packet handler */
+ extern void net_set_udp_handler(rxhand_f *);	/* Set UDP RX packet handler */
+ extern void net_set_tcp_handler(tcp_rxhand_f *);	/* Set TCP RX packet handler */

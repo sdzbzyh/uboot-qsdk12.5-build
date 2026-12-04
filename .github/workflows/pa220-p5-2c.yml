@@ -1,0 +1,58 @@
+name: PA-220 P5-2C host lifecycle validation
+
+on:
+  push:
+    branches: [feature/pa220-ubootkit-web]
+    paths:
+      - '.github/workflows/pa220-p5-2c.yml'
+      - 'u-boot/common/cmd_pa220_web.c'
+      - 'u-boot/net/tcp.c'
+      - 'u-boot/net/http_handler_uboot.c'
+      - 'u-boot/net/http_request.c'
+      - 'u-boot/net/http_handler.c'
+      - 'u-boot/include/net/**'
+      - 'tests/host/http_lifecycle/**'
+      - 'tests/host/pa220-network-idle/**'
+      - 'tests/host/pa220-cli-hooks/**'
+      - 'patches/pa220/0007-pa220-network-idle-observation.patch'
+      - 'patches/pa220/0009-pa220-cooperative-cli-hooks.patch'
+      - 'scripts/generate-pa220-p4-6-dhcpd-command-patch.py'
+      - 'tests/host/pa220-command-dispatch/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host-lifecycle:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout exact triggering commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Compile and run production TCP and HTTP lifecycle tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          R=reports/pa220/P5-2C
+          mkdir -p "$R"
+          {
+            echo "UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "INTEGRATION_COMMIT=$(git rev-parse HEAD)"
+            echo "CC=$(cc --version | head -n 1)"
+            test -f tests/host/http_lifecycle/run.sh
+            bash tests/host/http_lifecycle/run.sh
+            bash tests/host/http_lifecycle/run-timewait-sanitized.sh
+            sh tests/host/pa220-command-dispatch/run.sh
+            python3 tests/host/pa220-cli-hooks/run.py
+          } 2>&1 | tee "$R/10-host-tests.log"
+      - name: Upload Host evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pa220-p5-2c-host-${{ github.sha }}
+          path: reports/pa220/P5-2C/
+          if-no-files-found: warn
+          retention-days: 30

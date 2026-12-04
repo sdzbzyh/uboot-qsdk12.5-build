@@ -1,0 +1,5081 @@
+/*
+ * PA-220 foreground HTTP/Web/TCP lifecycle entry.
+ * One peer, one bounded HTTP/1.x request, read-only URI handler.
+ * SPDX-License-Identifier: GPL-2.0+
+ */
+#include <common.h>
+#include <command.h>
+#include <net.h>
+#include <net/tcp.h>
+#include <net/pa220_dhcpd_core.h>
+#include <net/pa220_dhcpd_adapter.h>
+#include <net/pa220_maintenance.h>
+#include <environment.h>
+#include <stdio_dev.h>
+#ifdef CONFIG_CONSOLE_MUX
+#include <iomux.h>
+#endif
+#include <net/tcp_ipv4_tx.h>
+#include <net/http_request.h>
+#include <net/http_handler.h>
+#include <net/pa220_fsdata.h>
+#include <watchdog.h>
+#include <asm/global_data.h>
+#include <u-boot/md5.h>
+#include <capture.h>
+
+DECLARE_GLOBAL_DATA_PTR;
+
+/* K8 v27: EEPROM TLV MAC writer (arch/mips/cpu/octeon/commands/
+ * cmd_octeon_tlveeprom.c).  No header declares it; the symbol is
+ * non-static and linked into the Octeon command build. */
+extern int write_tlv_tuple(octeon_eeprom_header_t *tlv_hdr_ptr);
+
+#define PA220_WEB_TCP_PORT             80
+#define PA220_WEB_CLOSE_RETRY_MS       1000U
+#define PA220_WEB_REBOOT_FORCE_MS      5000U
+/* K8: a non-LISTEN slot with no forward progress for this long is dead
+ * (silent peer, stalled drain); the listener guard forces it back to
+ * LISTEN so new connections are served again. */
+#define PA220_WEB_LISTEN_GUARD_MS      4000U
+/* Idle keep-alive (no request in flight) is normal browser behaviour;
+ * only kill it after a long silence, and always with a RST so the
+ * browser opens a fresh socket instead of reusing the dead one. */
+#define PA220_WEB_IDLE_GUARD_MS        30000U
+/* K8 v19: the single-slot equivalent of uBootKit's "always accept a
+ * new connection" is a STATE invariant, not a timer.  Every timer
+ * approximation failed on the device: v16 adopted handshakes (Chrome
+ * speculative burst preemption, the RST storm), v17/v18 aged the slot
+ * but the 1 Hz panel poll re-freshens it forever and Chrome's 1 s SYN
+ * retransmits phase-lock inside the gate (the click could never get
+ * in).  The invariant: a foreign SYN adopts the slot exactly when
+ * nothing live can be preempted --
+ *   - the slot holds a terminal/zombie connection (FIN_WAIT_*,
+ *     CLOSE_WAIT, CLOSING, LAST_ACK, TIME_WAIT), or
+ *   - the slot is ESTABLISHED, has completed at least one full
+ *     response (conn_served) and has no request in progress -- i.e.
+ *     it is between exchanges (the poll socket between polls); the
+ *     preempted poll simply retries a tick later on a new port.
+ *     v21: request_started is cleared at every response commit, so
+ *     this condition is actually reachable on a keep-alive socket
+ *     (in v19/v20 the stale flag made it permanently false and the
+ *     poll connection was never adoptable between polls).
+ * Otherwise (mid-handshake, mid-request, mid-transfer) the new SYN is
+ * left alone to be retried, and stray non-SYN data still draws RST so
+ * no connection ever sits in a v15-style silent black hole.
+ *
+ * v20 completion, from the first HAR+serial capture pair: an
+ * ESTABLISHED connection that has served nothing and received no slot
+ * traffic for PA220_WEB_EMPTY_ZOMBIE_MS is an EMPTY-ESTABLISHED
+ * zombie (handshake completed, peer went away before sending a byte)
+ * and adopts; terminal states adopt even while the closing flags are
+ * set (nothing of a transfer can live in a terminal state -- only the
+ * upload itself, which is always ESTABLISHED, stays protected).  The
+ * device log showed both gaps as endless "pending" floods. */
+#define PA220_WEB_EMPTY_ZOMBIE_MS      2000U
+#define PA220_WEB_WRITE_RETRY_MS       100U
+#define PA220_WEB_REQUEST_TIMEOUT_MS  10000U
+#define PA220_WEB_RX_CHUNK              TCP_CORE_MAX_MSS
+/* One active HTTP peer plus a bounded quarantine for completed four-tuples. */
+#define PA220_WEB_TIMEWAIT_SLOTS        64
+
+static struct tcp_core_connection pa220_web_connection;
+struct pa220_web_timewait {
+	struct tcp_ipv4_tx_peer peer;
+	u8 local_ip[4];
+	u16 local_port;
+	u16 remote_port;
+	u32 snd_nxt;
+	u32 rcv_nxt;
+	u32 deadline;
+	int valid;
+};
+static struct pa220_web_timewait pa220_web_timewait[PA220_WEB_TIMEWAIT_SLOTS];
+/* Large TCP buffers stay in static storage, never on the bootloader stack. */
+static struct tcp_core_connection pa220_web_timewait_scratch;
+
+#define PA220_WEB_MGT_IFACE "octrgmii0"
+#define PA220_WEB_DHCP_DEFAULT_IP "192.168.1.1"
+#define PA220_WEB_DHCP_DEFAULT_MASK "255.255.255.0"
+#define PA220_WEB_NO_ETH_ROTATION "no"
+
+static struct pa220_dhcpd_state pa220_web_dhcpd_state;
+static struct eth_device *pa220_web_owner_dev;
+static rxhand_f *pa220_web_previous_udp_handler;
+static uchar pa220_web_dhcpd_reply[PA220_DHCPD_REPLY_MAX];
+static int pa220_web_dhcpd_enabled;
+
+static int pa220_web_dhcpd_prepare(void)
+{
+	struct pa220_dhcpd_config config;
+	u32 network;
+
+	if (!NetOurIP || !NetOurSubnetMask) {
+		puts("pa220 web dhcpd: ipaddr/netmask unavailable\n");
+		return -1;
+	}
+
+	config.server_ip = (u32)NetOurIP;
+	config.netmask = (u32)NetOurSubnetMask;
+	network = config.server_ip & config.netmask;
+	config.pool_start = network + 100U;
+	config.pool_end = network + 107U;
+	config.lease_seconds = 3600U;
+
+	if (pa220_dhcpd_init(&pa220_web_dhcpd_state, &config)) {
+		puts("pa220 web dhcpd: invalid MGT address or /100-/107 pool; "
+		     "configure a subnet large enough for offsets .100-.107\n");
+		return -1;
+	}
+	return 0;
+}
+
+static void pa220_web_dhcpd_udp_rx(uchar *pkt, unsigned dport,
+				   IPaddr_t sip, unsigned sport,
+				   unsigned len)
+{
+	size_t reply_len = 0;
+	u32 reply_dst_ip = 0;
+	int result;
+
+	result = pa220_dhcpd_udp_process(&pa220_web_dhcpd_state,
+					(const u8 *)pkt, len,
+					 sport, dport,
+					 (u32)get_timer(0),
+					 pa220_web_dhcpd_reply,
+					 sizeof(pa220_web_dhcpd_reply),
+					 &reply_len, &reply_dst_ip);
+	if (result == PA220_DHCPD_UDP_REPLY) {
+		int eth_header_len;
+		int payload_offset;
+
+		/*
+		 * NetSendUDPPacket() builds headers in NetTxPacket but expects
+		 * the caller to have already placed payload bytes after them.
+		 * Copy the generated reply there first; the core reply buffer
+		 * is otherwise never transmitted.
+		 */
+		eth_header_len = NetSetEther(NetTxPacket, NetBcastAddr,
+					 PROT_IP);
+		if (eth_header_len <= 0)
+			return;
+		payload_offset = eth_header_len + IP_UDP_HDR_SIZE;
+		if (pa220_dhcpd_tx_payload_copy((u8 *)NetTxPacket,
+					 PKTSIZE,
+					 (size_t)payload_offset,
+					 pa220_web_dhcpd_reply,
+					 reply_len))
+			return;
+		(void)NetSendUDPPacket(NetBcastAddr,
+				       (IPaddr_t)reply_dst_ip,
+				       PA220_DHCPD_CLIENT_PORT,
+				       PA220_DHCPD_SERVER_PORT,
+				       (int)reply_len);
+		return;
+	}
+	if (result == PA220_DHCPD_UDP_HANDLED)
+		return;
+
+	if (pa220_web_previous_udp_handler &&
+	    pa220_web_previous_udp_handler != pa220_web_dhcpd_udp_rx)
+		pa220_web_previous_udp_handler(pkt, dport, sip, sport, len);
+}
+
+static struct tcp_ipv4_tx_peer pa220_web_peer;
+
+/*
+ * These objects deliberately have static storage.  In particular the parser
+ * embeds its full bounded RX and header storage and must never live on stack.
+ */
+static struct http_request_parser pa220_web_parser;
+static struct http_handler_info pa220_web_info;
+static u8 pa220_web_rx[PA220_WEB_RX_CHUNK];
+static u8 pa220_web_response[HTTP_HANDLER_TX_CAPACITY];
+/* K7.5(B): the extended /sysinfo storage/partition schema exceeds the
+ * 1268-byte dispatch body storage, so the body builds into its own buffer
+ * and streams through the same asset body path. */
+#define PA220_WEB_SYSINFO_BODY_MAX 4096
+static u8 pa220_web_sysinfo_body[PA220_WEB_SYSINFO_BODY_MAX];
+static u16 pa220_web_response_len;
+static u16 pa220_web_response_off;
+/* K2: large fsdata bodies stream directly from the generated asset
+ * table; body_* are cleared whenever the response source changes. */
+static const u8 *pa220_web_body_data;
+static u32 pa220_web_body_len;
+static u32 pa220_web_body_off;
+static u8 pa220_web_request_started;
+/* v19: set when a full response has been committed on the current
+ * connection; makes an ESTABLISHED slot adoptable between exchanges. */
+static u8 pa220_web_conn_served;
+static u8 pa220_web_response_ready;
+static u8 pa220_web_response_closing;
+static u32 pa220_web_request_deadline;
+
+/* K4: RAM upload drain.  The announced body is received whole into the
+ * load area, then the multipart framing is parsed and validated before
+ * any response is built.  No partial body is ever reported as success. */
+#define PA220_WEB_UPLOAD_TOP_MARGIN 0x01000000ULL
+#define PA220_WEB_UPLOAD_MIN_ADDR   0x00100000ULL
+static u8 pa220_web_drain_active;
+static u32 pa220_web_drain_remaining;
+/* Body sink mode: 0 = count-only drain, 1 = upload file sink, 2 = small
+ * form-field capture for POST /result. */
+static u8 pa220_web_upload_active;
+static u32 pa220_web_upload_expected;
+static u8 pa220_web_upload_boundary[70];
+static u16 pa220_web_upload_boundary_len;
+static u8 *pa220_web_upload_base;
+static u32 pa220_web_upload_received;
+static u8 pa220_web_upload_result; /* mirrors http_handler_info.upload_result */
+static u8 pa220_web_upload_image;
+static u8 pa220_web_upload_fail_type;
+static u32 pa220_web_upload_bytes;
+static char pa220_web_upload_name[HTTP_HANDLER_TEXT_MAX];
+/* K8 v27: /webterm/upload captures a generic file into RAM (same drain
+ * as the firmware /upload) but must NOT arm the firmware install plan;
+ * this flag routes the drain finish to the webterm file-info parser. */
+static u8 pa220_web_webterm_upload;
+
+/* K5: validated upload outcome persists across the per-connection reset so
+ * the separate POST /result connection can plan against it.  The payload
+ * bytes stay in the RAM receive area until the next upload or a reboot. */
+static u8 pa220_web_install_valid;
+static u8 *pa220_web_install_base;
+static u32 pa220_web_install_bytes;
+static u8 pa220_web_install_image;
+static char pa220_web_install_name[HTTP_HANDLER_TEXT_MAX];
+
+/* K5 install planning (P8 dry-run): parse + read-only inventory +
+ * manifest-gated plan.  The planner library (board/octeon/pa220) is
+ * stdint-clean and compiles in host harnesses; only the MMC reader is
+ * device-only.  No storage-write path exists anywhere in this layer. */
+#include <stdarg.h>
+#include <pa220_image.h>
+#include <pa220_partition.h>
+#include <pa220_install_plan.h>
+#include <spi_flash.h> /* host: shim in tests/host/http_lifecycle/include */
+
+/* Host fixtures provide the stub (GCC14 rejects implicit declarations);
+ * device builds already declare this in command.h -- a duplicate
+ * compatible prototype is legal. */
+int do_reset(cmd_tbl_t *cmdtp, int flag, int argc, char * const argv[]);
+
+#define PA220_WEB_RESULT_CAPTURE_MAX 4096
+static u8 pa220_web_result_capture[PA220_WEB_RESULT_CAPTURE_MAX];
+
+#define PA220_WEB_BACKUP_CHUNK 8192u
+static u8 pa220_web_backup_buf[PA220_WEB_BACKUP_CHUNK];
+static u8 pa220_web_backup_streaming;
+static u8 pa220_web_backup_source; /* 0 = SPI flash, 1 = MMC block dev */
+static u64 pa220_web_backup_base;  /* absolute byte offset of the window */
+static u64 pa220_web_backup_total; /* window bytes, capped at 4 GiB - 1 */
+static u64 pa220_web_backup_done;  /* bytes already handed to the stream */
+/* K7.5(C): armed U-Boot upgrade window (SPI custom window).  Armed by the
+ * POST /result U-Boot plan; consumed by the chunked POST /uboot/apply
+ * walk; cleared by a new upload or by successful completion. */
+#define PA220_WEB_UBOOT_BASE  0x250000ULL
+#define PA220_WEB_UBOOT_CHUNK 0x10000u
+static u8 pa220_web_uboot_armed;
+static u32 pa220_web_uboot_ram_crc;    /* CRC over the whole image */
+static u64 pa220_web_uboot_total;      /* image bytes to write */
+static u64 pa220_web_uboot_off;        /* next chunk offset */
+static u8 pa220_web_uboot_done_ok;     /* final readback verified */
+static u32 pa220_web_uboot_final_crc;  /* K8 v25: idempotent done replay */
+static char pa220_web_uboot_token[24]; /* literal confirm token */
+static u32 pa220_web_uboot_payload_offset; /* OCTEON header size */
+static u32 pa220_web_uboot_payload_size;   /* dlen from the header */
+static u32 pa220_web_uboot_payload_crc;    /* dcrc from the header */
+/* K8: eMMC install writer state.  Armed silently by the frozen POST
+ * /result dry-run (the JSON contract is untouched); the page discovers
+ * the armed plan via GET /mmc/plan and drives the per-chunk, token-
+ * gated POST /mmc/apply walk (erase-free: eMMC overwrite + readback). */
+/* K8 v26: 512 KiB per authorised call.  1 MiB was evaluated and
+ * rejected: at the observed worst-case card rate a single chunk would
+ * hold the service loop ~22 s, brushing the 30 s idle guard.  512 KiB
+ * keeps the worst chunk under ~11 s while cutting the HTTP round
+ * trips from 370 to 96. */
+#define PA220_WEB_MMC_CHUNK_SECTORS 1024u
+/* K8 v26: erase group of the PA-220 eMMC, straight from the v25
+ * device session ("Caution! Your device's erase group is 0x400").
+ * mmc_berase snaps the erase range to whole groups, so the group
+ * prefix below the planned span belongs to the PREVIOUS partition
+ * and must be saved and restored around the erase. */
+#define PA220_WEB_MMC_ERASE_GROUP_SECTORS 1024u
+static u8 pa220_web_mmc_armed;
+static u64 pa220_web_mmc_start_lba;
+static u64 pa220_web_mmc_sectors;      /* payload sectors (ceil) */
+static u64 pa220_web_mmc_off_bytes;    /* next payload byte to write */
+static u32 pa220_web_mmc_ram_crc;      /* CRC over the written bytes */
+/* K8 v25/v26: bulk-erase the planned span once per armed plan before
+ * the first chunk programs it (programming over live NAND cells costs
+ * an internal read-erase-program cycle per block).  The card erases
+ * WHOLE groups: the group prefix below the span is snap-erased with
+ * it, so it is saved to RAM first and restored once the plan
+ * verifies. */
+static u8 pa220_web_mmc_region_erased;
+static u8 pa220_web_mmc_erase_skip;    /* save failed: erase unsafe */
+static u32 pa220_web_mmc_head_lba;     /* snap-saved group prefix */
+static u32 pa220_web_mmc_head_sectors;
+static u8 pa220_web_mmc_head_saved;
+/* K8 v26: aligned staging buffer for chunk writes.  The Octeon
+ * driver's block writer falls back to ONE full round trip PER SECTOR
+ * when the source address is not 8-byte aligned (device evidence: a
+ * 128 KiB chunk cost ~2.65 s == ~10 ms/sector, while the same DMA
+ * engine reads at ~7 MB/s).  Staging through this union-guaranteed
+ * aligned buffer keeps every write on the multi-block DMA path no
+ * matter where the RAM image landed. */
+static union {
+	u8 b[PA220_WEB_MMC_CHUNK_SECTORS * 512u];
+	u64 pad[PA220_WEB_MMC_CHUNK_SECTORS * 512u / 8u];
+} pa220_web_mmc_stage;
+/* K8 v26: snap-saved group prefix (<= one erase group). */
+static union {
+	u8 b[PA220_WEB_MMC_ERASE_GROUP_SECTORS * 512u];
+	u64 pad[PA220_WEB_MMC_ERASE_GROUP_SECTORS * 512u / 8u];
+} pa220_web_mmc_head_save;
+/* Final chunk CRC, kept after the plan disarms so a duplicate or
+ * retried last apply can be answered idempotently (v24: the done=1
+ * response was lost once and the retry surfaced a bogus failure). */
+static u32 pa220_web_mmc_final_crc;
+static u32 pa220_web_mmc_payload_off;  /* byte offset of payload in RAM */
+static u32 pa220_web_mmc_payload_size; /* bytes to write */
+static u32 pa220_web_mmc_target_index; /* plan partition index */
+static char pa220_web_mmc_token[24];
+static u8 pa220_web_mmc_done_ok;
+/* K7.5: POST /reboot arms this only after the 200 JSON response has been
+ * built; the reset fires once the connection has drained (all response
+ * bytes ACKed and the FIN emitted), so the browser always sees the page. */
+static u8 pa220_web_reboot_pending;
+/* K8 v22 (uBootKit one-click semantics): set by POST /result when the
+ * page's update-and-reboot button posted auto_reboot=true; honored the
+ * moment the eMMC region is verified -- the reset then follows once
+ * the apply response drains (existing reboot_pending path). */
+static u8 pa220_web_apply_reboot;
+/* K8: the drain path needs the peer to ACK every response byte and the
+ * FIN slot to be accepted; a browser that walks away or a device TCP
+ * corner that never drains would silently swallow the reset.  The
+ * service loop latches a bounded deadline and forces do_reset. */
+static u32 pa220_web_reboot_deadline;
+/* K8: last forward progress instant (bytes moved or a TCP state
+ * transition).  The listener guard resets a slot that sits still. */
+static u32 pa220_web_progress_ms;
+static char pa220_web_json_buf[4096];
+
+static const char *pa220_web_ci_find(const char *hay, u16 hay_len,
+				     const char *needle);
+
+struct pa220_web_form_fields {
+	char auto_reboot[16];
+	char mode[16];
+	char target[16];
+	char sizes[128];
+	/* K7.5(A): /backup range window fields (decimal or 0x hex). */
+	char start[24];
+	char size[24];
+	/* K7.5(C): /uboot/apply gated write fields. */
+	char confirm[40];
+	char offset[24];
+	/* K8.5: /env/set|unset|reset fields. */
+	char ename[32];
+	char evalue[256];
+	char envfile[2048];
+	/* K8 v25: /network/set fields (frozen main.js networkManager). */
+	char ipaddr[16];
+	char netmask[16];
+	char serverip[16];
+	/* K8 v27: /mac/set field (frozen main.js macManager).  MACs are
+	 * ';'-separated "XX:XX:XX:XX:XX:XX" strings. */
+	char mac_data[512];
+	/* K8 v27: /webterm/exec field (frozen main.js webTerminalManager). */
+	char cmd[256];
+};
+
+#include <mmc.h> /* host: shim in tests/host/http_lifecycle/include */
+#ifndef PA220_WEB_HOST_TEST
+/* Same probe defaults as net/pa220_storage_uboot.c. */
+#ifndef CONFIG_SF_DEFAULT_BUS
+#define CONFIG_SF_DEFAULT_BUS 0
+#endif
+#ifndef CONFIG_SF_DEFAULT_CS
+#define CONFIG_SF_DEFAULT_CS 0
+#endif
+#ifndef CONFIG_SF_DEFAULT_SPEED
+#define CONFIG_SF_DEFAULT_SPEED 10000000
+#endif
+#ifndef CONFIG_SF_DEFAULT_MODE
+#define CONFIG_SF_DEFAULT_MODE SPI_MODE_0
+#endif
+struct pa220_web_mmc_reader {
+	block_dev_desc_t *desc;
+};
+
+static int pa220_web_mmc_read_sector(void *ctx, uint64_t lba,
+				     uint8_t sector[512])
+{
+	struct pa220_web_mmc_reader *reader = ctx;
+	block_dev_desc_t *desc = reader->desc;
+
+	if (!desc || desc->blksz != 512 || !desc->block_read ||
+	    lba >= (uint64_t)desc->lba)
+		return -1;
+	return desc->block_read(desc->dev, (lbaint_t)lba, 1, sector) == 1 ?
+	       0 : -1;
+}
+
+static int pa220_web_storage_scan(struct pa220_partition_table *out)
+{
+	struct pa220_web_mmc_reader reader;
+	struct mmc *mmc;
+	block_dev_desc_t *desc;
+
+	mmc = find_mmc_device(0);
+	if (!mmc || mmc_init(mmc))
+		return -1;
+	desc = mmc_get_dev(0);
+	if (!desc || desc->type == DEV_TYPE_UNKNOWN || desc->blksz != 512)
+		return -1;
+	reader.desc = desc;
+	return pa220_partition_scan(pa220_web_mmc_read_sector, &reader,
+				    (uint64_t)desc->lba, out);
+}
+#else
+extern int pa220_host_storage_scan(struct pa220_partition_table *out);
+
+static int pa220_web_storage_scan(struct pa220_partition_table *out)
+{
+	return pa220_host_storage_scan(out);
+}
+#endif
+
+/* Reviewed install manifest v1 (see reports/pa220/K5).  APPROVED is only
+ * asserted after the canonical policy string matches the digest pinned
+ * below; editing any policy field without updating the pin fails closed. */
+static const struct pa220_install_manifest pa220_web_manifest = {
+	.state = PA220_MANIFEST_PRESENT_UNREVIEWED,
+	.board_type = 20021,
+	.component_count = 1,
+	.manifest_id = "pa220-web-install-v1",
+	.components = {
+		{
+			.name = "firmware",
+			.format_mask = PA220_PLAN_FORMAT_OCTEON |
+				       PA220_PLAN_FORMAT_UIMAGE |
+				       PA220_PLAN_FORMAT_FIT |
+				       PA220_PLAN_FORMAT_ELF32 |
+				       PA220_PLAN_FORMAT_ELF64,
+			.allowed_kind_mask = PA220_PLAN_KIND_PRIMARY |
+					     PA220_PLAN_KIND_LOGICAL |
+					     PA220_PLAN_KIND_GPT,
+			.allowed_mbr_type = 0x83,
+			.gpt_type_guid = {0},
+			.min_bytes = 65536,
+			.max_bytes = 4294967296ULL,
+		},
+	},
+};
+
+static u64 pa220_web_fnv1a(const char *s)
+{
+	u64 h = 0xcbf29ce484222325ULL;
+
+	while (*s) {
+		h ^= (u8)*s++;
+		h *= 0x100000001b3ULL;
+	}
+	return h;
+}
+
+static u8 pa220_web_manifest_approved(struct pa220_install_manifest *m)
+{
+	char canon[160];
+	u64 h;
+
+	if (!m || m->component_count != 1 || !m->components[0].name[0])
+		return 0;
+	snprintf(canon, sizeof(canon), "%s|%u|%u|%s|0x%x|0x%x|0x%02x|%llu|%llu",
+		 m->manifest_id, m->board_type, m->component_count,
+		 m->components[0].name, m->components[0].format_mask,
+		 m->components[0].allowed_kind_mask,
+		 m->components[0].allowed_mbr_type,
+		 (unsigned long long)m->components[0].min_bytes,
+		 (unsigned long long)m->components[0].max_bytes);
+	h = pa220_web_fnv1a(canon);
+	if (h != 0xe12e3c06dd35161aULL)
+		return 0;
+	m->state = PA220_MANIFEST_APPROVED;
+	return 1;
+}
+
+/* Bounded JSON text append; n never exceeds cap. */
+static u32 pa220_web_json_append(char *buf, u32 cap, u32 n, const char *fmt,
+				 ...)
+{
+	va_list ap;
+	int written;
+
+	if (n >= cap)
+		return n;
+	va_start(ap, fmt);
+	written = vsnprintf(buf + n, cap - n, fmt, ap);
+	va_end(ap);
+	if (written < 0)
+		return n;
+	if ((u32)written >= cap - n)
+		return cap - 1;
+	return n + (u32)written;
+}
+
+static u32 pa220_web_json_string(char *buf, u32 cap, u32 n, const char *s)
+{
+	if (n + 2 >= cap)
+		return cap - 1;
+	buf[n++] = '"';
+	while (*s && n + 6 < cap) {
+		u8 c = (u8)*s++;
+
+		if (c == '"' || c == '\\') {
+			buf[n++] = '\\';
+			buf[n++] = (char)c;
+		} else if (c < 0x20) {
+			n += pa220_web_json_append(buf, cap, n, "\\u%04x", c);
+		} else {
+			buf[n++] = (char)c;
+		}
+	}
+	buf[n++] = '"';
+	return n;
+}
+
+static u32 pa220_web_format_mask(enum pa220_image_format f)
+{
+	switch (f) {
+	case PA220_IMAGE_OCTEON_BOOTLOADER: return PA220_PLAN_FORMAT_OCTEON;
+	case PA220_IMAGE_LEGACY_UIMAGE: return PA220_PLAN_FORMAT_UIMAGE;
+	case PA220_IMAGE_FIT_FDT: return PA220_PLAN_FORMAT_FIT;
+	case PA220_IMAGE_ELF32: return PA220_PLAN_FORMAT_ELF32;
+	case PA220_IMAGE_ELF64: return PA220_PLAN_FORMAT_ELF64;
+	default: return 0;
+	}
+}
+
+/* Proposed layout for the repartition option (plan-only; nothing is ever
+ * written by this build).  sizes = comma separated MB values, 1..4 primary
+ * Linux (0x83) partitions on the DOS/MBR layout, first start LBA 16 like
+ * the factory table. */
+static int pa220_web_build_repartition_table(const char *sizes, u64 capacity,
+	struct pa220_partition_table *out)
+{
+	u64 start = 16;
+	u32 count = 0;
+	const char *p = sizes;
+
+	memset(out, 0, sizeof(*out));
+	out->status = PA220_PT_OK;
+	out->format = PA220_PT_DOS_MBR;
+	out->capacity = capacity;
+	if (!sizes || !capacity)
+		return -1;
+	while (*p && count < 4) {
+		u64 mb = 0;
+		u64 sectors;
+
+		while (*p >= '0' && *p <= '9') {
+			mb = mb * 10ULL + (u64)(*p - '0');
+			if (mb > 4294967295ULL)
+				return -1;
+			p++;
+		}
+		if (!mb)
+			return -1;
+		sectors = mb * 2048ULL; /* 1 MB = 2048 sectors of 512B */
+		if (start + sectors > capacity || count >= PA220_PART_MAX)
+			return -1;
+		out->parts[count].index = count + 1;
+		out->parts[count].kind = PA220_PART_PRIMARY;
+		out->parts[count].type = 0x83;
+		out->parts[count].start_lba = start;
+		out->parts[count].sectors = sectors;
+		start += sectors + 8;
+		count++;
+		if (*p == ',')
+			p++;
+		else
+			break;
+	}
+	if (!count || *p)
+		return -1;
+	out->count = count;
+	return 0;
+}
+
+/* Iterate name/value pairs of a captured small multipart form body
+ * (POST /result).  Values are bounded text; binary parts are not expected
+ * and simply yield truncated values. */
+static void pa220_web_parse_form_fields(const u8 *body, u32 len,
+					struct pa220_web_form_fields *f)
+{
+	char boundary[70];
+	u16 blen = pa220_web_upload_boundary_len;
+	u32 pos = 0;
+
+	memset(f, 0, sizeof(*f));
+	if (!body || !blen || blen >= sizeof(boundary))
+		return;
+	memcpy(boundary, pa220_web_upload_boundary, blen);
+	boundary[blen] = '\0';
+	while (pos + (u32)blen + 2U <= len) {
+		u32 limit, hdr_end, part_start, part_end, scan, vstart;
+		const char *fn;
+		char *dest = NULL;
+		u32 dest_cap = 0;
+
+		/* opening delimiter: "--" boundary */
+		while (pos + (u32)blen + 2U <= len &&
+		       !(body[pos] == '-' && body[pos + 1] == '-' &&
+			 !memcmp(body + pos + 2, boundary, blen)))
+			pos++;
+		if (pos + (u32)blen + 2U > len)
+			break;
+		pos += (u32)blen + 2U;
+		if (pos + 2U <= len && body[pos] == '-' && body[pos + 1] == '-')
+			break; /* closing delimiter */
+		if (pos + 2U <= len && body[pos] == '\r' &&
+		    body[pos + 1] == '\n')
+			pos += 2;
+		part_start = pos;
+		/* part header ends at the first CRLFCRLF (bounded 2KB) */
+		limit = part_start + 2048U;
+		if (limit > len)
+			limit = len;
+		for (scan = part_start; scan + 4U <= limit; scan++)
+			if (body[scan] == '\r' && body[scan + 1] == '\n' &&
+			    body[scan + 2] == '\r' && body[scan + 3] == '\n')
+				break;
+		if (scan + 4U > limit)
+			break;
+		hdr_end = scan + 4U;
+		fn = pa220_web_ci_find((const char *)body + part_start,
+				       (u16)(hdr_end - part_start), "name=\"");
+		if (!fn) {
+			pos = hdr_end;
+			continue;
+		}
+		fn += 6;
+		if (!memcmp(fn, "auto_reboot", 11) && fn[11] == '"') {
+			dest = f->auto_reboot;
+			dest_cap = sizeof(f->auto_reboot);
+		} else if (!memcmp(fn, "mode", 4) && fn[4] == '"') {
+			dest = f->mode;
+			dest_cap = sizeof(f->mode);
+		} else if (!memcmp(fn, "target", 6) && fn[6] == '"') {
+			dest = f->target;
+			dest_cap = sizeof(f->target);
+		} else if (!memcmp(fn, "sizes", 5) && fn[5] == '"') {
+			dest = f->sizes;
+			dest_cap = sizeof(f->sizes);
+		} else if (!memcmp(fn, "start", 5) && fn[5] == '"') {
+			dest = f->start;
+			dest_cap = sizeof(f->start);
+		} else if (!memcmp(fn, "size", 4) && fn[4] == '"') {
+			dest = f->size;
+			dest_cap = sizeof(f->size);
+		} else if (!memcmp(fn, "confirm", 7) && fn[7] == '"') {
+			dest = f->confirm;
+			dest_cap = sizeof(f->confirm);
+		} else if (!memcmp(fn, "offset", 6) && fn[6] == '"') {
+			dest = f->offset;
+			dest_cap = sizeof(f->offset);
+		} else if (!memcmp(fn, "name", 4) && fn[4] == '"') {
+			dest = f->ename;
+			dest_cap = sizeof(f->ename);
+		} else if (!memcmp(fn, "value", 5) && fn[5] == '"') {
+			dest = f->evalue;
+			dest_cap = sizeof(f->evalue);
+		} else if (!memcmp(fn, "envfile", 7) && fn[7] == '"') {
+			dest = f->envfile;
+			dest_cap = sizeof(f->envfile);
+		} else if (!memcmp(fn, "ipaddr", 6) && fn[6] == '"') {
+			dest = f->ipaddr;
+			dest_cap = sizeof(f->ipaddr);
+		} else if (!memcmp(fn, "netmask", 7) && fn[7] == '"') {
+			dest = f->netmask;
+			dest_cap = sizeof(f->netmask);
+		} else if (!memcmp(fn, "serverip", 8) && fn[8] == '"') {
+			dest = f->serverip;
+			dest_cap = sizeof(f->serverip);
+		} else if (!memcmp(fn, "mac_data", 8) && fn[8] == '"') {
+			dest = f->mac_data;
+			dest_cap = sizeof(f->mac_data);
+		} else if (!memcmp(fn, "cmd", 3) && fn[3] == '"') {
+			dest = f->cmd;
+			dest_cap = sizeof(f->cmd);
+		}
+		/* value runs to the next CRLF--boundary */
+		vstart = hdr_end;
+		part_end = len;
+		for (scan = vstart; scan + (u32)blen + 4U <= len; scan++)
+			if (body[scan] == '\r' && body[scan + 1] == '\n' &&
+			    body[scan + 2] == '-' && body[scan + 3] == '-' &&
+			    !memcmp(body + scan + 4, boundary, blen)) {
+				part_end = scan;
+				break;
+			}
+		if (part_end > vstart && dest) {
+			u32 n = 0;
+
+			while (vstart < part_end && n + 1 < dest_cap)
+				dest[n++] = (char)body[vstart++];
+			dest[n] = '\0';
+		}
+		pos = part_end;
+	}
+}
+
+/* Serve a web-layer buffer as a streamed response body (K2 body source). */
+static int pa220_web_build_buffered_response(const struct http_request *request,
+					     int status, const char *type,
+					     const char *body, u32 body_len)
+{
+	u16 len = 0;
+
+	pa220_web_response_len = 0;
+	pa220_web_response_off = 0;
+	pa220_web_body_data = NULL;
+	pa220_web_body_len = 0;
+	pa220_web_body_off = 0;
+	if (http_handler_build_header(request, status, type, NULL, body_len, 0,
+				      pa220_web_response,
+				      sizeof(pa220_web_response), &len))
+		return -1;
+	pa220_web_response_len = len;
+	pa220_web_body_data = (const u8 *)body;
+	pa220_web_body_len = body_len;
+	pa220_web_response_ready = 1;
+	pa220_web_conn_served = 1;
+	/* v21: the capture phase of this request is over. */
+	pa220_web_upload_active = 0;
+	/* v21: the request is over -- the "between exchanges" condition
+	 * (served && !request_started) must be reachable on a
+	 * keep-alive connection, or the poll socket can never be
+	 * adopted away from and a click waits for the browser to
+	 * discard it (the v19/v20 pending floods). */
+	pa220_web_request_started = 0;
+	return 0;
+}
+
+static int pa220_web_build_fail_json(const char *type, const char *message)
+{
+	u32 n = 0;
+
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  "{\"status\":\"fail\",\"info\":{\"type\":");
+	n = pa220_web_json_string(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, type);
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  ",\"message\":");
+	n = pa220_web_json_string(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, message);
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, "}}");
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 pa220_web_json_buf, n);
+}
+
+/* K8: every device-side apply failure must leave exactly one serial line;
+ * the JSON-only contract otherwise fails invisibly on the console. */
+static int pa220_web_apply_fail(const char *kind, const char *code,
+				const char *msg)
+{
+	printf("[web] %s apply failed: %s (%s)\n", kind, code, msg);
+	return pa220_web_build_fail_json(code, msg);
+}
+
+/* GET /api/storage: live read-only partition inventory for the install
+ * options UI. */
+static int pa220_web_build_storage_response(void)
+{
+	struct pa220_partition_table table;
+	u32 n = 0;
+	u32 i;
+
+	if (pa220_web_storage_scan(&table) || table.status != PA220_PT_OK) {
+		return pa220_web_build_fail_json("storage_unavailable",
+						 "partition inventory unreadable");
+	}
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  "{\"status\":\"success\",\"info\":{"
+				  "\"capacity_sectors\":%llu,\"format\":\"%s\","
+				  "\"partitions\":[",
+				  (unsigned long long)table.capacity,
+				  table.format == PA220_PT_DOS_MBR ?
+				  "DOS/MBR" : "GPT");
+	for (i = 0; i < table.count && i < PA220_PART_MAX; i++) {
+		const struct pa220_partition *p = &table.parts[i];
+
+		if (i)
+			n = pa220_web_json_append(pa220_web_json_buf,
+						  sizeof(pa220_web_json_buf),
+						  n, ",");
+		n = pa220_web_json_append(pa220_web_json_buf,
+					  sizeof(pa220_web_json_buf), n,
+					  "{\"index\":%u,\"kind\":\"%s\","
+					  "\"type\":\"0x%02x\",\"start_lba\":%llu,"
+					  "\"sectors\":%llu,\"mb\":%llu}",
+					  p->index,
+					  p->kind == PA220_PART_PRIMARY ?
+					  "PRIMARY" :
+					  p->kind == PA220_PART_LOGICAL ?
+					  "LOGICAL" : "GPT",
+					  p->type,
+					  (unsigned long long)p->start_lba,
+					  (unsigned long long)p->sectors,
+					  (unsigned long long)
+					  (p->sectors / 2048ULL));
+	}
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, "]}]");
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 pa220_web_json_buf, n);
+}
+
+static int pa220_web_build_error_response(void);
+static int pa220_web_backup_parse_u64(const char *s, u64 *out);
+
+/* ================= K7.5(C): in-page U-Boot upgrade =================
+ * The frozen firmware flow stays untouched: an OCTEON bootloader image
+ * routed through POST /result arms a chunked, literal-confirmed apply
+ * onto the SPI custom window instead of an eMMC plan.  Every apply call
+ * erases exactly one 64 KiB block, writes one chunk straight from the
+ * validated RAM image, and reads it back for comparison; the final call
+ * CRC-checks the whole window against the RAM image CRC.  Nothing here
+ * writes unless the caller echoes the token the plan handed out. */
+
+/* IEEE crc32, identical semantics to pa220_image.c crc32_ieee. */
+static u32 pa220_web_crc32(u32 crc, const u8 *p, u32 len)
+{
+	u32 bit;
+
+	crc ^= 0xffffffffU;
+	while (len--) {
+		crc ^= *p++;
+		for (bit = 0; bit < 8; bit++)
+			crc = (crc >> 1) ^ ((crc & 1U) ? 0xedb88320U : 0U);
+	}
+	return crc ^ 0xffffffffU;
+}
+
+#ifdef PA220_WEB_HOST_TEST
+extern struct spi_flash *pa220_host_flash_probe(void);
+static struct spi_flash *pa220_web_uboot_flash(void)
+{
+	return pa220_host_flash_probe();
+}
+#else
+static struct spi_flash *pa220_web_uboot_flash(void)
+{
+	return spi_flash_probe(CONFIG_SF_DEFAULT_BUS, CONFIG_SF_DEFAULT_CS,
+			       CONFIG_SF_DEFAULT_SPEED, CONFIG_SF_DEFAULT_MODE);
+}
+#endif
+
+static void pa220_web_uboot_arm(const struct pa220_image_info *image)
+{
+	pa220_web_uboot_armed = 1;
+	pa220_web_uboot_total = image->total_size;
+	pa220_web_uboot_off = 0;
+	pa220_web_uboot_done_ok = 0;
+	pa220_web_uboot_ram_crc =
+		pa220_web_crc32(0, (const u8 *)pa220_web_install_base,
+				(u32)pa220_web_uboot_total);
+	sprintf(pa220_web_uboot_token, "APPLY-%08x", pa220_web_uboot_ram_crc);
+	printf("[web] uboot plan armed total=%u confirm=%s\n",
+	       (u32)pa220_web_uboot_total, pa220_web_uboot_token);
+}
+
+/* Shared install-object emitter for POST /result and GET /uboot/plan. */
+static u32 pa220_web_uboot_json(char *buf, u32 cap, u32 n)
+{
+	u64 erase = ((pa220_web_uboot_total + PA220_WEB_UBOOT_CHUNK - 1) /
+		     PA220_WEB_UBOOT_CHUNK) * PA220_WEB_UBOOT_CHUNK;
+
+	n = pa220_web_json_append(buf, cap, n,
+				  ",\"install\":{\"manifest\":\"%s\","
+				  "\"mode\":\"uboot\",\"target_flash\":\"spi\","
+				  "\"window_base\":%u,\"window_size\":%u,"
+				  "\"erase_blocks\":%u,\"chunk\":%u,"
+				  "\"payload_offset\":%u,\"payload_size\":%u,"
+				  "\"payload_crc\":\"%08x\",\"ram_crc\":\"%08x\","
+				  "\"applied\":%u,\"confirm\":\"%s\"}",
+				  pa220_web_manifest.manifest_id,
+				  (unsigned)PA220_WEB_UBOOT_BASE,
+				  (unsigned)erase,
+				  (unsigned)(erase / PA220_WEB_UBOOT_CHUNK),
+				  (unsigned)PA220_WEB_UBOOT_CHUNK,
+				  (unsigned)pa220_web_uboot_payload_offset,
+				  (unsigned)pa220_web_uboot_payload_size,
+				  pa220_web_uboot_payload_crc,
+				  pa220_web_uboot_ram_crc,
+				  (unsigned)pa220_web_uboot_off,
+				  pa220_web_uboot_token);
+	return n;
+}
+
+static int pa220_web_build_uboot_result(const struct pa220_image_info *image)
+{
+	struct pa220_install_manifest manifest = pa220_web_manifest;
+	u32 n = 0;
+
+	if (!pa220_web_manifest_approved(&manifest))
+		return pa220_web_build_fail_json(
+			"unknown", "no approved install manifest");
+	pa220_web_uboot_payload_offset = (u32)image->header_size;
+	pa220_web_uboot_payload_size = (u32)image->payload_size;
+	pa220_web_uboot_payload_crc = image->data_crc;
+	pa220_web_uboot_arm(image);
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  "{\"status\":\"success\",\"info\":{\"name\":");
+	n = pa220_web_json_string(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  pa220_web_install_name[0] ?
+				  pa220_web_install_name : "u-boot.bin");
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  ",\"size\":%u,\"type\":\"%s\",\"reboot\":false",
+				  (unsigned)pa220_web_install_bytes,
+				  pa220_image_format_name(image->format));
+	n = pa220_web_uboot_json(pa220_web_json_buf,
+				 sizeof(pa220_web_json_buf), n);
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, "}}");
+	if (!n)
+		return pa220_web_build_error_response();
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 pa220_web_json_buf, n);
+}
+
+/* GET /uboot/plan: the armed plan (or an honest not_armed failure) so the
+ * page can drive the confirm/apply loop without touching the manager. */
+static int pa220_web_build_uboot_plan_response(void)
+{
+	u32 n = 0;
+
+	if (!pa220_web_uboot_armed || !pa220_web_install_valid ||
+	    !pa220_web_install_base)
+		return pa220_web_build_fail_json(
+			"not_armed", "no armed U-Boot upgrade plan");
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  "{\"status\":\"success\",\"info\":{\"name\":");
+	n = pa220_web_json_string(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  pa220_web_install_name[0] ?
+				  pa220_web_install_name : "u-boot.bin");
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  ",\"size\":%u,\"type\":\"%s\",\"reboot\":false",
+				  (unsigned)pa220_web_install_bytes,
+				  pa220_image_format_name(
+					  PA220_IMAGE_OCTEON_BOOTLOADER));
+	n = pa220_web_uboot_json(pa220_web_json_buf,
+				 sizeof(pa220_web_json_buf), n);
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, "}}");
+	if (!n)
+		return pa220_web_build_error_response();
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 pa220_web_json_buf, n);
+}
+
+/* POST /uboot/apply: erase one block, write one chunk from RAM, read it
+ * back; the last call verifies the whole window by CRC. */
+static u8 pa220_web_uboot_verify[4096];
+static int pa220_web_build_uboot_apply(void)
+{
+	struct pa220_web_form_fields fields;
+	struct pa220_image_info image;
+	struct spi_flash *sf;
+	u64 off, voff;
+	u32 chunk, n, crc, got;
+	const u8 *base;
+	int final;
+
+	pa220_web_parse_form_fields(pa220_web_result_capture,
+				    pa220_web_upload_received, &fields);
+	printf("[web] uboot apply: recv confirm=%s offset=%s\n",
+	       fields.confirm[0] ? fields.confirm : "<empty>",
+	       fields.offset[0] ? fields.offset : "<empty>");
+	if (!pa220_web_install_valid || !pa220_web_install_base ||
+	    !pa220_web_install_bytes)
+		return pa220_web_apply_fail("uboot",
+			"not_armed", "no validated image in RAM");
+	if (!pa220_web_uboot_armed) {
+		if (pa220_web_uboot_done_ok && fields.confirm[0] &&
+		    !strcmp(fields.confirm, pa220_web_uboot_token)) {
+			u32 rn = pa220_web_json_append(
+				pa220_web_json_buf,
+				sizeof(pa220_web_json_buf), 0,
+				"{\"status\":\"success\",\"info\":{"
+			 "\"mode\":\"uboot_apply\",\"written\":0,"
+			 "\"offset\":%u,\"next_offset\":%u,"
+			 "\"done\":1,\"chunk_crc\":\"%08x\","
+			 "\"ram_crc\":\"%08x\",\"verified\":1}}",
+				(unsigned)pa220_web_uboot_total,
+				(unsigned)pa220_web_uboot_total,
+				pa220_web_uboot_final_crc,
+				pa220_web_uboot_ram_crc);
+			printf("[web] uboot apply: replay done -- plan "
+			       "already complete\n");
+			if (!rn)
+				return pa220_web_build_error_response();
+			return pa220_web_build_buffered_response(
+				&pa220_web_parser.request,
+				200, "application/json",
+				pa220_web_json_buf, rn);
+		}
+		return pa220_web_apply_fail("uboot",
+			"not_armed", "no armed U-Boot upgrade plan");
+	}
+	if (strcmp(fields.confirm, pa220_web_uboot_token))
+		return pa220_web_apply_fail("uboot",
+			"confirm_mismatch",
+			"type the confirm token exactly as shown");
+	if (pa220_image_parse((const uint8_t *)pa220_web_install_base,
+			      (uint64_t)pa220_web_install_bytes, &image) ||
+	    image.format != PA220_IMAGE_OCTEON_BOOTLOADER)
+		return pa220_web_apply_fail("uboot",
+			"unknown", "RAM image is not an OCTEON bootloader");
+	base = (const u8 *)pa220_web_install_base;
+	if (pa220_web_crc32(0, base, (u32)pa220_web_uboot_total) !=
+	    pa220_web_uboot_ram_crc)
+		return pa220_web_apply_fail("uboot",
+			"unknown", "RAM image changed since arming");
+	if (pa220_web_backup_parse_u64(fields.offset, &off) ||
+	    off % PA220_WEB_UBOOT_CHUNK || off >= pa220_web_uboot_total)
+		return pa220_web_apply_fail("uboot",
+			"bad_offset",
+			"offset must be 64KiB-aligned inside the window");
+	chunk = (u32)(pa220_web_uboot_total - off);
+	if (chunk > PA220_WEB_UBOOT_CHUNK)
+		chunk = PA220_WEB_UBOOT_CHUNK;
+	final = (off + chunk >= pa220_web_uboot_total);
+	sf = pa220_web_uboot_flash();
+	if (!sf || !sf->erase || !sf->write || !sf->read)
+		return pa220_web_apply_fail("uboot",
+			"flash_unavailable", "SPI flash probe failed");
+	printf("[web] uboot apply off=%u chunk=%u%s\n", (unsigned)off,
+	       chunk, final ? " final" : "");
+	if (sf->erase(sf, (u32)(PA220_WEB_UBOOT_BASE + off),
+		      PA220_WEB_UBOOT_CHUNK))
+		return pa220_web_apply_fail("uboot",
+			"erase_failed", "block erase failed");
+	if (sf->write(sf, (u32)(PA220_WEB_UBOOT_BASE + off), chunk,
+		      base + off))
+		return pa220_web_apply_fail("uboot",
+			"write_failed", "chunk write failed");
+	/* Chunk readback: byte-compare against the RAM source. */
+	for (voff = 0; voff < chunk; voff += sizeof(pa220_web_uboot_verify)) {
+		got = chunk - (u32)voff > sizeof(pa220_web_uboot_verify) ?
+		      (u32)sizeof(pa220_web_uboot_verify) :
+		      chunk - (u32)voff;
+		if (sf->read(sf, (u32)(PA220_WEB_UBOOT_BASE + off + voff),
+			     got, pa220_web_uboot_verify) ||
+		    memcmp(pa220_web_uboot_verify, base + off + voff, got))
+			return pa220_web_apply_fail("uboot",
+				"verify_failed",
+				"chunk readback differs from RAM image");
+	}
+	crc = pa220_web_crc32(0, base + off, chunk);
+	if (final) {
+		u32 total_crc = 0;
+
+		for (voff = 0; voff < pa220_web_uboot_total;
+		     voff += sizeof(pa220_web_uboot_verify)) {
+			got = pa220_web_uboot_total - voff >
+			      sizeof(pa220_web_uboot_verify) ?
+			      (u32)sizeof(pa220_web_uboot_verify) :
+			      (u32)(pa220_web_uboot_total - voff);
+			if (sf->read(sf, (u32)(PA220_WEB_UBOOT_BASE + voff),
+				     got, pa220_web_uboot_verify))
+				return pa220_web_apply_fail("uboot",
+					"verify_failed",
+					"final readback failed");
+			total_crc = pa220_web_crc32(total_crc,
+						    pa220_web_uboot_verify,
+						    got);
+		}
+		if (total_crc != pa220_web_uboot_ram_crc)
+			return pa220_web_apply_fail("uboot",
+				"verify_failed",
+				"window CRC differs from RAM image");
+		pa220_web_uboot_done_ok = 1;
+		pa220_web_uboot_final_crc = crc;
+		pa220_web_uboot_armed = 0; /* one armed plan, one window */
+		printf("[web] uboot window verified crc=%08x\n", total_crc);
+	}
+	pa220_web_uboot_off = off + chunk;
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), 0,
+				  "{\"status\":\"success\",\"info\":{"
+				  "\"mode\":\"uboot_apply\",\"written\":%u,"
+				  "\"offset\":%u,\"next_offset\":%u,"
+				  "\"done\":%u,\"chunk_crc\":\"%08x\","
+				  "\"ram_crc\":\"%08x\",\"verified\":%u}}",
+				  chunk, (unsigned)off,
+				  (unsigned)pa220_web_uboot_off, final ? 1 : 0,
+				  crc, pa220_web_uboot_ram_crc,
+				  final ? 1 : 0);
+	if (!n)
+		return pa220_web_build_error_response();
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 pa220_web_json_buf, n);
+}
+
+/* ================= K8: eMMC install writer =================
+ * The /result dry-run plan stays read-only by contract; arming only
+ * records state.  Writing happens exclusively through POST /mmc/apply,
+ * one 512 KiB chunk per call (v26), each call re-checking the literal token
+ * the plan handed out and verifying the chunk by readback; the final
+ * call CRC-checks the whole written region.  The first device-side run
+ * stays under the DECISIONS.md:274 per-item authorisation protocol. */
+#ifndef PA220_WEB_HOST_TEST
+static block_dev_desc_t *pa220_web_mmc_dev(void)
+{
+	struct mmc *m = find_mmc_device(0);
+
+	if (m && !mmc_init(m))
+		return mmc_get_dev(0);
+	return NULL;
+}
+#else
+extern struct block_dev_desc *pa220_host_mmc_dev(void);
+static struct block_dev_desc *pa220_web_mmc_dev(void)
+{
+	return pa220_host_mmc_dev();
+}
+#endif
+
+/* Arm the writer from a successful eMMC plan (state only). */
+static void pa220_web_mmc_arm(const struct pa220_image_info *image,
+			      const struct pa220_install_plan *plan,
+			      u32 payload_off, u32 payload_size)
+{
+	(void)image; /* the RAM bytes are re-validated at every apply call */
+	pa220_web_mmc_region_erased = 0;
+	pa220_web_mmc_erase_skip = 0;
+	pa220_web_mmc_head_lba = 0;
+	pa220_web_mmc_head_sectors = 0;
+	pa220_web_mmc_head_saved = 0;
+	pa220_web_mmc_final_crc = 0;
+	pa220_web_mmc_armed = 1;
+	pa220_web_mmc_payload_off = payload_off;
+	pa220_web_mmc_payload_size = payload_size;
+	pa220_web_mmc_start_lba = plan->items[0].target_start_lba;
+	pa220_web_mmc_target_index = plan->items[0].partition_index;
+	pa220_web_mmc_sectors = ((u64)payload_size + 511ULL) / 512ULL;
+	pa220_web_mmc_off_bytes = 0;
+	pa220_web_mmc_done_ok = 0;
+	pa220_web_mmc_ram_crc =
+		pa220_web_crc32(0,
+				(const u8 *)pa220_web_install_base +
+				payload_off, payload_size);
+	sprintf(pa220_web_mmc_token, "APPLY-%08x", pa220_web_mmc_ram_crc);
+	printf("[web] mmc plan armed lba=%llu sectors=%u confirm=%s\n",
+	       (unsigned long long)pa220_web_mmc_start_lba,
+	       (u32)pa220_web_mmc_sectors, pa220_web_mmc_token);
+}
+
+/* Shared armed-plan emitter for GET /mmc/plan. */
+static int pa220_web_build_mmc_plan_response(void)
+{
+	u32 n = 0;
+
+	if (!pa220_web_mmc_armed || !pa220_web_install_valid ||
+	    !pa220_web_install_base)
+		return pa220_web_build_fail_json(
+			"not_armed", "no armed eMMC install plan");
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  "{\"status\":\"success\",\"info\":{\"name\":");
+	n = pa220_web_json_string(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  pa220_web_install_name[0] ?
+				  pa220_web_install_name : "firmware.bin");
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  ",\"size\":%u,\"reboot\":false,"
+				  "\"install\":{\"manifest\":\"%s\","
+				  "\"mode\":\"mmc\",\"target_flash\":\"mmc\","
+				  "\"target_partition\":%u,\"start_lba\":%llu,"
+				  "\"payload_offset\":%u,\"payload_size\":%u,"
+				  "\"chunk_bytes\":%u,\"ram_crc\":\"%08x\","
+				  "\"applied\":%llu,\"confirm\":\"%s\"}}}",
+				  pa220_web_install_bytes,
+				  pa220_web_manifest.manifest_id,
+				  pa220_web_mmc_target_index,
+				  (unsigned long long)pa220_web_mmc_start_lba,
+				  pa220_web_mmc_payload_off,
+				  pa220_web_mmc_payload_size,
+				  PA220_WEB_MMC_CHUNK_SECTORS * 512u,
+				  pa220_web_mmc_ram_crc,
+				  (unsigned long long)pa220_web_mmc_off_bytes,
+				  pa220_web_mmc_token);
+	if (!n)
+		return pa220_web_build_error_response();
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 pa220_web_json_buf, n);
+}
+
+/* K8 v25: the completed plan answers an apply that carries its own
+ * token with the stored done payload.  The v24 device walk lost the
+ * final done=1 response once (guard-vs-drain race, since fixed); the
+ * page's automatic retry then hit the disarmed plan and surfaced a
+ * bogus failure over an install that had actually verified.  This
+ * replay makes any such straggler benign. */
+static int pa220_web_build_mmc_done_replay(void)
+{
+	u32 n = pa220_web_json_append(pa220_web_json_buf,
+				      sizeof(pa220_web_json_buf), 0,
+				      "{\"status\":\"success\",\"info\":{"
+				      "\"mode\":\"mmc_apply\",\"written\":0,"
+				      "\"offset\":%llu,\"next_offset\":%llu,"
+				      "\"done\":1,\"chunk_crc\":\"%08x\","
+				      "\"ram_crc\":\"%08x\",\"verified\":1}}",
+				      (unsigned long long)pa220_web_mmc_off_bytes,
+				      (unsigned long long)pa220_web_mmc_off_bytes,
+				      pa220_web_mmc_final_crc,
+				      pa220_web_mmc_ram_crc);
+	if (!n)
+		return pa220_web_build_error_response();
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 pa220_web_json_buf, n);
+}
+
+/* POST /mmc/apply: write one chunk from the validated RAM image to the
+ * planned eMMC range, read it back, and report. */
+static u8 pa220_web_mmc_verify[65536]; /* K8 v25: 16x fewer read calls */
+static int pa220_web_build_mmc_apply(void)
+{
+	struct pa220_web_form_fields fields;
+	struct pa220_image_info image;
+	struct block_dev_desc *d;
+	u64 off, lba, voff;
+	u32 chunk, n, crc, got, take, write_ms, verify_ms, t0;
+	const u8 *base;
+	int final;
+
+	pa220_web_parse_form_fields(pa220_web_result_capture,
+				    pa220_web_upload_received, &fields);
+	printf("[web] mmc apply: recv confirm=%s offset=%s\n",
+	       fields.confirm[0] ? fields.confirm : "<empty>",
+	       fields.offset[0] ? fields.offset : "<empty>");
+	if (!pa220_web_install_valid || !pa220_web_install_base ||
+	    !pa220_web_install_bytes)
+		return pa220_web_apply_fail("mmc",
+			"not_armed", "no validated image in RAM");
+	if (!pa220_web_mmc_armed) {
+		if (pa220_web_mmc_done_ok && fields.confirm[0] &&
+		    !strcmp(fields.confirm, pa220_web_mmc_token)) {
+			printf("[web] mmc apply: replay done -- plan "
+			       "already complete\n");
+			return pa220_web_build_mmc_done_replay();
+		}
+		return pa220_web_apply_fail("mmc",
+			"not_armed", "no armed eMMC install plan");
+	}
+	if (strcmp(fields.confirm, pa220_web_mmc_token))
+		return pa220_web_apply_fail("mmc",
+			"confirm_mismatch",
+			"type the confirm token exactly as shown");
+	if (pa220_image_parse((const uint8_t *)pa220_web_install_base,
+			      (uint64_t)pa220_web_install_bytes, &image) ||
+	    image.format == PA220_IMAGE_OCTEON_BOOTLOADER)
+		return pa220_web_apply_fail("mmc",
+			"unknown", "RAM image does not match the armed plan");
+	base = (const u8 *)pa220_web_install_base +
+	       pa220_web_mmc_payload_off;
+	if (pa220_web_crc32(0, base, pa220_web_mmc_payload_size) !=
+	    pa220_web_mmc_ram_crc)
+		return pa220_web_apply_fail("mmc",
+			"unknown", "RAM image changed since arming");
+	if (pa220_web_backup_parse_u64(fields.offset, &off) ||
+	    off % 512ULL || off >= pa220_web_mmc_payload_size)
+		return pa220_web_apply_fail("mmc",
+			"bad_offset",
+			"offset must be 512-aligned inside the payload");
+	chunk = pa220_web_mmc_payload_size - (u32)off;
+	if (chunk > PA220_WEB_MMC_CHUNK_SECTORS * 512u)
+		chunk = PA220_WEB_MMC_CHUNK_SECTORS * 512u;
+	write_ms = 0;
+	verify_ms = 0;
+	d = pa220_web_mmc_dev();
+	if (!d || !d->block_write || !d->block_read || d->blksz != 512)
+		return pa220_web_apply_fail("mmc",
+			"flash_unavailable", "eMMC device not available");
+	/* K8 v25/v26: erase the planned span once, on the first authorised
+	 * chunk, before anything programs it.  Drivers without an erase
+	 * op keep the old overwrite behaviour (the write loop itself is
+	 * unaffected; the card just pays the read-erase-program cost). */
+	if (!pa220_web_mmc_region_erased && !pa220_web_mmc_erase_skip &&
+	    d->block_erase) {
+		u64 esec = (pa220_web_mmc_payload_size + 511ULL) / 512ULL;
+		u32 t0 = (u32)get_timer(0);
+
+		printf("[web] mmc region erase lba=%llu sectors=%llu\n",
+		       (unsigned long long)pa220_web_mmc_start_lba,
+		       (unsigned long long)esec);
+		pa220_web_mmc_head_lba = (u32)(pa220_web_mmc_start_lba /
+			PA220_WEB_MMC_ERASE_GROUP_SECTORS) *
+			PA220_WEB_MMC_ERASE_GROUP_SECTORS;
+		pa220_web_mmc_head_sectors =
+			(u32)(pa220_web_mmc_start_lba -
+			      pa220_web_mmc_head_lba);
+		if (pa220_web_mmc_head_sectors) {
+			/* The card snap-erases the whole group below the
+			 * span (v25 serial: "changed to 0x7a2000~..." =
+			 * 448 sectors of part2's tail).  Save it first. */
+			if (d->block_read(d->dev,
+					  (lbaint_t)pa220_web_mmc_head_lba,
+					  (lbaint_t)pa220_web_mmc_head_sectors,
+					  pa220_web_mmc_head_save.b) !=
+			    (unsigned long)pa220_web_mmc_head_sectors) {
+				pa220_web_mmc_erase_skip = 1;
+				printf("[web] mmc erase skipped: cannot "
+				       "save the %u head collateral "
+				       "sectors\n",
+				       pa220_web_mmc_head_sectors);
+			} else {
+				pa220_web_mmc_head_saved = 1;
+				printf("[web] mmc head collateral saved "
+				       "lba=%u sectors=%u\n",
+				       pa220_web_mmc_head_lba,
+				       pa220_web_mmc_head_sectors);
+			}
+		}
+		if (!pa220_web_mmc_erase_skip) {
+			if (d->block_erase(d->dev,
+					   (lbaint_t)pa220_web_mmc_start_lba,
+					   (lbaint_t)esec) !=
+			    (unsigned long)esec)
+				return pa220_web_apply_fail("mmc",
+					"erase_failed",
+					"region erase failed");
+			pa220_web_mmc_region_erased = 1;
+			printf("[web] mmc region erased (%ums)\n",
+			       (u32)get_timer(0) - t0);
+		}
+	}
+	/* Whole sectors except a short tail: pad the tail sector with
+	 * zeros in a bounce buffer, then compare only the payload bytes.
+	 * lba already includes the payload offset (off/512); the readback
+	 * below must add only the intra-chunk sector index. */
+	lba = pa220_web_mmc_start_lba + off / 512ULL;
+	final = (off + chunk >= pa220_web_mmc_payload_size);
+	{
+		u64 chunk_sectors = ((u64)chunk + 511ULL) / 512ULL;
+
+		/* K8 v26: stage the whole chunk (tail zero-padded) through
+		 * the aligned buffer -- see pa220_web_mmc_stage. */
+		memcpy(pa220_web_mmc_stage.b, base + off, chunk);
+		if (chunk % 512u)
+			memset(pa220_web_mmc_stage.b + chunk, 0,
+			       (u32)(chunk_sectors * 512u) - chunk);
+		t0 = (u32)get_timer(0);
+		if (d->block_write(d->dev, (lbaint_t)lba,
+				   (lbaint_t)chunk_sectors,
+				   pa220_web_mmc_stage.b) !=
+		    (unsigned long)chunk_sectors)
+			return pa220_web_apply_fail("mmc",
+				"write_failed", "chunk write failed");
+		write_ms = (u32)get_timer(0) - t0;
+	}
+	/* Chunk readback: byte-compare against the RAM source. */
+	t0 = (u32)get_timer(0);
+	for (voff = 0; voff < chunk; voff += sizeof(pa220_web_mmc_verify)) {
+		got = chunk - (u32)voff > sizeof(pa220_web_mmc_verify) ?
+		      (u32)sizeof(pa220_web_mmc_verify) :
+		      chunk - (u32)voff;
+		take = ((voff + got + 511ULL) / 512ULL) * 512ULL -
+		       (u32)voff;
+		if (take > sizeof(pa220_web_mmc_verify))
+			take = sizeof(pa220_web_mmc_verify);
+		if (d->block_read(d->dev,
+				  (lbaint_t)(lba + voff / 512ULL),
+				  (lbaint_t)((take + 511ULL) / 512ULL),
+				  pa220_web_mmc_verify) !=
+		    (lbaint_t)((take + 511ULL) / 512ULL))
+			return pa220_web_apply_fail("mmc",
+				"verify_failed", "chunk readback failed");
+		if (memcmp(pa220_web_mmc_verify, base + off + voff, got))
+			return pa220_web_apply_fail("mmc",
+				"verify_failed",
+				"chunk readback differs from RAM image");
+	}
+	verify_ms = (u32)get_timer(0) - t0;
+	/* One serial line per chunk with the split the next device
+	 * session needs: if write stays ~seconds at 512 KiB the card's
+	 * program path itself is the cost; if it drops to tens of ms
+	 * the v25 slowness was the unaligned per-sector write path. */
+	printf("[web] mmc apply off=%llu chunk=%u lba=%llu "
+	       "write=%ums verify=%ums%s\n",
+	       (unsigned long long)off, chunk, (unsigned long long)lba,
+	       write_ms, verify_ms, final ? " final" : "");
+	crc = pa220_web_crc32(0, base + off, chunk);
+	if (final) {
+		u32 total_crc = 0;
+
+		for (voff = 0; voff < pa220_web_mmc_payload_size;
+		     voff += sizeof(pa220_web_mmc_verify)) {
+			got = pa220_web_mmc_payload_size - (u32)voff >
+			      sizeof(pa220_web_mmc_verify) ?
+			      (u32)sizeof(pa220_web_mmc_verify) :
+			      pa220_web_mmc_payload_size - (u32)voff;
+			take = ((voff + got + 511ULL) / 512ULL) * 512ULL -
+			       (u32)voff;
+			if (take > sizeof(pa220_web_mmc_verify))
+				take = sizeof(pa220_web_mmc_verify);
+			if (d->block_read(d->dev,
+					  (lbaint_t)(pa220_web_mmc_start_lba +
+						     voff / 512ULL),
+					  (lbaint_t)((take + 511ULL) / 512ULL),
+					  pa220_web_mmc_verify) !=
+			    (lbaint_t)((take + 511ULL) / 512ULL))
+				return pa220_web_apply_fail("mmc",
+					"verify_failed",
+					"final readback failed");
+			total_crc = pa220_web_crc32(total_crc,
+						    pa220_web_mmc_verify, got);
+		}
+		if (total_crc != pa220_web_mmc_ram_crc)
+			return pa220_web_apply_fail("mmc",
+				"verify_failed",
+				"region CRC differs from RAM image");
+		pa220_web_mmc_done_ok = 1;
+		pa220_web_mmc_final_crc = crc;
+		pa220_web_mmc_armed = 0; /* one armed plan, one region */
+		printf("[web] mmc region verified crc=%08x\n", total_crc);
+		if (pa220_web_mmc_head_saved) {
+			if (d->block_write(d->dev,
+					   (lbaint_t)pa220_web_mmc_head_lba,
+					   (lbaint_t)pa220_web_mmc_head_sectors,
+					   pa220_web_mmc_head_save.b) ==
+			    (unsigned long)pa220_web_mmc_head_sectors) {
+				pa220_web_mmc_head_saved = 0;
+				printf("[web] mmc head collateral "
+				       "restored\n");
+			} else {
+				printf("[web] mmc head collateral restore "
+				       "FAILED\n");
+			}
+		}
+		if (pa220_web_apply_reboot) {
+			pa220_web_apply_reboot = 0;
+			pa220_web_reboot_pending = 1;
+			pa220_web_reboot_deadline = 0;
+			puts("[web] auto_reboot: reset follows once the "
+			     "apply response drains\n");
+		}
+	}
+	pa220_web_mmc_off_bytes = off + chunk;
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), 0,
+				  "{\"status\":\"success\",\"info\":{"
+				  "\"mode\":\"mmc_apply\",\"written\":%u,"
+				  "\"offset\":%llu,\"next_offset\":%llu,"
+				  "\"done\":%u,\"chunk_crc\":\"%08x\","
+				  "\"ram_crc\":\"%08x\",\"verified\":%u}}",
+				  chunk, (unsigned long long)off,
+				  (unsigned long long)pa220_web_mmc_off_bytes,
+				  final ? 1 : 0, crc,
+				  pa220_web_mmc_ram_crc, final ? 1 : 0);
+	if (!n)
+		return pa220_web_build_error_response();
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 pa220_web_json_buf, n);
+}
+
+/* POST /reboot: answer first, reset when the connection has drained. */
+static int pa220_web_build_reboot_response(void)
+{
+	u32 n = 0;
+
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), 0,
+				  "{\"status\":\"success\",\"info\":{"
+				  "\"mode\":\"reboot\"}}");
+	if (!n)
+		return pa220_web_build_error_response();
+	if (pa220_web_build_buffered_response(&pa220_web_parser.request,
+					      200, "application/json",
+					      pa220_web_json_buf, n))
+		return -1;
+	pa220_web_reboot_pending = 1;
+	pa220_web_reboot_deadline = 0; /* latched on the first service tick */
+	puts("[web] reboot armed; reset follows once the response drains\n");
+	return 0;
+}
+
+/* POST /result: uBootKit continue-step contract carrying the PA-220 dry-run
+ * install plan.  Parses the captured form fields, re-validates the uploaded
+ * image, scans the live inventory (or builds the proposed repartition
+ * layout), and runs the manifest-gated planner.  Nothing is written. */
+static int pa220_web_build_result_response(void)
+{
+	struct pa220_web_form_fields fields;
+	struct pa220_install_manifest manifest = pa220_web_manifest;
+	struct pa220_partition_table live, plan_table;
+	struct pa220_image_info image;
+	struct pa220_plan_component comp;
+	struct pa220_target_selection selection;
+	struct pa220_install_plan plan;
+	enum pa220_plan_status status;
+	u32 target = 0, i, n = 0;
+	int repartition = 0;
+	u64 capacity;
+
+	if (!pa220_web_install_valid || !pa220_web_install_base ||
+	    !pa220_web_install_bytes)
+		return pa220_web_build_fail_json("unknown",
+						 "no validated upload in RAM");
+	pa220_web_parse_form_fields(pa220_web_result_capture,
+				    pa220_web_upload_received, &fields);
+	if (strcmp(fields.mode, "repartition") == 0)
+		repartition = 1;
+	for (i = 0; fields.target[i]; i++) {
+		if (fields.target[i] < '0' || fields.target[i] > '9')
+			return pa220_web_build_fail_json("unknown",
+							 "invalid target partition");
+		target = target * 10U + (u32)(fields.target[i] - '0');
+	}
+	/* The frozen uBootKit main.js posts only auto_reboot; an absent
+	 * target selects the default firmware partition.  K8 device
+	 * session: part3 (factory sysroot slot 2) per the user's
+	 * directive -- part2 stays factory for rollback.  The dry-run
+	 * plan names it explicitly before any write is authorised. */
+	if (!target)
+		target = 3;
+	if (pa220_image_parse((const uint8_t *)pa220_web_install_base,
+			      (uint64_t)pa220_web_install_bytes, &image))
+		return pa220_web_build_fail_json("unknown",
+						 "uploaded image failed validation");
+	/* K7.5(C): a bootloader image upgrades the SPI custom window, not
+	 * the eMMC firmware partitions.  Build the U-Boot plan and arm the
+	 * chunked apply instead of the eMMC planner. */
+	if (image.format == PA220_IMAGE_OCTEON_BOOTLOADER)
+		return pa220_web_build_uboot_result(&image);
+	if (!pa220_web_manifest_approved(&manifest))
+		return pa220_web_build_fail_json("unknown",
+						 "no approved install manifest");
+	if (pa220_web_storage_scan(&live) || live.status != PA220_PT_OK)
+		return pa220_web_build_fail_json("storage_unavailable",
+						 "partition inventory unreadable");
+	capacity = live.capacity;
+	if (repartition) {
+		if (pa220_web_build_repartition_table(fields.sizes, capacity,
+						      &plan_table))
+			return pa220_web_build_fail_json("unknown",
+							 "invalid repartition layout");
+	} else {
+		plan_table = live;
+	}
+
+	memset(&comp, 0, sizeof(comp));
+	memcpy(comp.name, "firmware", sizeof("firmware"));
+	comp.format_mask = pa220_web_format_mask(image.format);
+	comp.source_offset = (image.format == PA220_IMAGE_LEGACY_UIMAGE ||
+			      image.format == PA220_IMAGE_OCTEON_BOOTLOADER) ?
+			     image.header_size : 0;
+	comp.size_bytes = (image.format == PA220_IMAGE_LEGACY_UIMAGE ||
+			   image.format == PA220_IMAGE_OCTEON_BOOTLOADER) ?
+			  image.payload_size : image.total_size;
+	comp.integrity_verified = 1;
+	/* v22: the update-and-reboot button drives the whole flow; the
+	 * reset fires automatically once the write verifies. */
+	pa220_web_apply_reboot =
+	    (u8)(!strcmp(fields.auto_reboot, "true"));
+
+	memset(&selection, 0, sizeof(selection));
+	memcpy(selection.component_name, "firmware", sizeof("firmware"));
+	selection.partition_index = target;
+
+	status = pa220_install_plan_build(&manifest, &plan_table,
+					  comp.size_bytes, &comp, 1,
+					  &selection, 1, &plan);
+	if (status != PA220_PLAN_OK)
+		return pa220_web_build_fail_json("unknown",
+						 pa220_plan_status_name(status));
+	/* K8: arm the chunked eMMC writer (state only -- the /result JSON
+	 * below stays byte-identical to the frozen contract). */
+	pa220_web_mmc_arm(&image, &plan, (u32)comp.source_offset,
+			  (u32)comp.size_bytes);
+
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  "{\"status\":\"success\",\"info\":{\"name\":");
+	n = pa220_web_json_string(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  pa220_web_install_name[0] ?
+				  pa220_web_install_name : "firmware.bin");
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  ",\"size\":%u,\"type\":\"%s\",\"reboot\":false,"
+				  "\"install\":{\"manifest\":\"%s\",\"mode\":\"%s\","
+				  "\"board_compatible\":%u,\"crc_valid\":%u,"
+				  "\"capacity_sectors\":%llu,"
+				  "\"target_partition\":%u,"
+				  "\"target_start_lba\":%llu,"
+				  "\"target_sectors\":%llu,"
+				  "\"required_sectors\":%llu,"
+				  "\"source_offset\":%llu,\"source_size\":%llu",
+				  pa220_web_install_bytes,
+				  pa220_image_format_name(image.format),
+				  manifest.manifest_id,
+				  repartition ? "repartition" : "existing",
+				  image.board_compatible,
+				  image.crc_valid,
+				  (unsigned long long)capacity,
+				  plan.items[0].partition_index,
+				  (unsigned long long)
+				  plan.items[0].target_start_lba,
+				  (unsigned long long)
+				  plan.items[0].target_sectors,
+				  (unsigned long long)
+				  plan.items[0].required_sectors,
+				  (unsigned long long)
+				  plan.items[0].source_offset,
+				  (unsigned long long)
+				  plan.items[0].source_size);
+	if (repartition) {
+		n = pa220_web_json_append(pa220_web_json_buf,
+					  sizeof(pa220_web_json_buf), n,
+					  ",\"repartition\":{\"proposed\":true,"
+					  "\"parts\":[");
+		for (i = 0; i < plan_table.count; i++) {
+			const struct pa220_partition *p =
+				&plan_table.parts[i];
+
+			if (i)
+				n = pa220_web_json_append(pa220_web_json_buf,
+					sizeof(pa220_web_json_buf), n, ",");
+			n = pa220_web_json_append(pa220_web_json_buf,
+				sizeof(pa220_web_json_buf), n,
+				"{\"index\":%u,\"start_lba\":%llu,"
+				"\"sectors\":%llu,\"mb\":%llu}",
+				p->index,
+				(unsigned long long)p->start_lba,
+				(unsigned long long)p->sectors,
+				(unsigned long long)(p->sectors / 2048ULL));
+		}
+		n = pa220_web_json_append(pa220_web_json_buf,
+					  sizeof(pa220_web_json_buf), n,
+					  "]}");
+	} else {
+		n = pa220_web_json_append(pa220_web_json_buf,
+					  sizeof(pa220_web_json_buf), n,
+					  ",\"repartition\":null");
+	}
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, "}}}");
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 pa220_web_json_buf, n);
+}
+
+#ifdef PA220_WEB_HOST_TEST
+/* Host fixtures reserve a plain buffer; see tests/host/http_lifecycle. */
+extern int pa220_host_upload_reserve(u32 bytes, u8 **base);
+#else
+/* Self-contained load-address resolution: no simple_strtoul/config.h
+ * dependency, so host harnesses compile this branch without defining it. */
+#ifndef PA220_WEB_FALLBACK_LOAD_ADDR
+#ifdef CONFIG_SYS_LOAD_ADDR
+#define PA220_WEB_FALLBACK_LOAD_ADDR CONFIG_SYS_LOAD_ADDR
+#else
+#define PA220_WEB_FALLBACK_LOAD_ADDR 0x20000000UL
+#endif
+#endif
+static unsigned long pa220_web_hex_addr(const char *s)
+{
+	unsigned long v = 0;
+
+	if (!s)
+		return 0;
+	if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+		s += 2;
+	while (*s) {
+		int d;
+
+		if (*s >= '0' && *s <= '9')
+			d = *s - '0';
+		else if (*s >= 'a' && *s <= 'f')
+			d = *s - 'a' + 10;
+		else if (*s >= 'A' && *s <= 'F')
+			d = *s - 'A' + 10;
+		else
+			break;
+		v = (v << 4) | (unsigned long)d;
+		s++;
+	}
+	return v;
+}
+
+static int pa220_web_upload_reserve_ram(u32 bytes, u8 **base)
+{
+	unsigned long load;
+	u64 mem_top;
+	char *s;
+
+	if (!gd || !gd->bd)
+		return -1;
+	if (bytes > HTTP_REQ_BODY_MAX)
+		return -1;
+	s = getenv("loadaddr");
+	load = s ? pa220_web_hex_addr(s) : PA220_WEB_FALLBACK_LOAD_ADDR;
+	if (load < (unsigned long)PA220_WEB_UPLOAD_MIN_ADDR)
+		return -1;
+	mem_top = (u64)gd->bd->bi_memstart + gd->bd->bi_memsize;
+	if (!mem_top ||
+	    (u64)load + bytes + PA220_WEB_UPLOAD_TOP_MARGIN > mem_top)
+		return -1;
+	*base = (u8 *)load;
+	return 0;
+}
+#endif
+
+static void pa220_web_upload_state_clear(void)
+{
+	pa220_web_backup_streaming = 0;
+	pa220_web_drain_active = 0;
+	pa220_web_drain_remaining = 0;
+	pa220_web_upload_active = 0;
+	pa220_web_upload_expected = 0;
+	pa220_web_upload_boundary_len = 0;
+	pa220_web_upload_base = NULL;
+	pa220_web_upload_received = 0;
+	pa220_web_upload_result = 0;
+	pa220_web_upload_image = 0;
+	pa220_web_upload_fail_type = 0;
+	pa220_web_upload_bytes = 0;
+	memset(pa220_web_upload_name, 0, sizeof(pa220_web_upload_name));
+	pa220_web_webterm_upload = 0;
+}
+static u32 pa220_web_write_retry_deadline;
+static u32 pa220_web_close_retry_deadline;
+
+static void pa220_web_http_reset(void)
+{
+	http_request_parser_reset(&pa220_web_parser);
+	memset(&pa220_web_info, 0, sizeof(pa220_web_info));
+	memset(pa220_web_rx, 0, sizeof(pa220_web_rx));
+	memset(pa220_web_response, 0, sizeof(pa220_web_response));
+	pa220_web_response_len = 0;
+	pa220_web_response_off = 0;
+	pa220_web_body_data = NULL;
+	pa220_web_body_len = 0;
+	pa220_web_body_off = 0;
+	pa220_web_backup_streaming = 0;
+	pa220_web_reboot_pending = 0;
+	pa220_web_reboot_deadline = 0;
+	pa220_web_request_started = 0;
+	pa220_web_conn_served = 0;
+	pa220_web_response_ready = 0;
+	pa220_web_response_closing = 0;
+	pa220_web_request_deadline = 0;
+	pa220_web_write_retry_deadline = 0;
+	pa220_web_close_retry_deadline = 0;
+	pa220_web_upload_state_clear();
+}
+
+static void pa220_web_reset_listener(void)
+{
+	u8 local_ip[4];
+	u32 next_iss = pa220_web_connection.iss + 0x10001U;
+
+	memcpy(local_ip, pa220_web_connection.local_ip, sizeof(local_ip));
+	tcp_ipv4_tx_clear(&pa220_web_peer);
+	pa220_web_http_reset();
+	tcp_core_init(&pa220_web_connection);
+	(void)tcp_core_listen(&pa220_web_connection, local_ip,
+			      PA220_WEB_TCP_PORT, next_iss);
+}
+
+static u16 pa220_web_request_uri_len(const struct http_request *q);
+
+/* K3: bounded request log line for the /syslog/poll event ring.  Poll
+ * requests themselves are never logged -- each poll would otherwise log
+ * itself and the next poll would echo that line back, forever. */
+static void pa220_web_log_request(const struct http_request *q, int status)
+{
+	char line[HTTP_HANDLER_SYSLOG_LINE_MAX];
+	u16 method_len, uri_len, n = 0, i;
+	static const char poll_uri[] = "/syslog/poll";
+
+	if (!q) {
+		http_handler_syslog_event("pa220 web: request error -> 400\n",
+					  sizeof("pa220 web: request error -> 400\n") - 1);
+		return;
+	}
+	method_len = (u16)strlen(q->method);
+	uri_len = pa220_web_request_uri_len(q);
+	if (method_len > 8)
+		method_len = 8;
+	if (uri_len > 64)
+		uri_len = 64;
+	if (uri_len == sizeof(poll_uri) - 1 &&
+	    !memcmp(q->uri, poll_uri, sizeof(poll_uri) - 1))
+		return;
+	for (i = 0; i < method_len && n < sizeof(line) - 16; i++)
+		line[n++] = q->method[i];
+	if (n < sizeof(line) - 16)
+		line[n++] = ' ';
+	for (i = 0; i < uri_len && n < sizeof(line) - 16; i++)
+		line[n++] = q->uri[i];
+	if (n < sizeof(line) - 12)
+		n += (u16)sprintf(line + n, " -> %d\n", status);
+	http_handler_syslog_event(line, n);
+}
+
+static int pa220_web_build_error_response(void)
+{
+	/* NULL request is intentionally mapped by the existing handler to 400. */
+	if (http_handler_build(NULL, NULL, pa220_web_response,
+			       sizeof(pa220_web_response),
+			       &pa220_web_response_len))
+		return -1;
+	printf("[web] request rejected: %s, rx=%u head=\"%.*s\"\n",
+	       http_request_error_string(pa220_web_parser.error),
+	       (unsigned)pa220_web_parser.rx_len,
+	       (int)(pa220_web_parser.rx_len < 32 ? pa220_web_parser.rx_len :
+						     32),
+	       (const char *)pa220_web_parser.rx);
+	pa220_web_log_request(NULL, 400);
+	pa220_web_response_off = 0;
+	pa220_web_response_ready = 1;
+	pa220_web_conn_served = 1;
+	/* v21: the capture phase of this request is over. */
+	pa220_web_upload_active = 0;
+	/* v21: the request is over -- the "between exchanges" condition
+	 * (served && !request_started) must be reachable on a
+	 * keep-alive connection, or the poll socket can never be
+	 * adopted away from and a click waits for the browser to
+	 * discard it (the v19/v20 pending floods). */
+	pa220_web_request_started = 0;
+	return 0;
+}
+
+/*
+ * K7.5(A): uBootKit POST /backup export contract.  The frozen main.js
+ * posts multipart form fields (mode=full|range, target, start, size) and
+ * consumes the reply as an octet-stream download with a Content-
+ * Disposition filename.  Targets mirror the /sysinfo schema the page
+ * loaded: raw:spi / raw:mmc / raw:nand for whole devices, smem:<name> for
+ * the documented OEM SPI layout rows, mmc:<name> for live MBR partitions.
+ * The payload never rests in RAM: the body phase refills an 8 KiB window
+ * straight from flash between ACKs (a new segment is only written once
+ * the previous one drained, so the bounce buffer is never aliased).
+ */
+#ifndef PA220_WEB_HOST_TEST
+static struct spi_flash *pa220_web_backup_flash;
+static block_dev_desc_t *pa220_web_backup_desc;
+#endif
+
+/* Pull the next chunk at the absolute stream offset into dst.  Host
+ * builds substitute a deterministic pattern so tests can assert window
+ * arithmetic without flash hardware. */
+static int pa220_web_backup_fill(u8 *dst, u32 len)
+{
+	u64 off = pa220_web_backup_base + pa220_web_backup_done;
+
+#ifndef PA220_WEB_HOST_TEST
+	if (pa220_web_backup_source == 0) {
+		if (!pa220_web_backup_flash ||
+		    pa220_web_backup_flash->read(pa220_web_backup_flash,
+						 (u32)off, len, dst))
+			return -1;
+		return 0;
+	}
+	/* MMC: byte-granular export through 512-byte bounce sectors so
+	 * unaligned range windows stay correct. */
+	{
+		static u8 sector[512];
+		u32 got = 0;
+
+		while (got < len) {
+			u64 lba = off / 512ULL;
+			u32 into = (u32)(off % 512ULL);
+			u32 take = 512u - into;
+			block_dev_desc_t *d = pa220_web_backup_desc;
+
+			if (take > len - got)
+				take = len - got;
+			if (!d || !d->block_read || d->blksz != 512 ||
+			    lba >= (u64)d->lba)
+				return -1;
+			if (d->block_read(d->dev, (lbaint_t)lba, 1, sector) != 1)
+				return -1;
+			memcpy(dst + got, sector + into, take);
+			off += take;
+			got += take;
+		}
+		return 0;
+	}
+#else
+	{
+		u32 i;
+
+		for (i = 0; i < len; i++)
+			dst[i] = (u8)((off + (u64)i) * 31u + 7u);
+	}
+	return 0;
+#endif
+}
+
+/* Accept both "0x" hex and plain decimal byte counts (the page sends
+ * decimal strings; the hex form keeps curl diagnostics ergonomic). */
+static int pa220_web_backup_parse_u64(const char *s, u64 *out)
+{
+	u64 value = 0;
+	int digits = 0, base = 10;
+
+	if (!s || !*s)
+		return -1;
+	if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+		base = 16;
+		s += 2;
+		if (!*s)
+			return -1;
+	}
+	for (; *s; s++) {
+		u8 d;
+
+		if (*s >= '0' && *s <= '9')
+			d = (u8)(*s - '0');
+		else if (base == 16 && *s >= 'a' && *s <= 'f')
+			d = (u8)(*s - 'a' + 10);
+		else if (base == 16 && *s >= 'A' && *s <= 'F')
+			d = (u8)(*s - 'A' + 10);
+		else
+			return -1;
+		if (value > (0xFFFFFFFFFFFFFFFFULL - (u64)d) / (u64)base)
+			return -1; /* overflow */
+		value = value * (u64)base + (u64)d;
+		digits++;
+	}
+	if (!digits || !out)
+		return -1;
+	*out = value;
+	return 0;
+}
+
+/* Resolve a main.js backup target against the storage snapshot served by
+ * /sysinfo.  Returns 0 and fills base/total/source, -1 on unknown or
+ * absent targets.  Window totals are bounded by the target itself; the
+ * 32-bit Content-Length cap is enforced by the caller. */
+static int pa220_web_backup_resolve(struct http_handler_storage *st,
+				    const char *target, u8 *source,
+				    u64 *base, u64 *total)
+{
+	if (!strncmp(target, "raw:", 4)) {
+		const char *dev = target + 4;
+
+		if (!strcmp(dev, "spi")) {
+			if (!st->spi_present)
+				return -1;
+			*source = 0;
+			*base = 0;
+			*total = st->spi_size;
+			return 0;
+		}
+		if (!strcmp(dev, "mmc")) {
+			if (!st->mmc_present)
+				return -1;
+			*source = 1;
+			*base = 0;
+			*total = st->mmc_size;
+			return 0;
+		}
+		return -1; /* raw:nand and friends are absent on this board */
+	}
+	if (!strncmp(target, "smem:", 5)) {
+		const char *name = target + 5;
+		u8 i;
+
+		for (i = 0; i < st->spi_parts; i++) {
+			if (!strncmp(st->spi_part[i].name, name,
+				     HTTP_HANDLER_PART_NAME_MAX)) {
+				*source = 0;
+				*base = st->spi_part[i].start;
+				*total = st->spi_part[i].size;
+				return 0;
+			}
+		}
+		return -1;
+	}
+	if (!strncmp(target, "mmc:", 4)) {
+		const char *name = target + 4;
+		u8 i;
+
+		for (i = 0; i < st->mmc_parts; i++) {
+			if (!strncmp(st->mmc_part[i].name, name,
+				     HTTP_HANDLER_PART_NAME_MAX)) {
+				*source = 1;
+				*base = st->mmc_part[i].start;
+				*total = st->mmc_part[i].size;
+				return 0;
+			}
+		}
+		return -1;
+	}
+	return -1;
+}
+
+/* Filename must survive the main.js regex: only safe ASCII inside the
+ * quoted token; anything else becomes '_'. */
+static void pa220_web_backup_filename(const char *target, u64 base, u64 total,
+				      char *out, u16 cap)
+{
+	static const char hex[] = "0123456789abcdef";
+	const char *p;
+	u16 n = 0;
+	int i;
+
+	for (p = target; *p && n + 1 < cap; p++) {
+		char c = *p;
+
+		if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+		      (c >= '0' && c <= '9') || c == '.' || c == '-' ||
+		      c == '_'))
+			c = '_';
+		out[n++] = c;
+	}
+	/* Range windows carry their span in the name for forensics. */
+	if (base || 1) {
+		if (n + 1 < cap)
+			out[n++] = '_';
+		for (i = 7; i >= 0 && n + 1 < cap; i--)
+			out[n++] = hex[(base >> (i * 4)) & 0xf];
+		if (n + 1 < cap)
+			out[n++] = '_';
+		for (i = 7; i >= 0 && n + 1 < cap; i--)
+			out[n++] = hex[(total >> (i * 4)) & 0xf];
+	}
+	if (n + 5 <= cap) {
+		out[n++] = '.';
+		out[n++] = 'b';
+		out[n++] = 'i';
+		out[n++] = 'n';
+	}
+	out[n] = '\0';
+}
+
+/* Range windows are relative to the resolved target window (the page
+ * asks for byte offsets inside the selected item, mirroring the uBootKit
+ * range hint). */
+
+/* POST /backup: resolve the requested export window, arm the flash-fed
+ * stream, and advertise the full length in a 200 octet-stream header.
+ * Everything that can fail is validated BEFORE the header is sent, so
+ * error paths stay ordinary 400 pages. */
+static int pa220_web_build_backup_response(void)
+{
+	struct pa220_web_form_fields fields;
+	struct http_request *q = &pa220_web_parser.request;
+	char disposition[96];
+	u64 base = 0, total = 0, start = 0, size = 0;
+	u8 source = 0;
+
+	pa220_web_backup_streaming = 0;
+	if (http_handler_get_device_info(&pa220_web_info))
+		return pa220_web_build_error_response();
+	pa220_web_parse_form_fields(pa220_web_result_capture,
+				    pa220_web_upload_received, &fields);
+	if (strcmp(fields.mode, "full") && strcmp(fields.mode, "range"))
+		return pa220_web_build_error_response();
+	if (pa220_web_backup_resolve(&pa220_web_info.storage, fields.target,
+				     &source, &base, &total))
+		return pa220_web_build_error_response();
+	if (!strcmp(fields.mode, "full")) {
+		start = base;
+		size = total;
+	} else {
+		u64 rel;
+
+		if (pa220_web_backup_parse_u64(fields.start, &rel) ||
+		    pa220_web_backup_parse_u64(fields.size, &size) ||
+		    !size)
+			return pa220_web_build_error_response();
+		if (rel > total || size > total - rel)
+			return pa220_web_build_error_response();
+		start = base + rel;
+	}
+	if (size > 0xFFFFFFFFULL)
+		return pa220_web_build_error_response(); /* u32 Content-Length */
+
+	pa220_web_backup_filename(fields.target, start, size, disposition,
+				  (u16)(sizeof(disposition) - 40));
+	/* "attachment; filename=" is 21 chars; the memcpy includes the
+	 * opening quote, so the name lands at offset 22. */
+	memmove(disposition + 22, disposition, strlen(disposition) + 1);
+	memcpy(disposition, "attachment; filename=\"", 22);
+	strcat(disposition + strlen(disposition), "\"");
+
+#ifndef PA220_WEB_HOST_TEST
+	/* Bind the export source handles now (device only): the probe is
+	 * cheap and the fill path must not lazily touch hardware between
+	 * service-loop segments. */
+	if (source == 0 && !pa220_web_backup_flash)
+		pa220_web_backup_flash =
+			spi_flash_probe(CONFIG_SF_DEFAULT_BUS,
+					CONFIG_SF_DEFAULT_CS,
+					CONFIG_SF_DEFAULT_SPEED,
+					CONFIG_SF_DEFAULT_MODE);
+	if (source == 1 && !pa220_web_backup_desc) {
+		struct mmc *mmc = find_mmc_device(0);
+
+		if (mmc && !mmc_init(mmc))
+			pa220_web_backup_desc = mmc_get_dev(0);
+	}
+	if (source == 0 && !pa220_web_backup_flash)
+		return pa220_web_build_error_response();
+	if (source == 1 && !pa220_web_backup_desc)
+		return pa220_web_build_error_response();
+#endif
+	pa220_web_backup_source = source;
+	pa220_web_backup_base = start;
+	pa220_web_backup_total = size;
+	pa220_web_backup_done = 0;
+	pa220_web_backup_streaming = 1;
+	pa220_web_response_len = 0;
+	pa220_web_response_off = 0;
+	pa220_web_body_data = NULL;
+	pa220_web_body_len = 0;
+	pa220_web_body_off = 0;
+	if (http_handler_build_header_ex(q, 200, "application/octet-stream",
+					 NULL, (u32)size, 0, disposition,
+					 pa220_web_response,
+					 sizeof(pa220_web_response),
+					 &pa220_web_response_len)) {
+		pa220_web_backup_streaming = 0;
+		return pa220_web_build_error_response();
+	}
+	pa220_web_log_request(q, 200);
+	pa220_web_response_ready = 1;
+	pa220_web_conn_served = 1;
+	/* v21: the capture phase of this request is over. */
+	pa220_web_upload_active = 0;
+	/* v21: the request is over -- the "between exchanges" condition
+	 * (served && !request_started) must be reachable on a
+	 * keep-alive connection, or the poll socket can never be
+	 * adopted away from and a click waits for the browser to
+	 * discard it (the v19/v20 pending floods). */
+	pa220_web_request_started = 0;
+	return 0;
+}
+
+
+/* K4: drain/upload machinery sits before the response builders; the drain
+ * completion path builds the final response. */
+static int pa220_web_build_request_response(void);
+
+/* K4: true 413 for announced bodies we refuse (over cap / over RAM headroom).
+ * The body is not drained; the connection is closed immediately. */
+static int pa220_web_build_413_response(void)
+{
+	struct http_request *q = &pa220_web_parser.request;
+	static const char body[] = "payload too large\n";
+	u16 len = 0;
+
+	pa220_web_response_len = 0;
+	pa220_web_response_off = 0;
+	pa220_web_body_data = NULL;
+	pa220_web_body_len = 0;
+	pa220_web_body_off = 0;
+	if (http_handler_build_header(q, 413, "text/plain; charset=utf-8",
+				      NULL, sizeof(body) - 1, 0,
+				      pa220_web_response,
+				      sizeof(pa220_web_response), &len))
+		return -1;
+	memcpy(pa220_web_response + len, body, sizeof(body) - 1);
+	pa220_web_response_len = (u16)(len + (u16)(sizeof(body) - 1));
+	pa220_web_response_ready = 1;
+	pa220_web_conn_served = 1;
+	/* v21: the capture phase of this request is over. */
+	pa220_web_upload_active = 0;
+	/* v21: the request is over -- the "between exchanges" condition
+	 * (served && !request_started) must be reachable on a
+	 * keep-alive connection, or the poll socket can never be
+	 * adopted away from and a click waits for the browser to
+	 * discard it (the v19/v20 pending floods). */
+	pa220_web_request_started = 0;
+	pa220_web_response_off = 0;
+	return 0;
+}
+
+/* K5: 405 for web-owned resources; the Allow list comes from the shared
+ * header builder, which knows the per-URI method surface. */
+static int pa220_web_build_method_error(const struct http_request *request,
+					int status)
+{
+	static const char body[] = "method not allowed\n";
+	int head_only = request && !memcmp(request->method, "HEAD", 4) &&
+			request->method[4] == '\0';
+	u16 len = 0;
+
+	pa220_web_response_len = 0;
+	pa220_web_response_off = 0;
+	pa220_web_body_data = NULL;
+	pa220_web_body_len = 0;
+	pa220_web_body_off = 0;
+	if (http_handler_build_header(request, status,
+				      "text/plain; charset=utf-8",
+				      NULL, sizeof(body) - 1, head_only,
+				      pa220_web_response,
+				      sizeof(pa220_web_response), &len))
+		return -1;
+	pa220_web_response_len = len;
+	if (!head_only) {
+		memcpy(pa220_web_response + len, body, sizeof(body) - 1);
+		pa220_web_response_len =
+			(u16)(len + (u16)(sizeof(body) - 1));
+	}
+	pa220_web_response_ready = 1;
+	pa220_web_conn_served = 1;
+	/* v21: the capture phase of this request is over. */
+	pa220_web_upload_active = 0;
+	/* v21: the request is over -- the "between exchanges" condition
+	 * (served && !request_started) must be reachable on a
+	 * keep-alive connection, or the poll socket can never be
+	 * adopted away from and a click waits for the browser to
+	 * discard it (the v19/v20 pending floods). */
+	pa220_web_request_started = 0;
+	pa220_web_response_off = 0;
+	return 0;
+}
+
+static u8 pa220_web_lower(u8 c)
+{
+	return (c >= 'A' && c <= 'Z') ? (u8)(c + 32) : c;
+}
+
+/* Bounded case-insensitive needle scan. */
+static const char *pa220_web_ci_find(const char *hay, u16 hay_len,
+				     const char *needle)
+{
+	u16 n = (u16)strlen(needle);
+	u16 i, j;
+
+	if (!n || hay_len < n)
+		return NULL;
+	for (i = 0; i + n <= hay_len; i++) {
+		for (j = 0; j < n; j++)
+			if (pa220_web_lower((u8)hay[i + j]) !=
+			    pa220_web_lower((u8)needle[j]))
+				break;
+		if (j == n)
+			return hay + i;
+	}
+	return NULL;
+}
+
+/* Pull the multipart boundary out of the Content-Type header, if any. */
+static void pa220_web_upload_extract_boundary(const struct http_request *q)
+{
+	u16 i;
+
+	pa220_web_upload_boundary_len = 0;
+	if (!q)
+		return;
+	for (i = 0; i < q->header_count; i++) {
+		const char *v = q->headers[i].value;
+		u16 vlen = (u16)strlen(v);
+		const char *b;
+
+		if (!pa220_web_ci_find(q->headers[i].name,
+				       (u16)strlen(q->headers[i].name),
+				       "content-type"))
+			continue;
+		if (!pa220_web_ci_find(v, vlen, "multipart/form-data"))
+			continue;
+		b = pa220_web_ci_find(v, vlen, "boundary=");
+		if (b) {
+			const char *p = b + 9;
+			u16 n = 0;
+
+			while (p[n] && p[n] != ';' && p[n] != ' ' && n < 70)
+				n++;
+			if (n >= 2 && p[0] == '"' && p[n - 1] == '"') {
+				p++;
+				n -= 2;
+			}
+			if (n) {
+				memcpy(pa220_web_upload_boundary, p, n);
+				pa220_web_upload_boundary_len = n;
+			}
+		}
+		return;
+	}
+}
+
+/*
+ * Validate the fully buffered multipart body and reduce it to the raw file
+ * payload at the sink base.  Every failure leaves upload_result == 2.
+ */
+static void pa220_web_upload_finish(void)
+{
+	u32 total = pa220_web_upload_received;
+	u8 *body = pa220_web_upload_base;
+	u16 blen = pa220_web_upload_boundary_len;
+	u32 scan_end, p, payload_start = 0, payload_end = 0, file_size;
+	u8 elf = 0;
+
+	pa220_web_upload_result = 2;
+	pa220_web_upload_fail_type = 1; /* part_not_found */
+	pa220_web_upload_bytes = 0;
+	if (!body || !blen || total != pa220_web_upload_expected ||
+	    total < (u32)(blen + 8U))
+		return;
+
+	/* Part header ends at the first CRLFCRLF (bounded to the first 2KB). */
+	scan_end = total < 2048U ? total : 2048U;
+	for (p = 0; p + 4 <= scan_end; p++)
+		if (body[p] == '\r' && body[p + 1] == '\n' &&
+		    body[p + 2] == '\r' && body[p + 3] == '\n')
+			break;
+	if (p + 4 > scan_end)
+		return;
+	payload_start = p + 4;
+
+	/* Closing delimiter: CRLF "--" boundary "--" (epilogue tolerated,
+	 * searched within the last 1KB so a huge payload is never scanned). */
+	{
+		u32 start = total > 1024U ? total - 1024U : 0;
+		u32 found = 0;
+
+		if (start < payload_start)
+			start = payload_start;
+		for (p = start; p + (u32)blen + 6U <= total; p++) {
+			if (body[p] == '\r' && body[p + 1] == '\n' &&
+			    body[p + 2] == '-' && body[p + 3] == '-' &&
+			    !memcmp(body + p + 4, pa220_web_upload_boundary,
+				    blen) &&
+			    body[p + 4 + blen] == '-' &&
+			    body[p + 5 + blen] == '-') {
+				found = 1;
+				payload_end = p;
+				break;
+			}
+		}
+		if (!found)
+			return;
+	}
+	if (payload_end <= payload_start)
+		return;
+	file_size = payload_end - payload_start;
+
+	/* filename="..." from the part header (best effort, bounded). */
+	{
+		const char *fn = pa220_web_ci_find(
+			(const char *)body, (u16)payload_start, "filename=\"");
+		u16 i;
+
+		if (fn) {
+			const char *v = fn + 10;
+
+			for (i = 0; i < HTTP_HANDLER_TEXT_MAX - 1 &&
+				    &v[i] < (const char *)body + payload_start &&
+				    v[i] != '"';
+			     i++)
+				pa220_web_upload_name[i] = v[i];
+			pa220_web_upload_name[i] = '\0';
+		}
+	}
+
+	if (file_size >= 4 && body[payload_start] == 0x7f &&
+	    body[payload_start + 1] == 'E' && body[payload_start + 2] == 'L' &&
+	    body[payload_start + 3] == 'F')
+		elf = 1;
+
+	memmove(body, body + payload_start, file_size);
+	pa220_web_upload_bytes = file_size;
+	pa220_web_upload_image = elf;
+	pa220_web_upload_result = 1;
+	pa220_web_upload_fail_type = 0;
+	/* K5: persist the validated payload across connections so the
+	 * separate POST /result exchange can plan against it. */
+	pa220_web_install_valid = 1;
+	pa220_web_uboot_armed = 0; /* a new image invalidates an armed plan */
+	pa220_web_mmc_armed = 0;
+	pa220_web_apply_reboot = 0;
+	pa220_web_install_base = pa220_web_upload_base;
+	pa220_web_install_bytes = file_size;
+	pa220_web_install_image = elf;
+	memcpy(pa220_web_install_name, pa220_web_upload_name,
+	       sizeof(pa220_web_install_name));
+}
+
+/*
+ * K8 v27: /webterm/upload file-info parser.  Identical multipart payload
+ * extraction to pa220_web_upload_finish (filename + raw payload at the
+ * sink base) but it deliberately does NOT arm the firmware install plan:
+ * a web terminal file upload is informational only.
+ */
+static void pa220_web_webterm_upload_finish(void)
+{
+	u32 total = pa220_web_upload_received;
+	u8 *body = pa220_web_upload_base;
+	u16 blen = pa220_web_upload_boundary_len;
+	u32 scan_end, p, payload_start = 0, payload_end = 0, file_size;
+
+	pa220_web_upload_result = 2;
+	pa220_web_upload_fail_type = 1;
+	pa220_web_upload_bytes = 0;
+	if (!body || !blen || total != pa220_web_upload_expected ||
+	    total < (u32)(blen + 8U))
+		return;
+
+	scan_end = total < 2048U ? total : 2048U;
+	for (p = 0; p + 4 <= scan_end; p++)
+		if (body[p] == '\r' && body[p + 1] == '\n' &&
+		    body[p + 2] == '\r' && body[p + 3] == '\n')
+			break;
+	if (p + 4 > scan_end)
+		return;
+	payload_start = p + 4;
+
+	{
+		u32 start = total > 1024U ? total - 1024U : 0;
+		u32 found = 0;
+
+		if (start < payload_start)
+			start = payload_start;
+		for (p = start; p + (u32)blen + 6U <= total; p++) {
+			if (body[p] == '\r' && body[p + 1] == '\n' &&
+			    body[p + 2] == '-' && body[p + 3] == '-' &&
+			    !memcmp(body + p + 4, pa220_web_upload_boundary,
+				    blen) &&
+			    body[p + 4 + blen] == '-' &&
+			    body[p + 5 + blen] == '-') {
+				found = 1;
+				payload_end = p;
+				break;
+			}
+		}
+		if (!found)
+			return;
+	}
+	if (payload_end <= payload_start)
+		return;
+	file_size = payload_end - payload_start;
+
+	{
+		const char *fn = pa220_web_ci_find(
+			(const char *)body, (u16)payload_start, "filename=\"");
+		u16 i;
+
+		if (fn) {
+			const char *v = fn + 10;
+
+			for (i = 0; i < HTTP_HANDLER_TEXT_MAX - 1 &&
+				    &v[i] < (const char *)body + payload_start &&
+				    v[i] != '"';
+			     i++)
+				pa220_web_upload_name[i] = v[i];
+			pa220_web_upload_name[i] = '\0';
+		}
+	}
+
+	memmove(body, body + payload_start, file_size);
+	pa220_web_upload_bytes = file_size;
+	pa220_web_upload_result = 1;
+	pa220_web_upload_fail_type = 0;
+}
+
+/*
+ * Decide the sink for the announced body.  Returns 0 when the drain may
+ * proceed, -1 when the request must be answered with 413 without draining.
+ */
+static int pa220_web_upload_begin(const struct http_request *q)
+{
+	u32 cl = q ? q->content_length : 0;
+	u8 *base = NULL;
+
+	pa220_web_upload_state_clear();
+	pa220_web_upload_expected = cl;
+	if (!q || memcmp(q->method, "POST", 4) || q->method[4])
+		return 0; /* null drain: count bytes, no sink */
+	if (pa220_web_request_uri_len(q) == 12 &&
+	    !memcmp(q->uri, "/api/storage", 12))
+		return 0; /* GET-only resource; the dispatcher answers 405 */
+
+	/* K5: POST /result captures its small multipart form fields; the
+	 * install plan is built after the drain completes. */
+	if (pa220_web_request_uri_len(q) == 7 &&
+	    !memcmp(q->uri, "/result", 7)) {
+		pa220_web_upload_active = 2;
+		pa220_web_upload_extract_boundary(q);
+		if (cl > PA220_WEB_RESULT_CAPTURE_MAX)
+			return -1; /* 413: form capture overflow */
+		pa220_web_upload_base = pa220_web_result_capture;
+		return 0;
+	}
+
+	/* K7.5(A): POST /backup carries the same small multipart form
+	 * (mode/target/start/size); the export window is resolved and the
+	 * body streams from flash after the drain completes.  GET /backup
+	 * falls through to the null drain and the dispatcher answers 405. */
+	if (pa220_web_request_uri_len(q) == 7 &&
+	    !memcmp(q->uri, "/backup", 7)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4])
+			return 0; /* GET-only-ish: the dispatcher 405s */
+		pa220_web_upload_active = 2;
+		pa220_web_upload_extract_boundary(q);
+		if (cl > PA220_WEB_RESULT_CAPTURE_MAX)
+			return -1; /* 413: form capture overflow */
+		pa220_web_upload_base = pa220_web_result_capture;
+		return 0;
+	}
+
+	/* K8 v25: POST /network/set captures its small form the same
+	 * way /env/set does; the operation runs after the drain. */
+	if (pa220_web_request_uri_len(q) == 12 &&
+	    !memcmp(q->uri, "/network/set", 12)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4])
+			return 0; /* the dispatcher answers 405 */
+		pa220_web_upload_active = 2;
+		pa220_web_upload_extract_boundary(q);
+		if (cl > PA220_WEB_RESULT_CAPTURE_MAX)
+			return -1; /* 413: form capture overflow */
+		pa220_web_upload_base = pa220_web_result_capture;
+		return 0;
+	}
+
+	/* K8.5: POST /env/set|del|reset capture their small form the
+	 * same way /result does; the operation runs after the drain. */
+	if (pa220_web_request_uri_len(q) >= 5 &&
+	    !memcmp(q->uri, "/env/", 5)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4])
+			return 0; /* the dispatcher answers 405 */
+		pa220_web_upload_active = 2;
+		pa220_web_upload_extract_boundary(q);
+		if (cl > PA220_WEB_RESULT_CAPTURE_MAX)
+			return -1; /* 413: form capture overflow */
+		pa220_web_upload_base = pa220_web_result_capture;
+		return 0;
+	}
+
+	/* K7.5(C): POST /uboot/apply carries the small confirm form
+	 * (confirm/offset); the gated chunk write runs after the drain. */
+	if (pa220_web_request_uri_len(q) == 12 &&
+	    !memcmp(q->uri, "/uboot/apply", 12)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4])
+			return 0; /* the dispatcher answers 405 */
+		pa220_web_upload_active = 2;
+		pa220_web_upload_extract_boundary(q);
+		if (cl > PA220_WEB_RESULT_CAPTURE_MAX)
+			return -1; /* 413: form capture overflow */
+		pa220_web_upload_base = pa220_web_result_capture;
+		return 0;
+	}
+
+	/* K8: POST /mmc/apply carries the same small confirm form. */
+	if (pa220_web_request_uri_len(q) == 10 &&
+	    !memcmp(q->uri, "/mmc/apply", 10)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4])
+			return 0; /* the dispatcher answers 405 */
+		pa220_web_upload_active = 2;
+		pa220_web_upload_extract_boundary(q);
+		if (cl > PA220_WEB_RESULT_CAPTURE_MAX)
+			return -1; /* 413: form capture overflow */
+		pa220_web_upload_base = pa220_web_result_capture;
+		return 0;
+	}
+	/* K8 v27: POST /webterm/exec carries the small "cmd" form field;
+	 * the command runs after the drain. */
+	if (pa220_web_request_uri_len(q) == 13 &&
+	    !memcmp(q->uri, "/webterm/exec", 13)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4])
+			return 0; /* the dispatcher answers 405 */
+		pa220_web_upload_active = 2;
+		pa220_web_upload_extract_boundary(q);
+		if (cl > PA220_WEB_RESULT_CAPTURE_MAX)
+			return -1; /* 413: form capture overflow */
+		pa220_web_upload_base = pa220_web_result_capture;
+		return 0;
+	}
+
+	/* K8 v27: POST /mac/set carries the small "mac_data" form field. */
+	if (pa220_web_request_uri_len(q) == 8 &&
+	    !memcmp(q->uri, "/mac/set", 8)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4])
+			return 0; /* the dispatcher answers 405 */
+		pa220_web_upload_active = 2;
+		pa220_web_upload_extract_boundary(q);
+		if (cl > PA220_WEB_RESULT_CAPTURE_MAX)
+			return -1; /* 413: form capture overflow */
+		pa220_web_upload_base = pa220_web_result_capture;
+		return 0;
+	}
+
+	/* K8 v27: POST /webterm/upload captures a generic file into RAM
+	 * (same drain as /upload) but is informational only -- the webterm
+	 * finish parser extracts name/size without arming the install plan. */
+	if (pa220_web_request_uri_len(q) == 15 &&
+	    !memcmp(q->uri, "/webterm/upload", 15)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4])
+			return 0; /* the dispatcher answers 405 */
+		pa220_web_upload_active = 1;
+		pa220_web_upload_result = 2;
+		pa220_web_upload_fail_type = 1;
+		pa220_web_upload_extract_boundary(q);
+		if (!pa220_web_upload_boundary_len || !cl)
+			return 0; /* sink stays NULL: finish reports the framing failure */
+		pa220_web_webterm_upload = 1;
+#ifdef PA220_WEB_HOST_TEST
+		if (pa220_host_upload_reserve(cl, &base))
+			return -1;
+#else
+		if (pa220_web_upload_reserve_ram(cl, &base))
+			return -1;
+#endif
+		pa220_web_upload_base = base;
+		return 0;
+	}
+
+	if (pa220_web_request_uri_len(q) != 7 ||
+	    memcmp(q->uri, "/upload", 7))
+		return 0; /* null drain: count bytes, no RAM sink */
+
+	pa220_web_upload_active = 1;
+	pa220_web_upload_result = 2;
+	pa220_web_upload_fail_type = 1;
+	pa220_web_upload_extract_boundary(q);
+	if (!pa220_web_upload_boundary_len || !cl)
+		return 0; /* sink stays NULL: finish reports the framing failure */
+#ifdef PA220_WEB_HOST_TEST
+	if (pa220_host_upload_reserve(cl, &base))
+		return -1;
+#else
+	if (pa220_web_upload_reserve_ram(cl, &base))
+		return -1;
+#endif
+	pa220_web_upload_base = base;
+	return 0;
+}
+
+/* Consume one drained chunk.  Completing the drain builds the response. */
+static void pa220_web_drain_chunk(const u8 *data, u16 len, u32 now)
+{
+	u32 take = len;
+
+	if (len > pa220_web_drain_remaining) {
+		/* More bytes than announced: framing violation, fail closed. */
+		pa220_web_drain_active = 0;
+		pa220_web_upload_active = 0;
+		(void)pa220_web_build_error_response();
+		return;
+	}
+	if (pa220_web_upload_active && take && pa220_web_upload_base)
+		memcpy(pa220_web_upload_base + pa220_web_upload_received,
+		       data, (size_t)take);
+	pa220_web_upload_received += take;
+	pa220_web_drain_remaining -= take;
+	/* Every delivered chunk pushes the inactivity deadline out. */
+	pa220_web_request_deadline = now + PA220_WEB_REQUEST_TIMEOUT_MS;
+	if (pa220_web_drain_remaining)
+		return;
+	pa220_web_drain_active = 0;
+	if (pa220_web_upload_active == 1) {
+		if (pa220_web_webterm_upload)
+			pa220_web_webterm_upload_finish();
+		else
+			pa220_web_upload_finish();
+	}
+	(void)pa220_web_build_request_response();
+}
+
+/* K2: bounded request-target length for exact fsdata lookups. */
+static u16 pa220_web_request_uri_len(const struct http_request *q)
+{
+	u16 n;
+	if (!q)
+		return 0;
+	for (n = 0; n < HTTP_REQ_URI_MAX && q->uri[n]; n++)
+		;
+	return n;
+}
+
+/* Bounded method probe; never normalizes case or token order. */
+static u8 pa220_web_method_get_or_head(const struct http_request *q)
+{
+	u16 n;
+	if (!q)
+		return 0;
+	for (n = 0; n < sizeof(q->method) && q->method[n]; n++)
+		;
+	if (n == 3 && !memcmp(q->method, "GET", 3))
+		return 1;
+	if (n == 4 && !memcmp(q->method, "HEAD", 4))
+		return 1;
+	return 0;
+}
+
+/*
+ * K2: serve a generated fsdata asset.  The header advertises the full
+ * asset length (u32) and Content-Encoding for pre-gzipped assets; the
+ * body itself streams from the read-only asset table in MSS-sized
+ * segments.  HEAD advertises the same length with no body.
+ */
+static int pa220_web_build_asset_response(
+	const struct http_request *request,
+	const struct pa220_fsdata_asset *asset, int status)
+{
+	int head_only = request && !memcmp(request->method, "HEAD", 4) &&
+			request->method[4] == '\0';
+	const char *encoding =
+		(asset->flags & PA220_FSDATA_FLAG_GZIP) ? "gzip" : NULL;
+
+	pa220_web_response_len = 0;
+	pa220_web_response_off = 0;
+	pa220_web_body_data = NULL;
+	pa220_web_body_len = 0;
+	pa220_web_body_off = 0;
+	if (http_handler_build_header(request, status,
+					      asset->content_type, encoding,
+					      asset->length, head_only,
+					      pa220_web_response,
+					      sizeof(pa220_web_response),
+					      &pa220_web_response_len))
+		return -1;
+	if (!head_only) {
+		pa220_web_body_data = asset->data;
+		pa220_web_body_len = asset->length;
+	}
+	pa220_web_log_request(request, status);
+	pa220_web_response_ready = 1;
+	pa220_web_conn_served = 1;
+	/* v21: the capture phase of this request is over. */
+	pa220_web_upload_active = 0;
+	/* v21: the request is over -- the "between exchanges" condition
+	 * (served && !request_started) must be reachable on a
+	 * keep-alive connection, or the poll socket can never be
+	 * adopted away from and a click waits for the browser to
+	 * discard it (the v19/v20 pending floods). */
+	pa220_web_request_started = 0;
+	return 0;
+}
+
+/* K8.5: user-editable environment keys.  Default-deny: any name outside
+ * this list is rejected so the web recovery contract, network runtime
+ * keys and everything u-boot internals rely on stay untouched. */
+static const char *const pa220_web_env_allowlist[] = {
+	"bootcmd", "bootdelay", "bootpart", "loadaddr", "ramimage",
+	"ipaddr", "serverip", "netmask", "gatewayip", "dnsip",
+	"autoload", "ethact", "ethprime",
+};
+
+static int pa220_web_env_allowed(const char *name)
+{
+	unsigned i;
+
+	if (!name || !name[0] || strlen(name) >= 32)
+		return 0;
+	for (i = 0;
+	     i < sizeof(pa220_web_env_allowlist) /
+		 sizeof(pa220_web_env_allowlist[0]);
+	     i++)
+		if (!strcmp(name, pa220_web_env_allowlist[i]))
+			return 1;
+	return 0;
+}
+
+/* GET /env/list: printenv-style lines over the editable set -- the
+ * frozen uBootKit main.js parses exactly this shape. */
+static int pa220_web_build_env_list(void)
+{
+	static char body[1600];
+	u32 n = 0;
+	int i, count = (int)(sizeof(pa220_web_env_allowlist) /
+			     sizeof(pa220_web_env_allowlist[0]));
+
+	for (i = 0; i < count; i++) {
+		const char *v = getenv(pa220_web_env_allowlist[i]);
+
+		if (v && *v)
+			n += (u32)snprintf(body + n, sizeof(body) - n,
+					   "%s=%s\n",
+					   pa220_web_env_allowlist[i], v);
+		else
+			n += (u32)snprintf(body + n, sizeof(body) - n,
+					   "%s=\n", pa220_web_env_allowlist[i]);
+	}
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "text/plain",
+						 body, n);
+}
+
+static int pa220_web_build_env_ok(void)
+{
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "text/plain", "ok", 2);
+}
+
+static int pa220_web_build_env_fail(const char *msg)
+{
+	printf("[web] env rejected: %s\n", msg);
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 400, "text/plain",
+						 msg, (u32)strlen(msg));
+}
+
+/* POST /env/set|unset|reset/single: one serial line per operation,
+ * default-deny on the name, saveenv() before the response is built. */
+static int pa220_web_build_env_op(const char *op)
+{
+	struct pa220_web_form_fields fields;
+	const char *dflt;
+
+	pa220_web_parse_form_fields(pa220_web_result_capture,
+				    pa220_web_upload_received, &fields);
+	if (!pa220_web_env_allowed(fields.ename)) {
+		printf("[web] env %s rejected: \"%s\" is not editable\n",
+		       op, fields.ename[0] ? fields.ename : "<empty>");
+		return pa220_web_build_env_fail(
+			"name is not in the editable set");
+	}
+	if (!strcmp(op, "set")) {
+		if (setenv(fields.ename, fields.evalue)) {
+			printf("[web] env set %s: setenv failed\n",
+			       fields.ename);
+			return pa220_web_build_env_fail(
+				"setenv rejected the value");
+		}
+	} else if (!strcmp(op, "unset")) {
+		if (!getenv(fields.ename)) {
+			printf("[web] env unset %s: not present\n",
+			       fields.ename);
+			return pa220_web_build_env_fail(
+				"variable is not set");
+		}
+		if (setenv(fields.ename, NULL)) {
+			printf("[web] env unset %s: setenv failed\n",
+			       fields.ename);
+			return pa220_web_build_env_fail(
+				"setenv rejected the delete");
+		}
+	} else { /* reset/single */
+		dflt = getenv_default(fields.ename);
+		if (!dflt) {
+			printf("[web] env reset %s: no default\n",
+			       fields.ename);
+			return pa220_web_build_env_fail(
+				"variable has no default");
+		}
+		if (setenv(fields.ename, dflt)) {
+			printf("[web] env reset %s: setenv failed\n",
+			       fields.ename);
+			return pa220_web_build_env_fail(
+				"setenv rejected the value");
+		}
+	}
+	if (saveenv()) {
+		printf("[web] env %s %s: saveenv failed\n", op,
+		       fields.ename);
+		return pa220_web_build_env_fail(
+			"environment could not be saved");
+	}
+	printf("[web] env %s %s=%s saved\n", op, fields.ename,
+	       getenv(fields.ename) ? getenv(fields.ename) : "");
+	return pa220_web_build_env_ok();
+}
+
+/* POST /env/reset/all: reset every editable variable that has a
+ * factory default; variables without one are left untouched. */
+static int pa220_web_build_env_reset_all(void)
+{
+	int i, count = (int)(sizeof(pa220_web_env_allowlist) /
+			     sizeof(pa220_web_env_allowlist[0]));
+
+	for (i = 0; i < count; i++) {
+		const char *dflt = getenv_default(pa220_web_env_allowlist[i]);
+
+		if (dflt && strcmp(dflt, getenv(pa220_web_env_allowlist[i]) ?
+				   getenv(pa220_web_env_allowlist[i]) : ""))
+			if (setenv(pa220_web_env_allowlist[i], dflt)) {
+				printf("[web] env reset-all %s: setenv "
+				       "failed\n",
+				       pa220_web_env_allowlist[i]);
+				return pa220_web_build_env_fail(
+					"setenv rejected the value");
+			}
+	}
+	if (saveenv()) {
+		printf("[web] env reset-all: saveenv failed\n");
+		return pa220_web_build_env_fail(
+			"environment could not be saved");
+	}
+	printf("[web] env reset-all saved\n");
+	return pa220_web_build_env_ok();
+}
+
+/* POST /env/restore: import a printenv-style dump; lines naming
+ * variables outside the editable set are skipped, so a full factory
+ * dump restores the user keys without touching the contract keys. */
+static int pa220_web_build_env_restore(void)
+{
+	struct pa220_web_form_fields fields;
+	const char *p;
+	int applied = 0;
+
+	pa220_web_parse_form_fields(pa220_web_result_capture,
+				    pa220_web_upload_received, &fields);
+	for (p = fields.envfile; *p; ) {
+		const char *eol = strchr(p, '\n');
+		const char *eq = strchr(p, '=');
+		size_t line_len = eol ? (size_t)(eol - p) : strlen(p);
+		char name[32];
+		size_t name_len;
+
+		if (!eq || eq >= p + line_len) {
+			if (!eol)
+				break;
+			p = eol + 1;
+			continue;
+		}
+		name_len = (size_t)(eq - p);
+		if (name_len >= sizeof(name)) {
+			if (!eol)
+				break;
+			p = eol + 1;
+			continue;
+		}
+		memcpy(name, p, name_len);
+		name[name_len] = '\0';
+		if (pa220_web_env_allowed(name)) {
+			char value[256];
+			size_t value_len = line_len - name_len - 1;
+
+			if (value_len >= sizeof(value))
+				value_len = sizeof(value) - 1;
+			memcpy(value, eq + 1, value_len);
+			value[value_len] = '\0';
+			if (!setenv(name, value)) {
+				printf("[web] env restore %s=%s\n", name,
+				       value);
+				applied++;
+			}
+		}
+		if (!eol)
+			break;
+		p = eol + 1;
+	}
+	if (!applied) {
+		printf("[web] env restore: nothing editable imported\n");
+		return pa220_web_build_env_fail(
+			"no editable variables imported");
+	}
+	if (saveenv()) {
+		printf("[web] env restore: saveenv failed\n");
+		return pa220_web_build_env_fail(
+			"environment could not be saved");
+	}
+	printf("[web] env restore saved: %d variables\n", applied);
+	return pa220_web_build_env_ok();
+}
+
+/* K8 v25: network settings for the frozen main.js networkManager.
+ * GET  /network/info  -> {"ipaddr":..,"netmask":..,"serverip":..}
+ * POST /network/set   -> multipart ipaddr/netmask/serverip; "ok" body.
+ * POST /network/reset -> restore the factory default of each variable
+ *                        (unset when none exists); "ok" body.
+ * All three persist through the same setenv+saveenv path as /env/set
+ * and are allowlist-bound to exactly these three names. */
+static int pa220_web_ip4_octet(const char *s, int *off_out)
+{
+	int v = 0, digits = 0, o = *off_out;
+
+	while (s[o] >= '0' && s[o] <= '9') {
+		v = v * 10 + (s[o] - '0');
+		o++;
+		digits++;
+		if (digits > 3 || v > 255)
+			return -1;
+	}
+	if (!digits)
+		return -1;
+	*off_out = o;
+	return v;
+}
+
+/* Pure dotted-quad parse (no host-address policy: netmasks start
+ * with 255, which the device-address guard below would reject). */
+static int pa220_web_ip4_parse(const char *s)
+{
+	int o = 0, a, b, c, d;
+
+	if (!s || !s[0])
+		return 0;
+	a = pa220_web_ip4_octet(s, &o);
+	if (a < 0 || s[o++] != '.')
+		return 0;
+	b = pa220_web_ip4_octet(s, &o);
+	if (b < 0 || s[o++] != '.')
+		return 0;
+	c = pa220_web_ip4_octet(s, &o);
+	if (c < 0 || s[o++] != '.')
+		return 0;
+	d = pa220_web_ip4_octet(s, &o);
+	if (d < 0 || s[o])
+		return 0;
+	return (a << 24) | (b << 16) | (c << 8) | d;
+}
+
+static int pa220_web_ip4_valid(const char *s)
+{
+	int a = s ? pa220_web_ip4_parse(s) : 0;
+
+	if (!a)
+		return 0;
+	if ((a >> 24) == 0 || (a >> 24) == 127 || (a >> 24) >= 224)
+		return 0; /* no unspecified/loopback/class-D+ device addrs */
+	return a;
+}
+
+static int pa220_web_netmask_valid(const char *s)
+{
+	int v = pa220_web_ip4_parse(s), i, seen_zero = 0;
+
+	if (!v)
+		return 0;
+	for (i = 31; i >= 0; i--) {
+		if (v & (1 << i)) {
+			if (seen_zero)
+				return 0; /* non-contiguous mask */
+		} else {
+			seen_zero = 1;
+		}
+	}
+	return 1;
+}
+
+static int pa220_web_build_network_info(void)
+{
+	static char body[192];
+	const char *v[3];
+	int i;
+	u32 n = 0;
+	static const char *const keys[3] = {
+		"ipaddr", "netmask", "serverip"
+	};
+
+	n += (u32)snprintf(body + n, sizeof(body) - n, "{");
+	for (i = 0; i < 3; i++) {
+		v[i] = getenv(keys[i]);
+		if (!v[i] || !v[i][0])
+			/* Unset tracks the original uBootKit failsafe
+			 * factory defaults so the page prefills them. */
+			v[i] = getenv_default(keys[i]);
+		n += (u32)snprintf(body + n, sizeof(body) - n,
+				   "%s\"%s\":\"%s\"",
+				   i ? "," : "", keys[i],
+				   v[i] && v[i][0] ? v[i] : "");
+	}
+	n += (u32)snprintf(body + n, sizeof(body) - n, "}");
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 body, n);
+}
+
+static int pa220_web_build_network_set(void)
+{
+	struct pa220_web_form_fields fields;
+
+	pa220_web_parse_form_fields(pa220_web_result_capture,
+				    pa220_web_upload_received, &fields);
+	if (!pa220_web_ip4_valid(fields.ipaddr))
+		return pa220_web_build_env_fail("invalid ipaddr");
+	if (!pa220_web_netmask_valid(fields.netmask))
+		return pa220_web_build_env_fail("invalid netmask");
+	if (!pa220_web_ip4_valid(fields.serverip))
+		return pa220_web_build_env_fail("invalid serverip");
+	if (setenv("ipaddr", fields.ipaddr) || setenv("netmask", fields.netmask) ||
+	    setenv("serverip", fields.serverip)) {
+		printf("[web] network set: setenv failed\n");
+		return pa220_web_build_env_fail("setenv rejected the value");
+	}
+	if (saveenv()) {
+		printf("[web] network set: saveenv failed\n");
+		return pa220_web_build_env_fail("environment could not be saved");
+	}
+	printf("[web] network set ipaddr=%s netmask=%s serverip=%s saved\n",
+	       fields.ipaddr, fields.netmask, fields.serverip);
+	return pa220_web_build_env_ok();
+}
+
+static int pa220_web_build_network_reset(void)
+{
+	static const char *const keys[3] = {
+		"ipaddr", "netmask", "serverip"
+	};
+	int i;
+
+	for (i = 0; i < 3; i++) {
+		const char *dflt = getenv_default(keys[i]);
+
+		if (setenv(keys[i], dflt)) {
+			printf("[web] network reset %s: setenv failed\n",
+			       keys[i]);
+			return pa220_web_build_env_fail(
+				"setenv rejected the value");
+		}
+	}
+	if (saveenv()) {
+		printf("[web] network reset: saveenv failed\n");
+		return pa220_web_build_env_fail("environment could not be saved");
+	}
+	printf("[web] network reset to factory defaults saved\n");
+	return pa220_web_build_env_ok();
+}
+
+/* ================= K8 v27: MAC (EEPROM TLV backend) =================
+ * The PA-220 stores its MAC descriptor as an EEPROM TLV tuple of type
+ * EEPROM_MAC_ADDR_TYPE (octeon_eeprom_mac_addr_t: header + base[6] +
+ * count).  At boot __octeon_board_get_mac_addr() loads it into
+ * gd->arch.mac_desc, so /mac/info reads that RAM copy directly.  /mac/set
+ * rewrites the tuple through the existing write_tlv_tuple() helper and
+ * refreshes gd->arch.mac_desc so the running system uses the new base.
+ * The frontend contract (frozen main.js macManager):
+ *   GET  /mac/info  -> {"part_name":"...","macs":["AA:BB:...",...]}
+ *   POST /mac/set   -> field mac_data = ';'-separated MACs, body "ok"
+ */
+
+/* Parse one hex byte "XX" (case-insensitive) at *sp; advance on success. */
+static int pa220_web_mac_hex_byte(const char **sp, unsigned char *out)
+{
+	const char *p = *sp;
+	unsigned v = 0;
+	int i;
+
+	for (i = 0; i < 2; i++) {
+		char c = *p++;
+
+		if (c >= '0' && c <= '9')
+			v = v * 16u + (unsigned)(c - '0');
+		else if (c >= 'a' && c <= 'f')
+			v = v * 16u + (unsigned)(c - 'a' + 10);
+		else if (c >= 'A' && c <= 'F')
+			v = v * 16u + (unsigned)(c - 'A' + 10);
+		else
+			return -1;
+	}
+	*out = (unsigned char)v;
+	*sp = p;
+	return 0;
+}
+
+/* Validate and parse a "XX:XX:XX:XX:XX:XX" MAC into 6 bytes. */
+static int pa220_web_mac_parse(const char *s, unsigned char out[6])
+{
+	const char *p = s;
+	int i;
+
+	if (!s)
+		return -1;
+	for (i = 0; i < 6; i++) {
+		if (i) {
+			if (*p != ':')
+				return -1;
+			p++; /* consume the separator */
+		}
+		if (pa220_web_mac_hex_byte(&p, &out[i]))
+			return -1;
+	}
+	if (*p != '\0')
+		return -1;
+	return 0;
+}
+
+static int pa220_web_build_mac_info(void)
+{
+	const unsigned char *base = gd->arch.mac_desc.mac_addr_base;
+	unsigned int count = gd->arch.mac_desc.count;
+	u32 n = 0;
+	unsigned int i;
+
+	/* Always surface at least the base MAC so the page has data. */
+	if (!count)
+		count = 1;
+	if (count > 16)
+		count = 16;
+
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  "{\"part_name\":\"EEPROM\",\"macs\":[");
+	for (i = 0; i < count; i++) {
+		unsigned char mac[6];
+
+		memcpy(mac, base, 6);
+		/* Subsequent MACs increment the last octet (Octeon base+index
+		 * convention, kept simple for the bounded web list). */
+		mac[5] = (unsigned char)(base[5] + i);
+		n = pa220_web_json_append(pa220_web_json_buf,
+					  sizeof(pa220_web_json_buf), n,
+					  "%s\"%02X:%02X:%02X:%02X:%02X:%02X\"",
+					  i ? "," : "",
+					  mac[0], mac[1], mac[2],
+					  mac[3], mac[4], mac[5]);
+	}
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, "]}");
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						  200, "application/json",
+						  pa220_web_json_buf, n);
+}
+
+static int pa220_web_build_mac_set(void)
+{
+	struct pa220_web_form_fields fields;
+	octeon_eeprom_mac_addr_t mac;
+	const char *p;
+	unsigned int count = 0;
+	unsigned char first[6];
+
+	pa220_web_parse_form_fields(pa220_web_result_capture,
+				    pa220_web_upload_received, &fields);
+	if (!fields.mac_data[0])
+		return pa220_web_build_fail_json("no_mac_data",
+						 "mac_data field is required");
+
+	/* Validate every ';'-separated MAC; the first becomes the base. */
+	memset(&mac, 0, sizeof(mac));
+	for (p = fields.mac_data;;) {
+		const char *end = strchr(p, ';');
+		unsigned char bytes[6];
+
+		if (end)
+			*((char *)end) = '\0';
+		if (pa220_web_mac_parse(p, bytes)) {
+			if (end)
+				*((char *)end) = ';';
+			return pa220_web_build_fail_json("invalid_mac",
+						       "malformed MAC address");
+		}
+		if (!count)
+			memcpy(first, bytes, 6);
+		count++;
+		if (!end)
+			break;
+		*((char *)end) = ';';
+		p = end + 1;
+		if (!*p)
+			break;
+	}
+	if (!count || count > 16)
+		return pa220_web_build_fail_json("invalid_mac_count",
+					       "MAC count out of range");
+
+	mac.header.type = EEPROM_MAC_ADDR_TYPE;
+	mac.header.length = sizeof(octeon_eeprom_mac_addr_t);
+	mac.header.checksum = 0;
+	mac.header.major_version = OCTEON_EEPROM_MAC_ADDR_MAJOR_VER;
+	mac.header.minor_version = OCTEON_EEPROM_MAC_ADDR_MINOR_VER;
+	memcpy(mac.mac_addr_base, first, 6);
+	mac.count = (uint8_t)count;
+
+	if (write_tlv_tuple(&mac.header)) {
+		printf("[web] mac set: write_tlv_tuple failed\n");
+		return pa220_web_build_fail_json("eeprom_write_failed",
+					       "EEPROM write rejected");
+	}
+	/* Refresh the in-RAM descriptor so the running system adopts it. */
+	memcpy(gd->arch.mac_desc.mac_addr_base, first, 6);
+	gd->arch.mac_desc.count = (uint8_t)count;
+	printf("[web] mac set base=%02X:%02X:%02X:%02X:%02X:%02X count=%u saved\n",
+	       first[0], first[1], first[2], first[3], first[4], first[5],
+	       count);
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						  200, "text/plain", "ok", 2);
+}
+
+/* ================= K8 v27: web terminal =================
+ * Contract (frozen main.js webTerminalManager):
+ *   GET  /webterm/cmdlist -> {"cmdlist":[{"name":..,"usage":..},...]}
+ *   POST /webterm/exec    -> field cmd, body = command output (text/plain)
+ *   POST /webterm/upload  -> field file, body = file info (text/plain)
+ */
+
+static int pa220_web_build_webterm_cmdlist(void)
+{
+	cmd_tbl_t *cmd_start = ll_entry_start(cmd_tbl_t, cmd);
+	const int cmd_items = ll_entry_count(cmd_tbl_t, cmd);
+	u32 n = 0;
+	int i;
+
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  "{\"cmdlist\":[");
+	for (i = 0; i < cmd_items; i++) {
+		n = pa220_web_json_append(pa220_web_json_buf,
+					  sizeof(pa220_web_json_buf), n,
+					  "%s{\"name\":\"%s\",\"usage\":\"%s\"}",
+					  i ? "," : "",
+					  cmd_start[i].name,
+					  cmd_start[i].usage ? cmd_start[i].usage : "");
+	}
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, "]}");
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						  200, "application/json",
+						  pa220_web_json_buf, n);
+}
+
+#define PA220_WEB_WEBTERM_OUT_MAX 16666
+static char pa220_web_webterm_out[PA220_WEB_WEBTERM_OUT_MAX];
+static char pa220_web_webterm_last[256];
+
+static int pa220_web_webterm_run_command(void *arg)
+{
+	return run_command((const char *)arg, 0);
+}
+
+static int pa220_web_build_webterm_exec(void)
+{
+	struct pa220_web_form_fields fields;
+	size_t out_len = 0;
+	int ret;
+
+	pa220_web_parse_form_fields(pa220_web_result_capture,
+				    pa220_web_upload_received, &fields);
+	if (!fields.cmd[0]) {
+		/* Empty/cancel tokens: no command to run.  The UI echoes the
+		 * prompt itself, so return an empty body. */
+		return pa220_web_build_buffered_response(
+			&pa220_web_parser.request, 200, "text/plain", "", 0);
+	}
+
+	if (!strcmp(fields.cmd, "__CANCEL_REPEAT__")) {
+		pa220_web_webterm_last[0] = '\0';
+		return pa220_web_build_buffered_response(
+			&pa220_web_parser.request, 200, "text/plain", "", 0);
+	}
+
+	if (!strcmp(fields.cmd, "__DO_REPEAT__")) {
+		if (!pa220_web_webterm_last[0])
+			return pa220_web_build_buffered_response(
+				&pa220_web_parser.request, 200,
+				"text/plain", "", 0);
+		strcpy(fields.cmd, pa220_web_webterm_last);
+	} else {
+		strncpy(pa220_web_webterm_last, fields.cmd,
+			sizeof(pa220_web_webterm_last) - 1);
+		pa220_web_webterm_last[sizeof(pa220_web_webterm_last) - 1] = '\0';
+	}
+
+	ret = call_func_capture(pa220_web_webterm_run_command, fields.cmd,
+				pa220_web_webterm_out,
+				sizeof(pa220_web_webterm_out), &out_len);
+	if (ret < 0)
+		printf("[web] webterm exec: run_command failed (%d)\n", ret);
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						  200, "text/plain",
+						  pa220_web_webterm_out,
+						  (u32)out_len);
+}
+
+static int pa220_web_build_webterm_upload(void)
+{
+	static char body[512];
+	unsigned char md5_sum[16];
+	u32 n = 0;
+	u32 i;
+
+	if (pa220_web_upload_result != 1 || !pa220_web_upload_bytes) {
+		n = (u32)snprintf(body, sizeof(body),
+				 "upload failed (no file received)\n");
+		return pa220_web_build_buffered_response(
+			&pa220_web_parser.request, 200, "text/plain",
+			body, n);
+	}
+
+	md5((unsigned char *)pa220_web_upload_base,
+	    (int)pa220_web_upload_bytes, md5_sum);
+
+	n += (u32)snprintf(body + n, sizeof(body) - n,
+			   "\n==================================\n");
+	n += (u32)snprintf(body + n, sizeof(body) - n,
+			   " [FILE] %s\n",
+			   pa220_web_upload_name[0] ?
+			   pa220_web_upload_name : "(unnamed)");
+	n += (u32)snprintf(body + n, sizeof(body) - n,
+			   " [SIZE] %u (0x%x bytes)\n",
+			   (unsigned)pa220_web_upload_bytes,
+			   (unsigned)pa220_web_upload_bytes);
+	n += (u32)snprintf(body + n, sizeof(body) - n,
+			   " [ADDR] 0x%lx\n",
+			   (unsigned long)pa220_web_upload_base);
+	n += (u32)snprintf(body + n, sizeof(body) - n, " [ MD5] ");
+	for (i = 0; i < 16 && n + 4 < sizeof(body); i++)
+		n += (u32)snprintf(body + n, sizeof(body) - n, "%02x",
+				   md5_sum[i] & 0xFF);
+	n += (u32)snprintf(body + n, sizeof(body) - n,
+			   "\n==================================\n");
+	return pa220_web_build_buffered_response(
+		&pa220_web_parser.request, 200, "text/plain", body, n);
+}
+
+static int pa220_web_build_request_response(void)
+{
+	const struct pa220_fsdata_asset *asset;
+	struct http_request *q = &pa220_web_parser.request;
+	u16 uri_len = pa220_web_request_uri_len(q);
+
+	/* K5: web-owned install resources.  Method surface is enforced
+	 * here; anything else falls through to the dynamic handler. */
+	if (uri_len == 7 && !memcmp(q->uri, "/result", 7)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_result_response())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	/* K7.5(A): uBootKit flash backup export.  POST-only; the export
+	 * window is resolved against the /sysinfo snapshot and streamed
+	 * from flash after the drain.  Failures stay 400 pages because
+	 * they are decided before any header byte is sent. */
+	if (uri_len == 7 && !memcmp(q->uri, "/backup", 7)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_backup_response())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	/* K7.5(C): armed-plan inspection for the U-Boot upgrade page. */
+	if (uri_len == 11 && !memcmp(q->uri, "/uboot/plan", 11)) {
+		if (memcmp(q->method, "GET", 3) || q->method[3]) {
+			printf("[web] /uboot/plan rejected: method not GET\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_uboot_plan_response())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	if (uri_len == 12 && !memcmp(q->uri, "/uboot/apply", 12)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_uboot_apply())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	/* K7.5: uBootKit reboot contract.  POST-only; the response is sent
+	 * before the reset fires (see pa220_web_reboot_pending). */
+	if (uri_len == 7 && !memcmp(q->uri, "/reboot", 7)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /reboot rejected: method not POST\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_reboot_response())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	/* K8: armed eMMC plan inspection for the firmware page. */
+	if (uri_len == 9 && !memcmp(q->uri, "/mmc/plan", 9)) {
+		if (memcmp(q->method, "GET", 3) || q->method[3]) {
+			printf("[web] /mmc/plan rejected: method not GET\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_mmc_plan_response())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	if (uri_len == 10 && !memcmp(q->uri, "/mmc/apply", 10)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /mmc/apply rejected: method not POST\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_mmc_apply())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	/* K8 v25: network settings consumed by the frozen networkManager. */
+	if (uri_len == 13 && !memcmp(q->uri, "/network/info", 13)) {
+		if (memcmp(q->method, "GET", 3) || q->method[3]) {
+			printf("[web] /network/info rejected: method not GET\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_network_info())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	if (uri_len == 12 && !memcmp(q->uri, "/network/set", 12)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /network/set rejected: method not POST\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_network_set())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	if (uri_len == 14 && !memcmp(q->uri, "/network/reset", 14)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /network/reset rejected: "
+			       "method not POST\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_network_reset())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	/* K8.5: uBootKit-style user environment editing. */
+	if (uri_len == 9 && !memcmp(q->uri, "/env/list", 9)) {
+		if (memcmp(q->method, "GET", 3) || q->method[3]) {
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_env_list())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	if (uri_len == 8 && !memcmp(q->uri, "/env/set", 8)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /env/set rejected: method not POST\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_env_op("set"))
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	if (uri_len == 10 && !memcmp(q->uri, "/env/unset", 10)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /env/unset rejected: method not POST\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_env_op("unset"))
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	if (uri_len == 17 && !memcmp(q->uri, "/env/reset/single", 17)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /env/reset/single rejected: "
+			       "method not POST\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_env_op("reset/single"))
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	if (uri_len == 14 && !memcmp(q->uri, "/env/reset/all", 14)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /env/reset/all rejected: "
+			       "method not POST\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_env_reset_all())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	if (uri_len == 12 && !memcmp(q->uri, "/env/restore", 12)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /env/restore rejected: "
+			       "method not POST\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_env_restore())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	if (uri_len == 12 && !memcmp(q->uri, "/api/storage", 12)) {
+		if (memcmp(q->method, "GET", 3) || q->method[3]) {
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_storage_response())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	/* K8 v27: web terminal command enumeration (uBootKit contract). */
+	if (uri_len == 16 && !memcmp(q->uri, "/webterm/cmdlist", 16)) {
+		if (memcmp(q->method, "GET", 3) || q->method[3]) {
+			printf("[web] /webterm/cmdlist rejected: method not GET\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_webterm_cmdlist())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	/* K8 v27: web terminal command execution (sync, captured output). */
+	if (uri_len == 13 && !memcmp(q->uri, "/webterm/exec", 13)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /webterm/exec rejected: method not POST\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_webterm_exec())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	/* K8 v27: web terminal file upload (informational file info). */
+	if (uri_len == 15 && !memcmp(q->uri, "/webterm/upload", 15)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /webterm/upload rejected: method not POST\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_webterm_upload())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	/* K8 v27: MAC descriptor inspection (EEPROM TLV backend). */
+	if (uri_len == 9 && !memcmp(q->uri, "/mac/info", 9)) {
+		if (memcmp(q->method, "GET", 3) || q->method[3]) {
+			printf("[web] /mac/info rejected: method not GET\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_mac_info())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	/* K8 v27: MAC descriptor write (EEPROM TLV backend). */
+	if (uri_len == 8 && !memcmp(q->uri, "/mac/set", 8)) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /mac/set rejected: method not POST\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_mac_set())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+
+	if (http_handler_get_device_info(&pa220_web_info))
+		memset(&pa220_web_info, 0, sizeof(pa220_web_info));
+	/* K4: overlay the RAM-upload drain outcome for the /upload route. */
+	pa220_web_info.upload_result = pa220_web_upload_result;
+	pa220_web_info.upload_image = pa220_web_upload_image;
+	pa220_web_info.upload_fail_type = pa220_web_upload_fail_type;
+	pa220_web_info.upload_bytes = pa220_web_upload_bytes;
+	memcpy(pa220_web_info.upload_name, pa220_web_upload_name,
+	       sizeof(pa220_web_info.upload_name));
+
+
+	/* K7.5(B): /sysinfo with the extended storage/partition blocks.
+	 * GET/HEAD only; other methods fall through to the dispatcher so
+	 * the 405 surface stays in one place. */
+	if (uri_len == 8 && !memcmp(q->uri, "/sysinfo", 8) &&
+	    pa220_web_method_get_or_head(q)) {
+		int head_only = !memcmp(q->method, "HEAD", 4) &&
+				q->method[4] == '\0';
+		u16 sysinfo_len = 0;
+
+		if (http_handler_build_sysinfo_json(&pa220_web_info,
+						    pa220_web_sysinfo_body,
+						    sizeof(pa220_web_sysinfo_body),
+						    &sysinfo_len))
+			return pa220_web_build_error_response();
+		pa220_web_response_len = 0;
+		pa220_web_response_off = 0;
+		pa220_web_body_data = NULL;
+		pa220_web_body_len = 0;
+		pa220_web_body_off = 0;
+		if (http_handler_build_header(q, 200, "application/json",
+					      NULL, sysinfo_len, head_only,
+					      pa220_web_response,
+					      sizeof(pa220_web_response),
+					      &pa220_web_response_len))
+			return pa220_web_build_error_response();
+		if (!head_only) {
+			pa220_web_body_data = pa220_web_sysinfo_body;
+			pa220_web_body_len = sysinfo_len;
+		}
+		pa220_web_log_request(q, 200);
+		pa220_web_response_ready = 1;
+		pa220_web_conn_served = 1;
+		/* v21: the capture phase of this request is over. */
+		pa220_web_upload_active = 0;
+		/* v21: the request is over -- the "between exchanges" condition
+		 * (served && !request_started) must be reachable on a
+		 * keep-alive connection, or the poll socket can never be
+		 * adopted away from and a click waits for the browser to
+		 * discard it (the v19/v20 pending floods). */
+		pa220_web_request_started = 0;
+		return 0;
+	}
+
+	/* K2: fsdata assets take precedence for GET/HEAD.  Other methods
+	 * fall through to the dynamic handler, which owns 400/405 semantics
+	 * (asset serving must never widen the method surface). */
+	if (pa220_web_method_get_or_head(q)) {
+		asset = pa220_fsdata_find(q->uri, uri_len);
+		if (asset)
+			return pa220_web_build_asset_response(q, asset, 200);
+	}
+
+	if (http_handler_build(q, &pa220_web_info,
+			       pa220_web_response, sizeof(pa220_web_response),
+			       &pa220_web_response_len))
+		return pa220_web_build_error_response();
+
+	/* Unknown URI: replace the handler text fallback with the generated
+	 * 404 page when available.  The status line is fixed-format
+	 * ("HTTP/1.x NNN"), so the code is read back positionally. */
+	if (pa220_web_response_len >= 13 &&
+	    !memcmp(pa220_web_response, "HTTP/1.", 7) &&
+	    !memcmp(pa220_web_response + 9, "404", 3) &&
+	    pa220_web_method_get_or_head(q)) {
+		asset = pa220_fsdata_find("/404.html", 9);
+		if (asset)
+			return pa220_web_build_asset_response(q, asset, 404);
+	}
+
+	pa220_web_response_off = 0;
+	pa220_web_body_data = NULL;
+	pa220_web_body_len = 0;
+	pa220_web_body_off = 0;
+	if (pa220_web_response_len >= 13 &&
+	    !memcmp(pa220_web_response, "HTTP/1.", 7) &&
+	    pa220_web_response[9] >= '0' && pa220_web_response[9] <= '9')
+		pa220_web_log_request(q, (pa220_web_response[9] - '0') * 100 +
+				      (pa220_web_response[10] - '0') * 10 +
+				      (pa220_web_response[11] - '0'));
+	pa220_web_response_ready = 1;
+	pa220_web_conn_served = 1;
+	/* v21: the capture phase of this request is over. */
+	pa220_web_upload_active = 0;
+	/* v21: the request is over -- the "between exchanges" condition
+	 * (served && !request_started) must be reachable on a
+	 * keep-alive connection, or the poll socket can never be
+	 * adopted away from and a click waits for the browser to
+	 * discard it (the v19/v20 pending floods). */
+	pa220_web_request_started = 0;
+	return 0;
+}
+
+/*
+ * Drain TCP RX before examining CLOSE-WAIT.  tcp_core_input() has already
+ * copied payload from a FIN-bearing segment into rx_data before changing the
+ * state, so this also preserves the final request bytes.
+ */
+static void pa220_web_service_http_rx(u32 now)
+{
+	int count;
+	enum http_req_status status;
+
+	if (pa220_web_response_ready ||
+	    (pa220_web_connection.state != TCP_CORE_ESTABLISHED &&
+	     pa220_web_connection.state != TCP_CORE_CLOSE_WAIT))
+		return;
+
+	for (;;) {
+		count = tcp_core_read(&pa220_web_connection, pa220_web_rx,
+				      sizeof(pa220_web_rx));
+		if (count <= 0)
+			break;
+
+		if (!pa220_web_request_started) {
+			pa220_web_request_started = 1;
+			pa220_web_request_deadline =
+				now + PA220_WEB_REQUEST_TIMEOUT_MS;
+		}
+
+		/* K4: an announced body is drained before any response is
+		 * built; the sink (upload RAM buffer or plain counter) is
+		 * selected once at head completion. */
+		if (pa220_web_drain_active) {
+			pa220_web_drain_chunk(pa220_web_rx, (u16)count, now);
+			if (pa220_web_response_ready)
+				return;
+			continue;
+		}
+
+		status = http_request_parser_feed(&pa220_web_parser,
+						  pa220_web_rx, (u16)count);
+		if (status == HTTP_REQ_COMPLETE) {
+			u32 cl = pa220_web_parser.request.content_length;
+			u16 buffered;
+
+			if (pa220_web_parser.error ==
+			    HTTP_REQ_ERR_BODY_NOT_SUPPORTED) {
+				(void)pa220_web_build_413_response();
+				return;
+			}
+			buffered = (u16)(pa220_web_parser.rx_len -
+					 pa220_web_parser.request.header_end);
+			if (cl) {
+				if (pa220_web_upload_begin(
+					    &pa220_web_parser.request)) {
+					(void)pa220_web_build_413_response();
+					return;
+				}
+				pa220_web_drain_active = 1;
+				pa220_web_drain_remaining = cl;
+				pa220_web_upload_received = 0;
+				if (buffered) {
+					pa220_web_drain_chunk(
+						pa220_web_parser.rx +
+							pa220_web_parser.request.header_end,
+						buffered, now);
+					if (pa220_web_response_ready)
+						return;
+				}
+				if (pa220_web_drain_remaining)
+					return;
+			}
+			(void)pa220_web_build_request_response();
+			return;
+		}
+		if (status == HTTP_REQ_ERROR) {
+			if (pa220_web_parser.error ==
+			    HTTP_REQ_ERR_BODY_NOT_SUPPORTED)
+				(void)pa220_web_build_413_response();
+			else
+				(void)pa220_web_build_error_response();
+			return;
+		}
+	}
+
+	/* FIN before the terminating CRLFCRLF: answer deterministically with
+	 * 400.  K4: a truncated announced body finishes the drain honestly --
+	 * the upload result reports the truncation as a validation failure. */
+	if (pa220_web_connection.state == TCP_CORE_CLOSE_WAIT &&
+	    !pa220_web_response_ready &&
+	    pa220_web_request_started) {
+		if (pa220_web_drain_active) {
+			pa220_web_drain_active = 0;
+			if (pa220_web_upload_active == 1) {
+				pa220_web_upload_finish();
+				(void)pa220_web_build_request_response();
+				return;
+			}
+			if (pa220_web_upload_active == 2) {
+				(void)pa220_web_build_request_response();
+				return;
+			}
+		}
+		(void)pa220_web_build_error_response();
+	}
+}
+
+static int pa220_web_time_reached(u32 now, u32 deadline)
+{
+	return (s32)(now - deadline) >= 0;
+}
+
+/* Retired TIME_WAIT tuples retain the original IP, ports, sequence numbers
+ * and L2 peer.  Full capacity leaves the active slot in TIME_WAIT rather than
+ * evicting an unexpired tuple.  Calls are serialized in the foreground. */
+static void pa220_web_timewait_expire(u32 now)
+{
+	unsigned int i;
+
+	for (i = 0; i < PA220_WEB_TIMEWAIT_SLOTS; i++)
+		if (pa220_web_timewait[i].valid &&
+		    pa220_web_time_reached(now, pa220_web_timewait[i].deadline))
+			memset(&pa220_web_timewait[i], 0,
+			       sizeof(pa220_web_timewait[i]));
+}
+
+static void pa220_web_timewait_retire(u32 now)
+{
+	struct pa220_web_timewait *w;
+	unsigned int i;
+
+	pa220_web_timewait_expire(now);
+	if (pa220_web_connection.state != TCP_CORE_TIME_WAIT ||
+	    !pa220_web_peer.valid)
+		return;
+	for (i = 0; i < PA220_WEB_TIMEWAIT_SLOTS; i++) {
+		w = &pa220_web_timewait[i];
+		if (w->valid)
+			continue;
+		w->peer = pa220_web_peer;
+		memcpy(w->local_ip, pa220_web_connection.local_ip, 4);
+		w->local_port = pa220_web_connection.local_port;
+		w->remote_port = pa220_web_connection.remote_port;
+		w->snd_nxt = pa220_web_connection.snd_nxt;
+		w->rcv_nxt = pa220_web_connection.rcv_nxt;
+		w->deadline = pa220_web_connection.time_wait_deadline;
+		w->valid = 1;
+		pa220_web_reset_listener();
+		return;
+	}
+}
+
+static void pa220_web_service_request_timeout(u32 now)
+{
+	if (!pa220_web_response_ready && pa220_web_request_started &&
+	    pa220_web_request_deadline &&
+	    pa220_web_time_reached(now, pa220_web_request_deadline))
+		(void)pa220_web_build_error_response();
+}
+
+/*
+ * Submit exactly one segment at a time.  tcp_core_write() owns the pending
+ * segment until its complete ACK arrives.  The response offset advances only
+ * by the positive byte count actually accepted by the TCP core.
+ */
+static void pa220_web_service_tx(u32 now)
+{
+	u16 remaining, limit;
+	int accepted;
+
+	if (pa220_web_connection.pending)
+		return;
+	if (pa220_web_connection.state != TCP_CORE_ESTABLISHED &&
+	    pa220_web_connection.state != TCP_CORE_CLOSE_WAIT)
+		return;
+	if (pa220_web_write_retry_deadline &&
+	    !pa220_web_time_reached(now, pa220_web_write_retry_deadline))
+		return;
+
+	/* v21: a fully written response is no longer "busy" even before
+	 * its ACKs arrive -- the bytes are in the core ring and the FIN
+	 * path below still runs on the following ticks.  busy (used by
+	 * the adoption invariant) must reflect "nothing more to write",
+	 * or a served keep-alive socket stays busy forever and a foreign
+	 * SYN can never adopt it between exchanges.  A backup export is
+	 * not complete while more flash chunks are still being refilled
+	 * into the body buffer. */
+	if (pa220_web_response_ready &&
+	    pa220_web_response_off >= pa220_web_response_len &&
+	    (!pa220_web_body_data ||
+	     pa220_web_body_off >= pa220_web_body_len) &&
+	    !(pa220_web_backup_streaming &&
+	      pa220_web_backup_done < pa220_web_backup_total))
+		pa220_web_response_ready = 0;
+
+	if (pa220_web_response_ready &&
+	    pa220_web_response_off < pa220_web_response_len) {
+		u32 inflight, budget;
+
+		remaining = pa220_web_response_len - pa220_web_response_off;
+		limit = pa220_web_connection.peer_mss;
+		if (!limit || limit > TCP_CORE_MAX_MSS)
+			limit = TCP_CORE_MAX_MSS;
+		if (limit > TCP_CORE_TX_CAPACITY)
+			limit = TCP_CORE_TX_CAPACITY;
+		/* K8 transport burst: keep the window in flight; the core
+		 * splits by MSS and 0 budget means nothing to send now. */
+		inflight = tcp_core_inflight_bytes(&pa220_web_connection);
+		budget = pa220_web_connection.peer_window > inflight ?
+			 pa220_web_connection.peer_window - inflight : 0;
+		budget *= (u32)TCP_CORE_INFLIGHT_MAX;
+		if (budget > (u32)(TCP_CORE_INFLIGHT_MAX * limit))
+			budget = (u32)(TCP_CORE_INFLIGHT_MAX * limit);
+		if (!budget)
+			return; /* Zero window: preserve the exact response offset. */
+		if (remaining > budget)
+			remaining = (u16)budget;
+
+		accepted = tcp_core_write(&pa220_web_connection,
+					  pa220_web_response +
+					  pa220_web_response_off,
+					  remaining, now, tcp_ipv4_tx_emit,
+					  &pa220_web_peer);
+		if (accepted > 0) {
+			if (accepted > remaining) {
+				/* Defensive invariant: never trust an impossible result. */
+				pa220_web_response_ready = 0;
+				return;
+			}
+			pa220_web_response_off += (u16)accepted;
+			pa220_web_write_retry_deadline = 0;
+			pa220_web_progress_ms = now;
+		} else if (accepted < 0) {
+			pa220_web_write_retry_deadline =
+				now + PA220_WEB_WRITE_RETRY_MS;
+		}
+		return;
+	}
+
+	/* K7.5(A) backup refill: the previous flash window chunk drained,
+	 * so pull the next slice.  Buffer reuse is safe because a new
+	 * write only starts once the prior segment is fully ACKed.  A
+	 * read error truncates the stream and lets the normal close path
+	 * FIN the connection (the browser sees a short download). */
+	if (pa220_web_backup_streaming &&
+	    pa220_web_body_off >= pa220_web_body_len &&
+	    pa220_web_backup_done < pa220_web_backup_total) {
+		u32 chunk = (u32)(pa220_web_backup_total -
+				  pa220_web_backup_done);
+
+		if (chunk > PA220_WEB_BACKUP_CHUNK)
+			chunk = PA220_WEB_BACKUP_CHUNK;
+		if (pa220_web_backup_fill(pa220_web_backup_buf, chunk)) {
+			pa220_web_backup_streaming = 0;
+			pa220_web_body_len = (u32)pa220_web_body_off;
+			http_handler_syslog_event("backup read error", 17);
+		} else {
+			pa220_web_body_data = pa220_web_backup_buf;
+			pa220_web_body_off = 0;
+			pa220_web_body_len = chunk;
+			pa220_web_backup_done += chunk;
+		}
+	}
+
+	/* K2 body phase: stream the fsdata asset with the same one-segment-
+	 * per-ACK rhythm as the header.  Offsets stay u32; the chunk is
+	 * capped by MSS and the peer window exactly like the header. */
+	if (pa220_web_body_data && pa220_web_body_off < pa220_web_body_len) {
+		u32 body_remaining = pa220_web_body_len - pa220_web_body_off;
+		u32 inflight, budget;
+		u16 body_chunk;
+
+		limit = pa220_web_connection.peer_mss;
+		if (!limit || limit > TCP_CORE_MAX_MSS)
+			limit = TCP_CORE_MAX_MSS;
+		if (limit > TCP_CORE_TX_CAPACITY)
+			limit = TCP_CORE_TX_CAPACITY;
+		/* K8 transport burst: same budget rule as the header phase.
+		 * write() copies each accepted segment into the core ring,
+		 * so the bounce buffer is free at acceptance time. */
+		inflight = tcp_core_inflight_bytes(&pa220_web_connection);
+		budget = pa220_web_connection.peer_window > inflight ?
+			 pa220_web_connection.peer_window - inflight : 0;
+		budget *= (u32)TCP_CORE_INFLIGHT_MAX;
+		if (budget > (u32)(TCP_CORE_INFLIGHT_MAX * limit))
+			budget = (u32)(TCP_CORE_INFLIGHT_MAX * limit);
+		if (!budget)
+			return; /* Zero window: preserve the exact body offset. */
+		body_chunk = body_remaining > budget ?
+			     (u16)budget : (u16)body_remaining;
+
+		accepted = tcp_core_write(&pa220_web_connection,
+						  pa220_web_body_data +
+						  pa220_web_body_off,
+						  body_chunk, now, tcp_ipv4_tx_emit,
+						  &pa220_web_peer);
+		if (accepted > 0) {
+			if ((u32)accepted > body_remaining) {
+				pa220_web_response_ready = 0;
+				return;
+			}
+			pa220_web_body_off += (u32)accepted;
+			pa220_web_write_retry_deadline = 0;
+			pa220_web_progress_ms = now;
+		} else if (accepted < 0) {
+			pa220_web_write_retry_deadline =
+				now + PA220_WEB_WRITE_RETRY_MS;
+		}
+		return;
+	}
+
+	/* All response bytes have been ACKed: only now may we send FIN. */
+	if (pa220_web_close_retry_deadline &&
+	    !pa220_web_time_reached(now, pa220_web_close_retry_deadline))
+		return;
+	if (!pa220_web_connection.pending) {
+		if (!tcp_core_close(&pa220_web_connection, now,
+				    tcp_ipv4_tx_emit, &pa220_web_peer)) {
+			pa220_web_response_closing = 1;
+			pa220_web_close_retry_deadline = 0;
+			/* K7.5: every response byte was ACKed and the FIN
+			 * just went out, so the browser already has the
+			 * reboot JSON and the page; reset now. */
+			if (pa220_web_reboot_pending) {
+				pa220_web_reboot_pending = 0;
+				pa220_web_reboot_deadline = 0;
+				puts("[web] response drained, resetting\n");
+				(void)do_reset(NULL, 0, 0, NULL);
+			}
+		} else {
+			pa220_web_close_retry_deadline =
+				now + PA220_WEB_CLOSE_RETRY_MS;
+		}
+	}
+}
+
+static void pa220_web_service(u32 now)
+{
+	u8 was_ready = pa220_web_response_ready;
+	/* K8: a stalled drain must not swallow the user-visible reboot.
+	 * The 200 JSON is on the wire long before this fires, so forcing
+	 * keeps the browser contract and the serial line explains why. */
+	if (pa220_web_reboot_pending) {
+		if (!pa220_web_reboot_deadline)
+			pa220_web_reboot_deadline =
+				now + PA220_WEB_REBOOT_FORCE_MS;
+		if (pa220_web_time_reached(now,
+					   pa220_web_reboot_deadline)) {
+			printf("[web] reboot forced after drain stall: "
+			       "inflight=%u win=%u state=%d\n",
+			       tcp_core_inflight_bytes(&pa220_web_connection),
+			       pa220_web_connection.peer_window,
+			       (int)pa220_web_connection.state);
+			pa220_web_reboot_pending = 0;
+			pa220_web_reboot_deadline = 0;
+			(void)do_reset(NULL, 0, 0, NULL);
+			return;
+		}
+	}
+	/* K8 listener guard: a slot that is neither listening nor moving
+	 * bytes (silent peer, stalled FIN/drain loop) would otherwise
+	 * swallow every new connection forever -- device evidence:
+	 * after a large upload the polls timed out with zero responses. */
+	if (pa220_web_connection.state != TCP_CORE_LISTEN &&
+	    pa220_web_progress_ms) {
+		u32 guard_ms = PA220_WEB_LISTEN_GUARD_MS;
+
+		/* The 4s deadline guards a stalled DRAIN (we owe bytes
+		 * nobody takes).  Everything else -- idle keep-alive AND
+		 * a long RX upload -- gets the idle window. */
+		if (!pa220_web_response_ready && !pa220_web_response_closing)
+			guard_ms = PA220_WEB_IDLE_GUARD_MS;
+		if (pa220_web_time_reached(now, pa220_web_progress_ms +
+					   guard_ms)) {
+			if (pa220_web_reboot_pending) {
+				/* A silent peer must not eat an armed
+				 * reboot: force it here, before the
+				 * recovery would clear the flag. */
+				pa220_web_reboot_pending = 0;
+				pa220_web_reboot_deadline = 0;
+				printf("[web] listener guard: armed reboot "
+				       "with silent peer -- forcing reset\n");
+				(void)do_reset(NULL, 0, 0, NULL);
+				return;
+			}
+			if (pa220_web_peer.valid &&
+			    tcp_core_send_rst(&pa220_web_connection,
+					      tcp_ipv4_tx_emit,
+					      &pa220_web_peer) == 0)
+				printf("[web] listener guard: RST sent after "
+				       "%ums idle, state=%d -- recovering\n",
+				       guard_ms,
+				       (int)pa220_web_connection.state);
+			else
+				printf("[web] listener guard: no progress "
+				       "%ums state=%d closing=%u ready=%u "
+				       "-- recovering\n", guard_ms,
+				       (int)pa220_web_connection.state,
+				       (unsigned)pa220_web_response_closing,
+				       (unsigned)pa220_web_response_ready);
+			pa220_web_reset_listener();
+			return;
+		}
+	}
+	if (pa220_web_connection.state == TCP_CORE_LISTEN) {
+		if (pa220_web_peer.valid)
+			tcp_ipv4_tx_clear(&pa220_web_peer);
+		pa220_web_http_reset();
+		return;
+	}
+
+	was_ready = pa220_web_response_ready;
+	pa220_web_service_http_rx(now);
+	pa220_web_service_request_timeout(now);
+
+	/* K8 v25: a long handler (the 48 MiB region verify ran ~8 s on
+	 * the v24 device) eats the guard window while the loop is blocked
+	 * inside the request handler.  The guard then fired on the first
+	 * tick after completion and RST'd the slot before the freshly
+	 * built response drained once -- the browser saw status 0 and the
+	 * done=1 tail response was lost.  A response that has just been
+	 * built restarts the guard window here; a drain that is *really*
+	 * stuck still trips it 4 s later. */
+	if (pa220_web_response_ready && !was_ready)
+		pa220_web_progress_ms = now;
+
+	if (pa220_web_response_ready) {
+		pa220_web_service_tx(now);
+		return;
+	}
+
+	/*
+	 * A peer may close without sending any request bytes.  Do not leave a
+	 * half-open application session behind; reply with a bounded 400.
+	 */
+	if (pa220_web_connection.state == TCP_CORE_CLOSE_WAIT)
+		(void)pa220_web_build_error_response();
+
+	(void)pa220_web_close_retry_deadline;
+	(void)pa220_web_response_closing;
+}
+
+/* K8 v16: never silently drop a browser connection.  v15 dropped
+ * cross-port segments and Chrome retransmitted them forever -- pages
+ * lost style.css/main.js ("plain text" rendering) and uploads died.
+ * Every stray segment now draws RST|ACK so the browser retires that
+ * pooled connection immediately and re-issues the request on a fresh
+ * one, which the adopted slot then serves. */
+static struct tcp_core_connection pa220_web_rst_scratch;
+
+/* RST|ACK to an arbitrary peer connection identified by the incoming
+ * segment (we do not track its state machine). */
+static void pa220_web_rst_segment(const struct tcp_segment_view *view,
+				  const u8 src[4], const u8 dst[4],
+				  const uchar src_mac[6])
+{
+	struct tcp_ipv4_tx_peer p;
+
+	memset(&pa220_web_rst_scratch, 0, sizeof(pa220_web_rst_scratch));
+	memcpy(pa220_web_rst_scratch.local_ip, dst, 4);
+	memcpy(pa220_web_rst_scratch.remote_ip, src, 4);
+	pa220_web_rst_scratch.local_port = view->dest_port;
+	pa220_web_rst_scratch.remote_port = view->source_port;
+	pa220_web_rst_scratch.state = TCP_CORE_ESTABLISHED;
+	pa220_web_rst_scratch.snd_nxt = view->acknowledgment;
+	pa220_web_rst_scratch.rcv_nxt = view->sequence +
+		(u32)view->payload_len +
+		((view->flags & (TCP_FLAG_SYN | TCP_FLAG_FIN)) ? 1U : 0U);
+	memset(&p, 0, sizeof(p));
+	p.valid = 1;
+	memcpy(p.ip, src, 4);
+	memcpy(p.mac, src_mac, 6);
+	(void)tcp_core_send_rst(&pa220_web_rst_scratch, tcp_ipv4_tx_emit, &p);
+}
+
+/* RST the connection the slot currently holds, just before it is
+ * superseded, so a still-live peer retires it at once. */
+static void pa220_web_rst_slot(const struct tcp_core_connection *c,
+			       const struct tcp_ipv4_tx_peer *p)
+{
+	struct tcp_ipv4_tx_peer q;
+
+	if (!p || !p->valid || !c->remote_port ||
+	    c->state == TCP_CORE_LISTEN)
+		return;
+	memcpy(&pa220_web_rst_scratch, c, sizeof(pa220_web_rst_scratch));
+	memcpy(&q, p, sizeof(q));
+	(void)tcp_core_send_rst(&pa220_web_rst_scratch, tcp_ipv4_tx_emit, &q);
+}
+
+static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
+			     IPaddr_t src_ip, IPaddr_t dst_ip,
+			     const uchar src_mac[6])
+{
+	struct tcp_segment_view view;
+	struct pa220_web_timewait *w;
+	unsigned int i;
+	u8 src[4], dst[4];
+	u32 now = (u32)get_timer(0);
+
+	if (!segment || len < TCP_CORE_HEADER_MIN || len > 0xffffU ||
+	    !src_mac)
+		return;
+
+	memcpy(src, &src_ip, sizeof(src));
+	memcpy(dst, &dst_ip, sizeof(dst));
+	if (tcp_segment_parse(segment, (u16)len, &view) ||
+	    !tcp_checksum_ipv4_valid(src, dst, segment, (u16)len))
+		return;
+
+	/* Old four-tuples are checked first, even with another live peer. */
+	pa220_web_timewait_expire(now);
+	for (i = 0; i < PA220_WEB_TIMEWAIT_SLOTS; i++) {
+		w = &pa220_web_timewait[i];
+		if (!w->valid || view.source_port != w->remote_port ||
+		    view.dest_port != w->local_port ||
+		    memcmp(src, w->peer.ip, 4) || memcmp(dst, w->local_ip, 4))
+			continue;
+		if (!tcp_ipv4_tx_peer_matches(&w->peer, src, src_mac))
+			return;
+		tcp_core_init(&pa220_web_timewait_scratch);
+		pa220_web_timewait_scratch.state = TCP_CORE_TIME_WAIT;
+		memcpy(pa220_web_timewait_scratch.local_ip, w->local_ip, 4);
+		memcpy(pa220_web_timewait_scratch.remote_ip, w->peer.ip, 4);
+		pa220_web_timewait_scratch.local_port = w->local_port;
+		pa220_web_timewait_scratch.remote_port = w->remote_port;
+		pa220_web_timewait_scratch.snd_nxt = w->snd_nxt;
+		pa220_web_timewait_scratch.rcv_nxt = w->rcv_nxt;
+		pa220_web_timewait_scratch.time_wait_deadline = w->deadline;
+		(void)tcp_core_input(&pa220_web_timewait_scratch, src, dst,
+				     segment, (u16)len, now, tcp_ipv4_tx_emit,
+				     &w->peer);
+		w->deadline = pa220_web_timewait_scratch.time_wait_deadline;
+		return;
+	}
+
+	if (pa220_web_connection.state == TCP_CORE_LISTEN) {
+		/* Learn L2 only from a valid, payload-free SYN addressed to us. */
+		if (view.dest_port != PA220_WEB_TCP_PORT ||
+		    !view.source_port || view.flags != TCP_FLAG_SYN ||
+		    view.payload_len ||
+		    memcmp(dst, pa220_web_connection.local_ip, sizeof(dst)) ||
+		    tcp_ipv4_tx_learn_peer(&pa220_web_peer, src, src_mac))
+			return;
+	} else {
+		int busy, adoptable, terminal;
+
+		if (!pa220_web_peer.valid ||
+		    memcmp(src, pa220_web_peer.ip, sizeof(src)))
+			return;
+		if (!tcp_ipv4_tx_peer_matches(&pa220_web_peer, src, src_mac)) {
+			pa220_web_reset_listener();
+			return;
+		}
+		/* Segments for another local port are not ours. */
+		if (view.dest_port != PA220_WEB_TCP_PORT)
+			return;
+		busy = pa220_web_upload_active == 2 ||
+		       pa220_web_response_ready || pa220_web_response_closing;
+		terminal =
+		    (pa220_web_connection.state == TCP_CORE_FIN_WAIT_1 ||
+		     pa220_web_connection.state == TCP_CORE_FIN_WAIT_2 ||
+		     pa220_web_connection.state == TCP_CORE_CLOSE_WAIT ||
+		     pa220_web_connection.state == TCP_CORE_CLOSING ||
+		     pa220_web_connection.state == TCP_CORE_LAST_ACK ||
+		     pa220_web_connection.state == TCP_CORE_TIME_WAIT);
+		adoptable =
+		    /* Terminal/zombie connection: adopt even while the
+		     * closing flags are set -- only the upload (always
+		     * ESTABLISHED) must stay protected. */
+		    (terminal && pa220_web_upload_active != 2) ||
+		    (!busy &&
+		     ((pa220_web_connection.state == TCP_CORE_ESTABLISHED &&
+		       pa220_web_conn_served &&
+		       !pa220_web_request_started) ||
+		      /* Empty-established zombie: handshake done, zero
+			* bytes since, no request in progress.  Cannot
+			* phase-lock: poll traffic completing sets
+			* conn_served, and a true zombie receives nothing,
+			* so the age always grows past the gate. */
+		      (pa220_web_connection.state == TCP_CORE_ESTABLISHED &&
+		       !pa220_web_conn_served &&
+		       !pa220_web_request_started &&
+		       (u32)(now - pa220_web_progress_ms) >=
+			   PA220_WEB_EMPTY_ZOMBIE_MS)));
+		/* K8 v15..v19: the source PORT identifies the browser
+		 * connection -- the peer IP is shared by all of them (Chrome
+		 * keeps several keep-alive connections in parallel).  A
+		 * foreign SYN adopts the slot exactly when nothing live can
+		 * be preempted (the v19 invariant above); otherwise it is
+		 * left alone for the browser to retry -- RSTing it would
+		 * preempt a handshake or an exchange mid-flight (the v16
+		 * storm).  Stray non-SYN data still draws RST so no
+		 * connection ever sits in a v15-style silent black hole. */
+		if (view.source_port != pa220_web_connection.remote_port) {
+			if (view.flags == TCP_FLAG_SYN && !view.payload_len &&
+			    adoptable) {
+				printf("[web] new SYN port %u supersedes slot "
+				       "(port %u state %d served %u) -- "
+				       "adopting, RST to old port\n",
+				       (unsigned)view.source_port,
+				       (unsigned)
+				       pa220_web_connection.remote_port,
+				       (int)pa220_web_connection.state,
+				       (unsigned)pa220_web_conn_served);
+				pa220_web_rst_slot(&pa220_web_connection,
+						   &pa220_web_peer);
+				pa220_web_reset_listener();
+				if (tcp_ipv4_tx_learn_peer(&pa220_web_peer,
+							   src, src_mac))
+					return;
+				/* fall through: the SYN is accepted below */
+			} else if (view.flags == TCP_FLAG_SYN &&
+				   !view.payload_len && !busy) {
+				/* Mid-handshake or a fresh slot that has not
+				 * served anything yet: leave the SYN alone --
+				 * the browser retransmits it and it adopts as
+				 * soon as the slot is between exchanges. */
+				printf("[web] new SYN port %u -- pending "
+				       "(slot state %d served %u req %u ready %u "
+				       "rxpend %d)\n",
+				       (unsigned)view.source_port,
+				       (int)pa220_web_connection.state,
+				       (unsigned)pa220_web_conn_served,
+				       (unsigned)pa220_web_request_started,
+				       (unsigned)pa220_web_response_ready,
+				       tcp_core_rx_pending(&pa220_web_connection));
+				return;
+			} else {
+				printf("[web] stray segment port %u state %d "
+				       "flags 0x%02x len %u -- RST\n",
+				       (unsigned)view.source_port,
+				       (int)pa220_web_connection.state,
+				       (unsigned)view.flags,
+				       (unsigned)view.payload_len);
+				pa220_web_rst_segment(&view, src, dst, src_mac);
+				return;
+			}
+		} else if (view.flags == TCP_FLAG_SYN &&
+			   !view.payload_len &&
+			   (pa220_web_connection.state ==
+			    TCP_CORE_FIN_WAIT_1 ||
+			    pa220_web_connection.state ==
+			    TCP_CORE_FIN_WAIT_2 ||
+			    pa220_web_connection.state ==
+			    TCP_CORE_CLOSE_WAIT ||
+			    pa220_web_connection.state ==
+			    TCP_CORE_CLOSING ||
+			    pa220_web_connection.state ==
+			    TCP_CORE_LAST_ACK ||
+			    pa220_web_connection.state ==
+			    TCP_CORE_TIME_WAIT)) {
+			/* K8: a bare SYN on the same port while the slot is
+			 * in a terminal state is a new connection too.
+			 * reset_listener clears the L2 peer, so it must be
+			 * re-learned or the SYN-ACK cannot be emitted. */
+			printf("[web] new SYN adopts terminal slot "
+			       "(state=%d) -- re-listening\n",
+			       (int)pa220_web_connection.state);
+			pa220_web_reset_listener();
+			if (tcp_ipv4_tx_learn_peer(&pa220_web_peer, src,
+						   src_mac))
+				return;
+		}
+	}
+
+	(void)tcp_core_input(&pa220_web_connection, src, dst, segment,
+			     (u16)len, now, tcp_ipv4_tx_emit,
+			     &pa220_web_peer);
+	/* K8: ANY peer traffic proves the slot is alive -- a 48 MiB
+	 * upload streams for minutes as pure RX with no TCP state
+	 * transitions and nothing to send, so the tracker must watch
+	 * the receive side too or the guard kills healthy uploads. */
+	pa220_web_progress_ms = now;
+	pa220_web_timewait_retire(now);
+
+	/* Process buffered payload after TCP has recorded any FIN in this segment. */
+	pa220_web_service(now);
+}
+
+/* The background path uses a PA-220-specific no-wait receive.  This avoids
+ * the driver's ordinary POW wait; it is not a proven hard latency bound. */
+static int pa220_web_poll_once(int cooperative)
+{
+	u32 now;
+
+	WATCHDOG_RESET();
+	if (cooperative) {
+		if (!pa220_web_owner_dev || eth_get_dev() != pa220_web_owner_dev ||
+		    pa220_octeon_mgt_rx() < 0)
+			return -1;
+	} else {
+		eth_rx();
+	}
+	now = (u32)get_timer(0);
+	pa220_web_service(now);
+	if (pa220_web_dhcpd_enabled)
+		pa220_dhcpd_expire(&pa220_web_dhcpd_state, now);
+	(void)tcp_core_poll(&pa220_web_connection, now,
+			    tcp_ipv4_tx_emit, &pa220_web_peer);
+	pa220_web_timewait_retire(now);
+	pa220_web_service(now);
+	return 0;
+}
+
+/* Foreground-owned state.  Not yet safe to share with CLI or NetLoop. */
+struct pa220_web_runtime {
+	int active;
+	int eth_attempted;
+	int tcp_registered;
+	int env_snapshot;
+	int env_current_selected;
+	int net_initialized;
+	int changed_ethact, changed_ipaddr, changed_netmask, changed_ethrotate;
+	int had_ethact, had_ipaddr, had_netmask, had_ethrotate;
+	char saved_ethact[32], saved_ipaddr[16], saved_netmask[16];
+	char saved_ethrotate[32];
+};
+
+static struct pa220_web_runtime pa220_web_runtime;
+/* Startup's rollback result must remain visible to the CLI fault policy. */
+static int pa220_web_last_cleanup_failed;
+
+/* Restore only a value still owned by this service.  Do not overwrite a
+ * value changed by another actor after startup.  A failed setenv may also
+ * have left the original value intact, in which case no restore is needed. */
+static int pa220_web_restore_env(const char *name, int changed, int had_value,
+				 const char *saved_value, const char *owned_value)
+{
+	const char *current;
+
+	if (!changed)
+		return 0;
+	current = getenv(name);
+	if ((!had_value && !current) ||
+	    (had_value && current && !strcmp(current, saved_value)))
+		return 0;
+	if (!current || strcmp(current, owned_value)) {
+		printf("pa220 web dhcpd: %s changed externally; not overwriting\n",
+		       name);
+		return -1;
+	}
+	return setenv(name, had_value ? saved_value : NULL) ? -1 : 0;
+}
+
+/* Reverse acquired resources and report incomplete environment restoration. */
+static int pa220_web_stop(void)
+{
+	struct pa220_web_runtime *r = &pa220_web_runtime;
+	int failed = 0;
+	int ethact_restored = 1;
+
+	if (r->eth_attempted)
+		eth_halt();
+	if (r->tcp_registered)
+		net_set_tcp_handler(NULL);
+	if (pa220_web_dhcpd_enabled) {
+		net_set_udp_handler(pa220_web_previous_udp_handler);
+		pa220_web_previous_udp_handler = NULL;
+		pa220_web_dhcpd_enabled = 0;
+		memset(&pa220_web_dhcpd_state, 0,
+		       sizeof(pa220_web_dhcpd_state));
+	}
+	if (r->env_snapshot) {
+		if (pa220_web_restore_env("ethrotate", r->changed_ethrotate,
+					  r->had_ethrotate, r->saved_ethrotate,
+					  PA220_WEB_NO_ETH_ROTATION)) {
+			puts("pa220 web dhcpd: warning restoring ethrotate failed\n");
+			failed = 1;
+		}
+		if (pa220_web_restore_env("ethact", r->changed_ethact,
+					  r->had_ethact, r->saved_ethact,
+					  PA220_WEB_MGT_IFACE)) {
+			puts("pa220 web dhcpd: warning restoring ethact failed\n");
+			failed = 1;
+			ethact_restored = 0;
+		}
+		if (pa220_web_restore_env("ipaddr", r->changed_ipaddr,
+					  r->had_ipaddr, r->saved_ipaddr,
+					  PA220_WEB_DHCP_DEFAULT_IP)) {
+			puts("pa220 web dhcpd: warning restoring ipaddr failed\n");
+			failed = 1;
+		}
+		if (pa220_web_restore_env("netmask", r->changed_netmask,
+					  r->had_netmask, r->saved_netmask,
+					  PA220_WEB_DHCP_DEFAULT_MASK)) {
+			puts("pa220 web dhcpd: warning restoring netmask failed\n");
+			failed = 1;
+		}
+		/* eth_set_current() can rewrite even a value which we did not
+		 * own or could not restore.  Never normalize such a conflict. */
+		if (r->env_current_selected && ethact_restored &&
+		    !r->changed_ethact) {
+			const char *current = getenv("ethact");
+
+			if ((!r->had_ethact && current) ||
+			    (r->had_ethact &&
+			     (!current || strcmp(current, r->saved_ethact)))) {
+				puts("pa220 web dhcpd: ethact changed externally; "
+				     "not reselecting interface\n");
+				failed = 1;
+				ethact_restored = 0;
+			}
+		}
+		/* Do not initialize or reselect a network that startup never touched.
+		 * In particular the first net_init() clears callbacks and ARP. */
+		if (r->env_current_selected && ethact_restored)
+			eth_set_current();
+		if (r->net_initialized)
+			net_init();
+		/* eth_set_current() may itself recreate or normalize ethact. */
+		if (r->changed_ethact && ethact_restored) {
+			const char *current = getenv("ethact");
+
+			if ((!r->had_ethact && current) ||
+			    (r->had_ethact &&
+			     (!current || strcmp(current, r->saved_ethact)))) {
+				puts("pa220 web dhcpd: ethact changed during interface restore\n");
+				failed = 1;
+			}
+		}
+	}
+	pa220_web_http_reset();
+	tcp_ipv4_tx_clear(&pa220_web_peer);
+	tcp_core_init(&pa220_web_connection);
+	memset(pa220_web_timewait, 0, sizeof(pa220_web_timewait));
+	tcp_core_init(&pa220_web_timewait_scratch);
+	pa220_web_owner_dev = NULL;
+	memset(r, 0, sizeof(*r));
+	pa220_web_last_cleanup_failed = failed;
+	return failed ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+}
+
+static int pa220_web_start(int dhcpd_mode)
+{
+	struct pa220_web_runtime *r = &pa220_web_runtime;
+	struct eth_device *dev;
+	static const uchar zero_mac[6] = { 0, 0, 0, 0, 0, 0 };
+	static const uchar broadcast_mac[6] =
+		{ 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+	u8 local_ip[4];
+	u32 initial_sequence;
+	const char *saved_value;
+
+	if (r->active)
+		return CMD_RET_FAILURE;
+	pa220_web_last_cleanup_failed = 0;
+	memset(r, 0, sizeof(*r));
+	if (dhcpd_mode) {
+		if (!eth_get_dev_by_name(PA220_WEB_MGT_IFACE)) {
+			puts("pa220 web dhcpd: physical PA-220 MGT interface octrgmii0 "
+			     "is not registered; refusing fallback\n");
+			return CMD_RET_FAILURE;
+		}
+		r->env_snapshot = 1;
+		saved_value = getenv("ethact");
+		if (saved_value) {
+			if (strlen(saved_value) >= sizeof(r->saved_ethact)) {
+				puts("pa220 web dhcpd: ethact too long to restore safely\n");
+				r->env_snapshot = 0;
+				return CMD_RET_FAILURE;
+			}
+			strncpy(r->saved_ethact, saved_value, sizeof(r->saved_ethact) - 1);
+			r->had_ethact = 1;
+		}
+		saved_value = getenv("ipaddr");
+		if (saved_value) {
+			if (strlen(saved_value) >= sizeof(r->saved_ipaddr)) {
+				puts("pa220 web dhcpd: ipaddr too long to restore safely\n");
+				r->env_snapshot = 0;
+				return CMD_RET_FAILURE;
+			}
+			strncpy(r->saved_ipaddr, saved_value, sizeof(r->saved_ipaddr) - 1);
+			r->had_ipaddr = 1;
+		}
+		saved_value = getenv("netmask");
+		if (saved_value) {
+			if (strlen(saved_value) >= sizeof(r->saved_netmask)) {
+				puts("pa220 web dhcpd: netmask too long to restore safely\n");
+				r->env_snapshot = 0;
+				return CMD_RET_FAILURE;
+			}
+			strncpy(r->saved_netmask, saved_value, sizeof(r->saved_netmask) - 1);
+			r->had_netmask = 1;
+		}
+		saved_value = getenv("ethrotate");
+		if (saved_value) {
+			if (strlen(saved_value) >= sizeof(r->saved_ethrotate)) {
+				puts("pa220 web dhcpd: ethrotate too long to restore safely\n");
+				r->env_snapshot = 0;
+				return CMD_RET_FAILURE;
+			}
+			strncpy(r->saved_ethrotate, saved_value,
+				sizeof(r->saved_ethrotate) - 1);
+			r->had_ethrotate = 1;
+		}
+		/* Mark attempted changes before calling setenv so cleanup also
+		 * handles a failing setter that nevertheless changed a value. */
+		if (!r->had_ethrotate ||
+		    strcmp(r->saved_ethrotate, PA220_WEB_NO_ETH_ROTATION)) {
+			r->changed_ethrotate = 1;
+			if (setenv("ethrotate", PA220_WEB_NO_ETH_ROTATION)) {
+				puts("pa220 web dhcpd: cannot disable interface rotation\n");
+				goto fail;
+			}
+		}
+		if (!r->had_ethact || strcmp(r->saved_ethact, PA220_WEB_MGT_IFACE)) {
+			r->changed_ethact = 1;
+			if (setenv("ethact", PA220_WEB_MGT_IFACE)) {
+				puts("pa220 web dhcpd: cannot select MGT interface\n");
+				goto fail;
+			}
+		}
+		if (!r->had_ipaddr || !r->saved_ipaddr[0]) {
+			r->changed_ipaddr = 1;
+			if (setenv("ipaddr", PA220_WEB_DHCP_DEFAULT_IP))
+				goto fail;
+		}
+		if (!r->had_netmask || !r->saved_netmask[0]) {
+			r->changed_netmask = 1;
+			if (setenv("netmask", PA220_WEB_DHCP_DEFAULT_MASK))
+				goto fail;
+		}
+		/* Select MGT before net_init() so NetOurEther follows octrgmii0. */
+		r->env_current_selected = 1;
+		eth_set_current();
+	}
+
+	r->net_initialized = 1;
+	net_init();
+	eth_halt();
+	eth_set_current();
+	dev = eth_get_dev();
+	if (!dev) {
+		puts("pa220 web: no current Ethernet device\n");
+		goto fail;
+	}
+	if (dhcpd_mode && strcmp(dev->name, PA220_WEB_MGT_IFACE)) {
+		puts("pa220 web dhcpd: current device is not octrgmii0; refusing "
+		     "to serve on another interface\n");
+		goto fail;
+	}
+	if (!memcmp(dev->enetaddr, zero_mac, sizeof(zero_mac)) ||
+	    !memcmp(dev->enetaddr, broadcast_mac, sizeof(broadcast_mac)) ||
+	    (dev->enetaddr[0] & 1)) {
+		puts("pa220 web: current Ethernet device has no valid MAC\n");
+		goto fail;
+	}
+	if (!NetOurIP) {
+		puts("pa220 web: ipaddr is not configured\n");
+		goto fail;
+	}
+	if (dhcpd_mode && pa220_web_dhcpd_prepare())
+		goto fail;
+
+	r->eth_attempted = 1;
+	if (eth_init(gd->bd) < 0) {
+		puts("pa220 web: Ethernet initialization failed\n");
+		goto fail;
+	}
+	/* eth_init() can change the current device and update its MAC from
+	 * the environment.  Do not register handlers until both are rechecked. */
+	if (dhcpd_mode && (eth_get_dev() != dev ||
+			   strcmp(dev->name, PA220_WEB_MGT_IFACE))) {
+		puts("pa220 web dhcpd: interface changed during initialization\n");
+		goto fail;
+	}
+	dev = eth_get_dev();
+	if (!dev || !memcmp(dev->enetaddr, zero_mac, sizeof(zero_mac)) ||
+	    !memcmp(dev->enetaddr, broadcast_mac, sizeof(broadcast_mac)) ||
+	    (dev->enetaddr[0] & 1)) {
+		puts("pa220 web: Ethernet MAC invalid after initialization\n");
+		goto fail;
+	}
+	/* Refresh NetOurEther after eth_init() applies environment MAC values. */
+	net_init();
+
+	memcpy(local_ip, &NetOurIP, sizeof(local_ip));
+	initial_sequence = (u32)get_timer(0) ^ (u32)NetOurIP;
+	tcp_core_init(&pa220_web_connection);
+	if (tcp_core_listen(&pa220_web_connection, local_ip,
+			    PA220_WEB_TCP_PORT, initial_sequence)) {
+		puts("pa220 web: TCP listener initialization failed\n");
+		goto fail;
+	}
+
+	tcp_ipv4_tx_clear(&pa220_web_peer);
+	pa220_web_http_reset();
+	pa220_web_owner_dev = dev;
+	net_set_tcp_handler(pa220_web_tcp_rx);
+	r->tcp_registered = 1;
+	http_handler_syslog_event("pa220 web: TCP listener ready on port 80\n",
+				  sizeof("pa220 web: TCP listener ready on port 80\n") - 1);
+	if (dhcpd_mode) {
+		pa220_web_previous_udp_handler = net_get_udp_handler();
+		net_set_udp_handler(pa220_web_dhcpd_udp_rx);
+		pa220_web_dhcpd_enabled = 1;
+		/* K8: the two-line serial banner is gone (user decision A);
+		 * the pool facts remain in the syslog event below. */
+		http_handler_syslog_event(
+			"pa220 web: RAM-only DHCP server enabled (pool .100-.107, lease 3600s)\n",
+			sizeof("pa220 web: RAM-only DHCP server enabled (pool .100-.107, lease 3600s)\n") - 1);
+	}
+	r->active = 1;
+	return CMD_RET_SUCCESS;
+
+fail:
+	pa220_web_stop();
+	return CMD_RET_FAILURE;
+}
+
+/* P4-7 cooperative CLI control.  This is single-threaded scheduling, not
+ * a general network/POW lock.  See the P4-7 work status for limitations.
+ * A pause drops active TCP connections and lease state; resume starts afresh. */
+static struct {
+	unsigned int command_depth;
+	int desired;
+	int running;
+	int failed;
+	int unsafe_cleanup;
+	int cli_entered;
+} pa220_maintenance;
+
+/* Network console reads and writes can themselves use NetLoop/NetTxPacket.
+ * Require exactly the registered serial device on all actual I/O routes.
+ * In particular, environment variables alone do not describe a mux safely. */
+static int pa220_maintenance_serial_console_only(void)
+{
+	int i;
+
+	for (i = 0; i < MAX_FILES; i++) {
+#ifdef CONFIG_CONSOLE_MUX
+		if (cd_count[i] != 1 || !console_devices[i] ||
+		    !console_devices[i][0] ||
+		    strcmp(console_devices[i][0]->name, "serial"))
+			return 0;
+#else
+		if (!stdio_devices[i] || strcmp(stdio_devices[i]->name, "serial"))
+			return 0;
+#endif
+	}
+	return 1;
+}
+
+enum pa220_maintenance_status pa220_maintenance_status(void)
+{
+	if (pa220_maintenance.failed)
+		return PA220_MAINTENANCE_FAILED;
+	if (pa220_maintenance.running)
+		return PA220_MAINTENANCE_RUNNING;
+	if (pa220_maintenance.desired && pa220_maintenance.command_depth)
+		return PA220_MAINTENANCE_PAUSED;
+	return PA220_MAINTENANCE_OFF;
+}
+
+int pa220_maintenance_enable(void)
+{
+	if (pa220_maintenance.failed)
+		return CMD_RET_FAILURE;
+	if (pa220_maintenance.running)
+		return CMD_RET_SUCCESS;
+	pa220_maintenance.desired = 1;
+	if (pa220_maintenance.command_depth)
+		return CMD_RET_SUCCESS;
+	/* Do not print on a possibly network-backed console at this boundary. */
+	if (!pa220_maintenance_serial_console_only()) {
+		pa220_maintenance.desired = 0;
+		pa220_maintenance.failed = 1;
+		return CMD_RET_FAILURE;
+	}
+	/* net_init() can erase pre-existing callbacks on its first call.  This
+	 * observation is only an admission check, never a substitute for the
+	 * external network ownership protocol required by this controller. */
+	if (!net_pa220_callbacks_idle()) {
+		puts("pa220 maintenance: network callbacks or ARP are busy\n");
+		pa220_maintenance.desired = 0;
+		pa220_maintenance.failed = 1;
+		return CMD_RET_FAILURE;
+	}
+	if (pa220_web_start(1)) {
+		pa220_maintenance.desired = 0;
+		pa220_maintenance.failed = 1;
+		pa220_maintenance.unsafe_cleanup = pa220_web_last_cleanup_failed;
+		return CMD_RET_FAILURE;
+	}
+	pa220_maintenance.running = 1;
+	return CMD_RET_SUCCESS;
+}
+
+int pa220_maintenance_disable(void)
+{
+	pa220_maintenance.desired = 0;
+	if (pa220_maintenance.running) {
+		pa220_maintenance.running = 0;
+		if (pa220_web_stop()) {
+			pa220_maintenance.failed = 1;
+			pa220_maintenance.unsafe_cleanup = 1;
+		}
+	}
+	return pa220_maintenance.failed ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+}
+
+int pa220_maintenance_command_begin(void)
+{
+	/* A failed startup with complete rollback must not lock the CLI.  A
+	 * failed cleanup is different: refuse ordinary commands until recovery. */
+	if (pa220_maintenance.failed && pa220_maintenance.unsafe_cleanup)
+		return CMD_RET_FAILURE;
+	if (pa220_maintenance.command_depth == ~0U) {
+		(void)pa220_maintenance_disable();
+		pa220_maintenance.failed = 1;
+		return CMD_RET_FAILURE;
+	}
+	if (pa220_maintenance.running) {
+		pa220_maintenance.running = 0;
+		if (pa220_web_stop()) {
+			pa220_maintenance.desired = 0;
+			pa220_maintenance.failed = 1;
+			pa220_maintenance.unsafe_cleanup = 1;
+			return CMD_RET_FAILURE;
+		}
+	}
+	pa220_maintenance.command_depth++;
+	return CMD_RET_SUCCESS;
+}
+
+int pa220_maintenance_command_end(void)
+{
+	if (!pa220_maintenance.command_depth) {
+		(void)pa220_maintenance_disable();
+		pa220_maintenance.failed = 1;
+		return CMD_RET_FAILURE;
+	}
+	pa220_maintenance.command_depth--;
+	if (pa220_maintenance.failed)
+		return pa220_maintenance.unsafe_cleanup ?
+			CMD_RET_FAILURE : CMD_RET_SUCCESS;
+	if (!pa220_maintenance.command_depth && pa220_maintenance.desired)
+		return pa220_maintenance_enable();
+	return CMD_RET_SUCCESS;
+}
+
+void pa220_maintenance_poll(void)
+{
+	if (pa220_maintenance.running && !pa220_maintenance.command_depth &&
+	    !pa220_maintenance.failed && pa220_web_poll_once(1) < 0) {
+		/* Current device/driver changed unexpectedly.  Do not halt or clear
+		 * callbacks potentially owned by somebody else.  Fail closed. */
+		pa220_maintenance.running = 0;
+		pa220_maintenance.desired = 0;
+		pa220_maintenance.failed = 1;
+		pa220_maintenance.unsafe_cleanup = 1;
+		puts("pa220 maintenance: RX ownership lost; service disabled\n");
+	}
+}
+
+/* Entry is separate from the board LED hook so its existing early return and
+ * CPLD behaviour are unaffected.  Startup failure must return to the shell. */
+void pa220_maintenance_enter_cli(void)
+{
+	pa220_maintenance.cli_entered = 1;
+	if (pa220_maintenance_enable() && pa220_maintenance_serial_console_only())
+		puts("pa220 maintenance: automatic service unavailable\n");
+}
+
+int pa220_maintenance_in_cli(void)
+{
+	return pa220_maintenance.cli_entered;
+}
+
+int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
+		 char * const argv[])
+{
+	struct eth_device *dev;
+	static const uchar zero_mac[6] = { 0, 0, 0, 0, 0, 0 };
+	static const uchar broadcast_mac[6] =
+		{ 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+	int dhcpd_mode = 0;
+
+	(void)cmdtp;
+	(void)flag;
+
+	if ((argc != 2 && argc != 3) || strcmp(argv[1], "web"))
+		return CMD_RET_USAGE;
+
+	if (argc == 3 && !strcmp(argv[2], "status")) {
+		const char *state;
+
+		switch (pa220_maintenance_status()) {
+		case PA220_MAINTENANCE_RUNNING: state = "RUNNING"; break;
+		case PA220_MAINTENANCE_PAUSED: state = "PAUSED (command active)"; break;
+		case PA220_MAINTENANCE_FAILED: state = "FAILED"; break;
+		default: state = "OFF"; break;
+		}
+		printf("pa220 maintenance: %s\n", state);
+		if (pa220_maintenance.unsafe_cleanup)
+			puts("pa220 maintenance: cleanup incomplete; network commands blocked\n");
+		return CMD_RET_SUCCESS;
+	}
+	if (argc == 3 && !strcmp(argv[2], "stop"))
+		return pa220_maintenance_disable();
+	if (argc == 3 && !strcmp(argv[2], "start")) {
+		if (!pa220_maintenance.cli_entered) {
+			puts("pa220 maintenance: CLI scheduler not active\n");
+			return CMD_RET_FAILURE;
+		}
+		/* Retry only after a failure with complete rollback. */
+		if (pa220_maintenance.failed && !pa220_maintenance.unsafe_cleanup)
+			pa220_maintenance.failed = 0;
+		return pa220_maintenance_enable();
+	}
+
+	/* Read-only registration preflight: do not select or initialize the port. */
+	if (argc == 3 && !strcmp(argv[2], "mgt-check")) {
+		dev = eth_get_dev_by_name(PA220_WEB_MGT_IFACE);
+		if (!dev) {
+			puts("pa220 web mgt-check: octrgmii0 NOT_REGISTERED\n");
+			return CMD_RET_FAILURE;
+		}
+		if (strcmp(dev->name, PA220_WEB_MGT_IFACE) ||
+		    !memcmp(dev->enetaddr, zero_mac, sizeof(zero_mac)) ||
+		    !memcmp(dev->enetaddr, broadcast_mac, sizeof(broadcast_mac)) ||
+		    (dev->enetaddr[0] & 1)) {
+			puts("pa220 web mgt-check: registered device identity/MAC invalid\n");
+			return CMD_RET_FAILURE;
+		}
+		printf("pa220 web mgt-check: octrgmii0 REGISTERED MAC=%02x:%02x:%02x:%02x:%02x:%02x\n",
+		       dev->enetaddr[0], dev->enetaddr[1], dev->enetaddr[2],
+		       dev->enetaddr[3], dev->enetaddr[4], dev->enetaddr[5]);
+		puts("Link state is not verified by this read-only check.\n");
+		return CMD_RET_SUCCESS;
+	}
+
+	if (argc == 3 && strcmp(argv[2], "dhcpd"))
+		return CMD_RET_USAGE;
+	if (argc == 3)
+		dhcpd_mode = 1;
+
+	if (pa220_web_start(dhcpd_mode))
+		return CMD_RET_FAILURE;
+	puts("pa220 web: bounded read-only HTTP service on TCP port 80\n");
+	puts("One request per connection; GET/HEAD; five read-only URIs.\n");
+	puts("Keep-Alive, pipelining and concurrent peers are disabled.\n");
+	puts("Press Ctrl-C to stop.\n");
+
+	while (!ctrlc())
+		(void)pa220_web_poll_once(0);
+
+	puts("\npa220 web: foreground service stopped by user\n");
+	return pa220_web_stop();
+}
+
+/*
+ * K8 v27: host-test stubs for the device-only symbols the new webterm/mac
+ * endpoints call.  The real definitions live in the device tree (capture.c,
+ * lib_md5.c, command.c, cmd_octeon_tlveeprom.c); the host harness includes
+ * this file directly and needs weak stand-ins so the test binaries link.
+ * PA220_WEB_HOST_TEST is never defined in a device build, so these never
+ * shadow the real symbols there.  Every host harness build defines at
+ * least one of the PA220_*_HOST_TEST macros; the device build defines
+ * none, so the combined guard below is host-only.
+ */
+#if defined(PA220_WEB_HOST_TEST) || defined(PA220_IMAGE_HOST_TEST) || \
+    defined(PA220_PARTITION_HOST_TEST) || defined(PA220_INSTALL_PLAN_HOST_TEST)
+__attribute__((weak)) int call_func_capture(int (*func)(void *), void *arg,
+					    char *buf, size_t buf_size,
+					    size_t *len)
+{
+	int ret;
+
+	(void)buf_size;
+	buf[0] = '\0';
+	ret = func(arg);
+	if (len)
+		*len = 0;
+	return ret;
+}
+
+__attribute__((weak)) int run_command(const char *cmd, int flag)
+{
+	(void)cmd;
+	(void)flag;
+	return 0;
+}
+
+__attribute__((weak)) void md5(unsigned char *input, int len,
+			       unsigned char output[16])
+{
+	int i;
+
+	for (i = 0; i < 16; i++)
+		output[i] = 0;
+	(void)input;
+	(void)len;
+}
+
+__attribute__((weak)) int write_tlv_tuple(octeon_eeprom_header_t *tlv_hdr_ptr)
+{
+	(void)tlv_hdr_ptr;
+	return 0;
+}
+#endif /* PA220_WEB_HOST_TEST */

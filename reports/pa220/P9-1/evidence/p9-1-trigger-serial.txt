@@ -1,0 +1,64 @@
+# P9-1 触发路径串口记录（验收门 ①：网络触发中断 autoboot）
+
+来源：用户会话粘贴转录（2026-11-30），逐字未改动；无原始时间戳，行序按串口原样。
+设备：PA-220，product 镜像（Actions run 46380809142，BIN sha256 9b974925…，1,416,232 字节），
+RAM 方式加载，未写 SPI flash。PC 侧：作者 uBootEnter 工具，以太网静态 192.168.1.10。
+
+---
+
+Hit any key to stop autoboot:  5 Node 0 Interface 0 has 4 ports (QSGMII)
+
+Node 0 Interface 1 has 4 ports (QSGMII)
+
+Node 0 Interface 2 has 4 ports (NPI)
+
+Node 0 Interface 3 has 4 ports (LOOP)
+
+Node 0 Interface 4 has 1 ports (AGL)
+
+SGMII0: Port 0 link timeout
+
+SGMII0: Port 1 link timeout
+
+SGMII0: Port 2 link timeout
+
+SGMII0: Port 3 link timeout
+
+SGMII1: Port 0 link timeout
+
+SGMII1: Port 1 link timeout
+
+SGMII1: Port 2 link timeout
+
+SGMII1: Port 3 link timeout
+
+pa220 ubootenter: listening on MGT octrgmii0 UDP 37541 for UBOOT:ABORT
+
+octrgmii0: Down (port 24) (AGL)
+
+ 1 octrgmii0: Up 1000 Mbps Full duplex (port 24) (AGL)
+
+pa220 ubootenter: UBOOT:ABORT from 0.0.0.0; replied UBOOT:ABORTED, maintenance address 192.168.1.1
+
+ 0 
+
+pa220 ubootenter: window closed (autoboot aborted by UBOOT:ABORT)
+
+pa220 web: RAM-only DHCP server enabled on MGT octrgmii0
+
+Pool: subnet .100-.107, lease 3600s; use a direct cable or isolated VLAN
+
+pa-220# 
+
+---
+
+## 判读（对照 reports/pa220/P9-1/evidence/README.md PASS 判读）
+
+- PASS 判读 1：`pa220 ubootenter: listening on MGT octrgmii0 UDP 37541 for UBOOT:ABORT` 出现。✓
+- PASS 判读 2：`pa220 ubootenter: UBOOT:ABORT from 0.0.0.0; replied UBOOT:ABORTED,
+  maintenance address 192.168.1.1` 出现（PC 源 0.0.0.0，回退维护地址正确）。✓
+- PASS 判读 3：`pa220 ubootenter: window closed (autoboot aborted by UBOOT:ABORT)` 出现，
+  设备停在 CLI 提示符，autoboot 被取消。✓
+- 行内 ` 1 ` / ` 0 `：窗口开始 eth_init 拉起链路、结束 eth_halt 释放的驱动打印，属预期。
+- `pa220 web: RAM-only DHCP server enabled ...`：P4-7 boot policy 在进入 CLI 后自动启用
+  维护服务；该消息在 TCP 80 监听器建立成功之后打印，即 HTTP 服务已在 192.168.1.1 运行。

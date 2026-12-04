@@ -1,0 +1,274 @@
+name: PA-220 P5-2C OCTEON full integration build
+on:
+  push:
+    branches: [feature/pa220-ubootkit-web]
+    paths:
+      - '.github/workflows/pa220-p5-2c-octeon.yml'
+      - 'u-boot/common/cmd_pa220_web.c'
+      - 'u-boot/net/**'
+      - 'u-boot/include/net/**'
+      - 'patches/pa220/**'
+      - 'scripts/generate-pa220-p5-2c-makefile-patch.py'
+      - 'scripts/generate-pa220-fsdata.py'
+      - 'scripts/generate-pa220-fsdata-makefile-patch.py'
+      - 'scripts/generate-pa220-install-makefile-patch.py'
+      - 'u-boot/board/octeon/pa220/**'
+      - 'u-boot/include/pa220_image.h'
+      - 'u-boot/include/pa220_partition.h'
+      - 'u-boot/include/pa220_install_plan.h'
+      - 'assets/pa220-fsdata/**'
+      - 'scripts/generate-pa220-p4-6-dhcpd-command-patch.py'
+      - 'scripts/generate-pa220-ubootenter-hook-patch.py'
+      - 'tests/host/pa220-command-dispatch/**'
+      - 'tests/host/pa220-cli-hooks/**'
+      - 'tests/host/http_lifecycle/**'
+      - 'tests/host/pa220-network-idle/**'
+      - 'tests/host/pa220-boot-policy/**'
+      - 'tests/host/pa220-ubootenter/**'
+      - 'scripts/generate-pa220-p5-1d-patch.sh'
+      - 'build-pa220.sh'
+  workflow_dispatch:
+# K8: contents write lets the BIN-publish step commit the flashable
+# image back to the branch (sandbox runners cannot fetch actions
+# artifacts: the zip lives on *.blob.core.windows.net, outside the
+# egress allowlist).  git fetch from github.com works, so the branch
+# copy is the machine-reachable channel.
+permissions:
+  contents: write
+jobs:
+  octeon-full-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Host lifecycle, console mux, DHCP and dispatcher regressions
+        shell: bash
+        run: |
+          set -uo pipefail
+          run_host_step() {
+            local label="$1"; shift
+            local log="$RUNNER_TEMP/host-$label.log"
+            if "$@" >"$log" 2>&1; then
+              echo "HOST-STEP $label: PASS"
+              tail -n 3 "$log"
+            else
+              echo "HOST-STEP $label: FAIL (rc=$?)"
+              tail -n 6 "$log" | tr -d '\r' | while IFS= read -r line; do
+                printf '::error::HOSTSTEP %s| %s\n' "$label" "${line:0:300}"
+              done || true
+              return 1
+            fi
+          }
+          FAIL=0
+          run_host_step http-lifecycle bash tests/host/http_lifecycle/run.sh || FAIL=1
+          run_host_step service-sanitized bash tests/host/http_lifecycle/run-service-sanitized.sh || FAIL=1
+          run_host_step timewait-sanitized bash tests/host/http_lifecycle/run-timewait-sanitized.sh || FAIL=1
+          run_host_step dhcpd-core bash tests/host/pa220_dhcpd_core/run.sh || FAIL=1
+          run_host_step dhcpd-adapter bash tests/host/pa220_dhcpd_adapter/run.sh || FAIL=1
+          run_host_step command-dispatch sh tests/host/pa220-command-dispatch/run.sh || FAIL=1
+          run_host_step cli-hooks python3 tests/host/pa220-cli-hooks/run.py || FAIL=1
+          run_host_step ubootenter bash tests/host/pa220-ubootenter/run.sh || FAIL=1
+          exit $FAIL
+      - name: Download and verify pinned OCTEON SDK
+        env:
+          GH_TOKEN: ${{ secrets.OCTEON_SDK_READ_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/octeon-download"
+          S="$RUNNER_TEMP/octeon-sdk"
+          mkdir -p "$D" "$S" reports/pa220/P5-2C
+          test -n "$GH_TOKEN"
+          gh release download octeon-sdk-5.1.0 --repo sdzbzyh/pa220-toolchains --pattern '*.tar.gz' --pattern '*.sha256' --dir "$D"
+          (cd "$D" && sha256sum -c ./*.sha256)
+          A=$(find "$D" -maxdepth 1 -type f -name '*.tar.gz' -print -quit)
+          test -n "$A"
+          tar -xzf "$A" -C "$S"
+          GCC=$(find "$S" -path '*/bin/mips64-octeon-linux-gnu-gcc' ! -path '*/sys-root/*' -print -quit)
+          test -n "$GCC"
+          TC=$(dirname "$(dirname "$GCC")")
+          echo "OCTEON_TOOLCHAIN=$TC" >> "$GITHUB_ENV"
+          echo "$TC/bin" >> "$GITHUB_PATH"
+          "$GCC" --version | head -n 2
+          sha256sum "$A" | tee reports/pa220/P5-2C/00-sdk-sha256.txt
+      - name: Run pinned PA-220 integration and full U-Boot build
+        shell: bash
+        run: |
+          set -euo pipefail
+          R=reports/pa220/P5-2C
+          export OCTEON_MODEL=OCTEON_CN70XX
+          export PA220_REPO_DIR="$RUNNER_TEMP/pa220-openwrt"
+          export PA220_OUTPUT_DIR="$RUNNER_TEMP/pa220-output"
+          # The group runs outside an if-condition on purpose: bash ignores
+          # errexit inside if-conditions (subshells included), which would
+          # turn every check below non-fatal.  errexit is re-declared inside
+          # the group; the wrapper only captures the status.
+          set +e
+          {
+            set -euo pipefail
+            echo "INTEGRATION_COMMIT=$(git rev-parse HEAD)"
+            echo "PA220_SOURCE_PIN=801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8"
+            ./build-pa220.sh "$OCTEON_TOOLCHAIN"
+            U="$PA220_REPO_DIR/u-boot"
+            PA220_UBOOT_DIR="$U" bash tests/host/pa220-boot-policy/run.sh
+            test -s "$U/u-boot-octeon_pa220"
+            test -s "$U/u-boot-octeon_pa220.map"
+            test -s "$U/System-octeon_pa220.map"
+            test -s "$U/u-boot-octeon_pa220.bin"
+            echo "CHECK object-loop"
+            for O in common/cmd_pa220_web net/tcp net/tcp_ipv4_tx net/http_request net/http_handler net/http_handler_uboot net/pa220_dhcpd_core net/pa220_dhcpd_adapter net/pa220_ubootenter net/pa220_fsdata board/octeon/pa220/pa220_image board/octeon/pa220/pa220_partition board/octeon/pa220/pa220_install_plan; do
+              test -s "$U/$O.o"
+              "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-readelf" -h "$U/$O.o" > "$R/$(basename "$O")-elf-header.txt"
+              "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-nm" -u "$U/$O.o" > "$R/$(basename "$O")-undefined-symbols.txt"
+              sha256sum "$U/$O.o" >> "$R/10-object-sha256.txt"
+            done
+            "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-gcc" -mabi=n32 -mabicalls -msoft-float -G 0 -nostdlib -Wl,-r \
+              "$U/common/cmd_pa220_web.o" "$U/net/tcp.o" "$U/net/tcp_ipv4_tx.o" \
+              "$U/net/http_request.o" "$U/net/http_handler.o" "$U/net/http_handler_uboot.o" \
+              "$U/net/pa220_dhcpd_core.o" "$U/net/pa220_dhcpd_adapter.o" \
+              "$U/net/pa220_ubootenter.o" "$U/net/pa220_fsdata.o" \
+              "$U/board/octeon/pa220/pa220_image.o" \
+              "$U/board/octeon/pa220/pa220_partition.o" \
+              "$U/board/octeon/pa220/pa220_install_plan.o" \
+              -o "$R/20-http-dhcpd-n32.o"
+            "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-readelf" -h "$R/20-http-dhcpd-n32.o" | tee "$R/21-n32-elf-header.txt"
+            "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-nm" -u "$R/20-http-dhcpd-n32.o" | tee "$R/22-n32-undefined-symbols.txt"
+            "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-nm" "$U/net/pa220_dhcpd_core.o" | grep -E " pa220_dhcpd_(init|process|expire|validate_config)$" | tee "$R/23-core-symbols.txt"
+            test "$(wc -l < "$R/23-core-symbols.txt")" -eq 4
+            "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-nm" "$U/net/pa220_dhcpd_adapter.o" | grep -E " pa220_dhcpd_tx_payload_copy$" | tee "$R/24-adapter-symbol.txt"
+            test "$(wc -l < "$R/24-adapter-symbol.txt")" -eq 1
+            "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-readelf" -h "$U/u-boot-octeon_pa220" | tee "$R/30-final-elf-header.txt"
+            "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-nm" -n "$U/u-boot-octeon_pa220" > "$R/31-final-symbols.txt"
+            grep -E ' [Tt] (do_pa220_web|tcp_core_input|tcp_core_poll|tcp_ipv4_tx_emit|http_request_parser_feed|http_handler_build|pa220_dhcpd_init|pa220_dhcpd_process|pa220_dhcpd_expire|pa220_dhcpd_validate_config|pa220_dhcpd_tx_payload_copy|pa220_fsdata_find|pa220_image_parse|pa220_partition_scan|pa220_install_plan_build)$' "$R/31-final-symbols.txt" | tee "$R/32-required-symbols.txt"
+            test "$(wc -l < "$R/32-required-symbols.txt")" -eq 15
+            grep -E ' [Tt] (pa220_maintenance_enter_cli|pa220_maintenance_poll|pa220_maintenance_command_begin|pa220_maintenance_command_end|pa220_octeon_mgt_rx)$' "$R/31-final-symbols.txt" | tee "$R/34-cooperative-symbols.txt"
+            test "$(wc -l < "$R/34-cooperative-symbols.txt")" -eq 5
+            # NOTE: pa220_ubootenter_poll/window_end are intentionally NOT
+            # checked here: the RAM-test build has no autoboot window (0008
+            # undefines CONFIG_BOOTDELAY), so the linker legitimately drops
+            # the whole abortboot path including the stub listener.  The
+            # product build step checks these symbols instead.
+            sha256sum "$U/u-boot-octeon_pa220" "$U/u-boot-octeon_pa220.map" "$U/System-octeon_pa220.map" "$U/u-boot-octeon_pa220.bin" | tee "$R/33-final-artifact-sha256.txt"
+            cmp "$U/u-boot-octeon_pa220.bin" "$PA220_OUTPUT_DIR/u-boot-octeon_pa220.bin"
+            echo "::notice title=PA-220 RAM test BIN::sha256=$(sha256sum "$U/u-boot-octeon_pa220.bin" | cut -d' ' -f1) bytes=$(stat -c %s "$U/u-boot-octeon_pa220.bin") commit=$(git rev-parse HEAD)"
+            echo "P5_2C_HTTP_DHCPD_N32_RELOCATABLE_LINK=PASS"
+            echo "P5_2C_FULL_UBOOT_LINK=PASS"
+          } 2>&1 | tee "$R/20-full-build.log"
+          BUILD_RC=$?
+          set -e
+          if [ "$BUILD_RC" -ne 0 ]; then
+            echo "PA-220 integration build failed (rc=$BUILD_RC); emitting error scan as annotations"
+            grep -nEi 'error:|Error [0-9]|undefined reference|No such file|No space|Killed|terminated|cannot |Cannot |failed to|FAIL:|No rule|FATAL|not found|multiple definition|relocation|collect2|Nothing' "$R/20-full-build.log" | tail -n 8 | tr -d '\r' | while IFS= read -r line; do
+              printf '::error::LOG| %s\n' "${line:0:340}"
+            done || true
+            tail -n 45 "$R/20-full-build.log" | tr -d '\r' | while IFS= read -r line; do
+              printf '::error::LOGEND| %s\n' "${line:0:340}"
+            done || true
+            exit 1
+          fi
+      - name: Run pinned PA-220 product integration build (autoboot window)
+        shell: bash
+        run: |
+          set -euo pipefail
+          R=reports/pa220/P9-1
+          export OCTEON_MODEL=OCTEON_CN70XX
+          export PA220_PRODUCT_BUILD=1
+          export PA220_REPO_DIR="$RUNNER_TEMP/pa220-openwrt-product"
+          export PA220_OUTPUT_DIR="$RUNNER_TEMP/pa220-output-product"
+          set +e
+          {
+            set -euo pipefail
+            echo "INTEGRATION_COMMIT=$(git rev-parse HEAD)"
+            echo "PA220_SOURCE_PIN=801717ba6a8a59ed2cfd53bf3e1b19841fecd2e8"
+            ./build-pa220.sh "$OCTEON_TOOLCHAIN"
+            U="$PA220_REPO_DIR/u-boot"
+            grep -E '^CONFIG_BOOTDELAY=5$' "$U/include/autoconf.mk" || { echo "FAIL: autoconf.mk lacks CONFIG_BOOTDELAY=5"; exit 1; }
+            grep -E '^CONFIG_PA220_UBOOTENTER=[1y]$' "$U/include/autoconf.mk" || { echo "FAIL: autoconf.mk lacks CONFIG_PA220_UBOOTENTER (define2mk normalizes 1 to y)"; exit 1; }
+            if grep -E '^CONFIG_PREBOOT=|^CONFIG_NETCONSOLE=' "$U/include/autoconf.mk"; then
+              echo "product build must keep PREBOOT/NETCONSOLE off"
+              exit 1
+            fi
+            test -s "$U/u-boot-octeon_pa220.bin" || { echo "FAIL: product u-boot-octeon_pa220.bin missing"; exit 1; }
+            "$OCTEON_TOOLCHAIN/bin/mips64-octeon-linux-gnu-nm" -n "$U/u-boot-octeon_pa220" > "$R/40-product-final-symbols.txt"
+            grep -E ' [Tt] (pa220_ubootenter_poll|pa220_ubootenter_window_end|pa220_maintenance_enter_cli|pa220_octeon_mgt_rx)$' "$R/40-product-final-symbols.txt" | tee "$R/41-product-required-symbols.txt"
+            test "$(wc -l < "$R/41-product-required-symbols.txt")" -eq 4 || { echo "FAIL: expected 4 product symbols, got $(wc -l < "$R/41-product-required-symbols.txt")"; exit 1; }
+            sha256sum "$U/u-boot-octeon_pa220" "$U/u-boot-octeon_pa220.bin" | tee "$R/42-product-artifact-sha256.txt"
+            cmp "$U/u-boot-octeon_pa220.bin" "$PA220_OUTPUT_DIR/u-boot-octeon_pa220.bin" || { echo "FAIL: output-dir copy differs"; exit 1; }
+            echo "::notice title=PA-220 PRODUCT BIN::sha256=$(sha256sum "$U/u-boot-octeon_pa220.bin" | cut -d' ' -f1) bytes=$(stat -c %s "$U/u-boot-octeon_pa220.bin") commit=$(git rev-parse HEAD)"
+            echo "P9_1_PRODUCT_BUILD=PASS"
+          } 2>&1 | tee "$R/30-product-build.log"
+          BUILD_RC=$?
+          set -e
+          if [ "$BUILD_RC" -ne 0 ]; then
+            echo "PA-220 product build failed (rc=$BUILD_RC); emitting error scan as annotations"
+            grep -nEi 'error:|Error [0-9]|undefined reference|No such file|No space|Killed|terminated|cannot |Cannot |failed to|FAIL:' "$R/30-product-build.log" | tail -n 8 | tr -d '\r' | while IFS= read -r line; do
+              printf '::error::PRODLOG| %s\n' "${line:0:340}"
+            done || true
+            tail -n 3 "$R/30-product-build.log" | tr -d '\r' | while IFS= read -r line; do
+              printf '::error::PRODLOGEND| %s\n' "${line:0:340}"
+            done || true
+            exit 1
+          fi
+      - name: Publish flashable BIN to the branch (git-reachable channel)
+        if: success()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/pa220/builds/latest
+          # The flashable image is the PRODUCT build (autoboot window);
+          # pa220-output holds the smaller RAM-test BIN (no window).
+          SRC="$RUNNER_TEMP/pa220-output-product/u-boot-octeon_pa220.bin"
+          if [ ! -s "$SRC" ]; then
+            echo "::error title=BIN PUBLISH::product BIN missing: $SRC"
+            exit 1
+          fi
+          cp -f "$SRC" artifacts/pa220/builds/latest/u-boot-octeon_pa220.bin
+          sha256sum artifacts/pa220/builds/latest/u-boot-octeon_pa220.bin \
+            > artifacts/pa220/builds/latest/u-boot-octeon_pa220.bin.sha256
+          git config user.name "PA-220 CI publisher"
+          git config user.email "ci@users.noreply.github.com"
+          git add artifacts/pa220/builds/latest
+          if git commit -m "CI: publish flashable BIN $(cut -c1-16 artifacts/pa220/builds/latest/u-boot-octeon_pa220.bin.sha256) [skip ci]"; then
+            if ! git push origin HEAD:"$GITHUB_REF" 2>push.err; then
+              echo "::error title=BIN PUBLISH::push failed"
+              echo "::error::PUSHERR| $(head -c 400 push.err | tr -d '\r')"
+              exit 1
+            fi
+          else
+            echo "BIN identical to previous build; nothing to publish"
+          fi
+      - name: Upload full-build evidence and image
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pa220-p5-2c-octeon-${{ github.sha }}
+          path: |
+            reports/pa220/P5-2C/
+            ${{ runner.temp }}/pa220-output/u-boot-octeon_pa220.bin
+            ${{ runner.temp }}/pa220-openwrt/u-boot/u-boot-octeon_pa220
+            ${{ runner.temp }}/pa220-openwrt/u-boot/u-boot-octeon_pa220.map
+            ${{ runner.temp }}/pa220-openwrt/u-boot/System-octeon_pa220.map
+            ${{ runner.temp }}/pa220-openwrt/u-boot/common/cmd_pa220_web.su
+            ${{ runner.temp }}/pa220-openwrt/u-boot/net/tcp.su
+            ${{ runner.temp }}/pa220-openwrt/u-boot/net/tcp_ipv4_tx.su
+            ${{ runner.temp }}/pa220-openwrt/u-boot/net/http_request.su
+            ${{ runner.temp }}/pa220-openwrt/u-boot/net/http_handler.su
+            ${{ runner.temp }}/pa220-openwrt/u-boot/net/http_handler_uboot.su
+            ${{ runner.temp }}/pa220-openwrt/u-boot/net/pa220_dhcpd_core.su
+            ${{ runner.temp }}/pa220-openwrt/u-boot/net/pa220_dhcpd_adapter.su
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Upload product build evidence and image
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pa220-p9-1-product-${{ github.sha }}
+          path: |
+            reports/pa220/P9-1/
+            ${{ runner.temp }}/pa220-output-product/u-boot-octeon_pa220.bin
+            ${{ runner.temp }}/pa220-openwrt-product/u-boot/u-boot-octeon_pa220
+            ${{ runner.temp }}/pa220-openwrt-product/u-boot/u-boot-octeon_pa220.map
+          if-no-files-found: warn
+          retention-days: 30

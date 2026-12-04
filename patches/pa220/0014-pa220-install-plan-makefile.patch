@@ -1,0 +1,14 @@
+diff --git a/u-boot/board/octeon/pa220/Makefile b/u-boot/board/octeon/pa220/Makefile
+index 32cf3b6..7c8b2f3 100644
+--- a/u-boot/board/octeon/pa220/Makefile
++++ b/u-boot/board/octeon/pa220/Makefile
+@@ -27,7 +27,7 @@ CFLAGS += -I$(TOPDIR)/arch/mips/include/asm/arch-octeon
+ 
+ LIB	= $(obj)lib$(BOARD).o
+ 
+-COBJS	= $(BOARD)_board.o
++COBJS	= $(BOARD)_board.o pa220_image.o pa220_partition.o pa220_install_plan.o
+ SOBJS	=
+ COBJS-y	=
+ #OBJS	= $(BOARD).o flash.o
+

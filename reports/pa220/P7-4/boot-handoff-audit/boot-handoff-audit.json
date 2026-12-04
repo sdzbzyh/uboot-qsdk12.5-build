@@ -1,0 +1,216 @@
+{
+  "spi_size": 16777216,
+  "uboot_size": 1409608,
+  "oem_fdt": {
+    "offset": 1872992,
+    "size": 10850,
+    "nodes": 59,
+    "model": "pan,pa-220",
+    "compatible": "cavium,tb7100"
+  },
+  "rebuilt_fdt": {
+    "offset": 1133760,
+    "size": 10277,
+    "nodes": 52,
+    "model": "pan,pa-220",
+    "compatible": "pan,pa-220 | cavium,tb7100"
+  },
+  "nodes_only_in_rebuilt": [
+    "/memory",
+    "/soc@0/i2c@1180000001000/temp-sensor@4c"
+  ],
+  "nodes_only_in_oem": [
+    "/gpio-leds",
+    "/soc@0/i2c@1180000001000/fan-ctlr@2c",
+    "/soc@0/i2c@1180000001000/tlv-eeprom@56",
+    "/soc@0/i2c@1180000001000/tmp@48",
+    "/soc@0/i2c@1180000001000/tmp@49",
+    "/soc@0/i2c@1180000001000/tmp@4a",
+    "/soc@0/i2c@1180000001000/tmp@4b",
+    "/soc@0/i2c@1180000001000/tmp@4c",
+    "/soc@0/i2c@1180000001000/volt-monitor@35"
+  ],
+  "critical_property_differences": [
+    {
+      "path": "/",
+      "property": "compatible",
+      "oem": "cavium,tb7100",
+      "rebuilt": "pan,pa-220 | cavium,tb7100"
+    },
+    {
+      "path": "/soc@0/mmc@1180000002000",
+      "property": "power-gpios",
+      "oem": "cells:00000002 00000008 00000000",
+      "rebuilt": "cells:0000000b 00000008 00000000"
+    },
+    {
+      "path": "/soc@0/uctl@1180068000000",
+      "property": "power",
+      "oem": "cells:00000002 00000002 00000000",
+      "rebuilt": "cells:0000000b 00000002 00000000"
+    },
+    {
+      "path": "/soc@0/uctl@1180069000000",
+      "property": "power",
+      "oem": "cells:00000002 00000003 00000000",
+      "rebuilt": "cells:0000000b 00000003 00000000"
+    }
+  ],
+  "oem_mmc": [
+    {
+      "path": "/soc@0/mmc@1180000002000",
+      "compatible": "cavium,octeon-6130-mmc",
+      "reg": "cells:00011800 00002000 00000000 00000100 00011800 00000168 00000000 00000020",
+      "status": "ABSENT"
+    },
+    {
+      "path": "/soc@0/mmc@1180000002000/mmc-slot@0",
+      "compatible": "cavium,octeon-6130-mmc-slot | mmc-spi-slot",
+      "reg": "cells:00000000",
+      "status": "ABSENT"
+    }
+  ],
+  "rebuilt_mmc": [
+    {
+      "path": "/soc@0/mmc@1180000002000",
+      "compatible": "cavium,octeon-6130-mmc",
+      "reg": "cells:00011800 00002000 00000000 00000100 00011800 00000168 00000000 00000020",
+      "status": "ABSENT"
+    },
+    {
+      "path": "/soc@0/mmc@1180000002000/mmc-slot@0",
+      "compatible": "cavium,octeon-6130-mmc-slot | mmc-spi-slot",
+      "reg": "cells:00000000",
+      "status": "ABSENT"
+    }
+  ],
+  "oem_usb": [
+    {
+      "path": "/soc@0/interrupt-controller@107000000e800",
+      "compatible": "cavium,octeon-7130-cib",
+      "reg": "cells:00010700 0000e800 00000000 00000008 00010700 0000ea00 00000000 00000008",
+      "status": "ABSENT"
+    },
+    {
+      "path": "/soc@0/interrupt-controller@107000000e900",
+      "compatible": "cavium,octeon-7130-cib",
+      "reg": "cells:00010700 0000e900 00000000 00000008 00010700 0000eb00 00000000 00000008",
+      "status": "ABSENT"
+    },
+    {
+      "path": "/soc@0/uctl@1180068000000",
+      "compatible": "cavium,octeon-7130-usb-uctl",
+      "reg": "cells:00011800 68000000 00000000 00000100",
+      "status": "ABSENT"
+    },
+    {
+      "path": "/soc@0/uctl@1180068000000/xhci@1680000000000",
+      "compatible": "cavium,octeon-7130-xhci | synopsys,dwc3",
+      "reg": "cells:00016800 00000000 00000010 00000000",
+      "status": "ABSENT"
+    },
+    {
+      "path": "/soc@0/uctl@1180069000000",
+      "compatible": "cavium,octeon-7130-usb-uctl",
+      "reg": "cells:00011800 69000000 00000000 00000100",
+      "status": "ABSENT"
+    },
+    {
+      "path": "/soc@0/uctl@1180069000000/xhci@1690000000000",
+      "compatible": "cavium,octeon-7130-xhci | synopsys,dwc3",
+      "reg": "cells:00016900 00000000 00000010 00000000",
+      "status": "ABSENT"
+    }
+  ],
+  "rebuilt_usb": [
+    {
+      "path": "/soc@0/interrupt-controller@107000000e800",
+      "compatible": "cavium,octeon-7130-cib",
+      "reg": "cells:00010700 0000e800 00000000 00000008 00010700 0000ea00 00000000 00000008",
+      "status": "ABSENT"
+    },
+    {
+      "path": "/soc@0/interrupt-controller@107000000e900",
+      "compatible": "cavium,octeon-7130-cib",
+      "reg": "cells:00010700 0000e900 00000000 00000008 00010700 0000eb00 00000000 00000008",
+      "status": "ABSENT"
+    },
+    {
+      "path": "/soc@0/uctl@1180068000000",
+      "compatible": "cavium,octeon-7130-usb-uctl",
+      "reg": "cells:00011800 68000000 00000000 00000100",
+      "status": "ABSENT"
+    },
+    {
+      "path": "/soc@0/uctl@1180068000000/xhci@1680000000000",
+      "compatible": "cavium,octeon-7130-xhci | synopsys,dwc3",
+      "reg": "cells:00016800 00000000 00000010 00000000",
+      "status": "ABSENT"
+    },
+    {
+      "path": "/soc@0/uctl@1180069000000",
+      "compatible": "cavium,octeon-7130-usb-uctl",
+      "reg": "cells:00011800 69000000 00000000 00000100",
+      "status": "ABSENT"
+    },
+    {
+      "path": "/soc@0/uctl@1180069000000/xhci@1690000000000",
+      "compatible": "cavium,octeon-7130-xhci | synopsys,dwc3",
+      "reg": "cells:00016900 00000000 00000010 00000000",
+      "status": "ABSENT"
+    }
+  ],
+  "toolchain_bootinfo_versions": [],
+  "oem_gpio_references": [
+    {
+      "path": "/soc@0/mmc@1180000002000",
+      "property": "power-gpios",
+      "phandle": "0x00000002",
+      "target": "/soc@0/gpio-controller@1070000000800",
+      "gpio": 8,
+      "flags": 0
+    },
+    {
+      "path": "/soc@0/uctl@1180068000000",
+      "property": "power",
+      "phandle": "0x00000002",
+      "target": "/soc@0/gpio-controller@1070000000800",
+      "gpio": 2,
+      "flags": 0
+    },
+    {
+      "path": "/soc@0/uctl@1180069000000",
+      "property": "power",
+      "phandle": "0x00000002",
+      "target": "/soc@0/gpio-controller@1070000000800",
+      "gpio": 3,
+      "flags": 0
+    }
+  ],
+  "rebuilt_gpio_references": [
+    {
+      "path": "/soc@0/mmc@1180000002000",
+      "property": "power-gpios",
+      "phandle": "0x0000000b",
+      "target": "/soc@0/gpio-controller@1070000000800",
+      "gpio": 8,
+      "flags": 0
+    },
+    {
+      "path": "/soc@0/uctl@1180068000000",
+      "property": "power",
+      "phandle": "0x0000000b",
+      "target": "/soc@0/gpio-controller@1070000000800",
+      "gpio": 2,
+      "flags": 0
+    },
+    {
+      "path": "/soc@0/uctl@1180069000000",
+      "property": "power",
+      "phandle": "0x0000000b",
+      "target": "/soc@0/gpio-controller@1070000000800",
+      "gpio": 3,
+      "flags": 0
+    }
+  ]
+}
