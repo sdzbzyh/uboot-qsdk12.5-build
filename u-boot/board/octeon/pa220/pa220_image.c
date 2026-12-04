@@ -18,6 +18,9 @@
 #define PA220_FDT_MAGIC 0xd00dfeedU
 #define ELF_PT_LOAD 1U
 #define ELF_EM_MIPS 8U
+/* uBootKit initramfs upload: gzip (RFC 1952) or cpio "newc" archives. */
+#define INITRAMFS_GZIP_MAGIC 0x1f8bU
+#define CPIO_NEWC_MAGIC "070701"
 
 static uint16_t rd16(const uint8_t *p, int le)
 {
@@ -70,6 +73,7 @@ const char *pa220_image_format_name(enum pa220_image_format f)
     case PA220_IMAGE_FIT_FDT: return "FIT/FDT";
     case PA220_IMAGE_ELF32: return "ELF32";
     case PA220_IMAGE_ELF64: return "ELF64";
+    case PA220_IMAGE_INITRAMFS: return "initramfs";
     default: return "unsupported";
     }
 }
@@ -168,6 +172,31 @@ static int parse_fdt(const uint8_t *p, uint64_t n, struct pa220_image_info *o)
     o->total_size = total; o->header_size = 40; o->payload_size = total - 40;
     return 0;
 }
+/* uBootKit initramfs upload.  Accept a gzipped stream (RFC 1952, method 8)
+ * or a cpio "newc" archive; both are bootable payloads for the PA-220 RAM
+ * boot path (bootoctlinux).  The format carries no header: the whole upload
+ * is the payload, so the size cap is enforced by the web upload layer. */
+static int parse_initramfs(const uint8_t *p, uint64_t n, struct pa220_image_info *o)
+{
+    if (n < 64)
+        return -1;
+    if (rd16(p, 0) == INITRAMFS_GZIP_MAGIC) {
+        /* gzip: CM must be 8 (deflate); reserved flags are ignored. */
+        if (p[2] != 8)
+            return -1;
+    } else if (!memcmp(p, CPIO_NEWC_MAGIC, 6)) {
+        /* cpio newc: ASCII header, first field is the magic. */
+    } else {
+        return -1;
+    }
+    memset(o, 0, sizeof(*o));
+    o->format = PA220_IMAGE_INITRAMFS;
+    o->total_size = n;
+    o->header_size = 0;
+    o->payload_size = n;
+    o->endian_big = 1;
+    return 0;
+}
 static int parse_elf(const uint8_t *p, uint64_t n, struct pa220_image_info *o)
 {
     int cls, little;
@@ -225,6 +254,9 @@ int pa220_image_parse(const uint8_t *data, uint64_t size, struct pa220_image_inf
     if (size >= 4 && rd32(data, 0) == UIMAGE_MAGIC) return parse_uimage(data, size, info);
     if (size >= 4 && rd32(data, 0) == PA220_FDT_MAGIC) return parse_fdt(data, size, info);
     if (size >= 4 && data[0] == 0x7f && data[1]=='E' && data[2]=='L' && data[3]=='F') return parse_elf(data, size, info);
+    if (size >= 64 && (rd16(data, 0) == INITRAMFS_GZIP_MAGIC ||
+                       !memcmp(data, CPIO_NEWC_MAGIC, 6)))
+        return parse_initramfs(data, size, info);
     return -1;
 }
 #ifndef PA220_IMAGE_HOST_TEST

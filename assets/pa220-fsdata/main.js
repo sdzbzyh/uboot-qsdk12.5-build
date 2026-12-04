@@ -325,21 +325,16 @@ class SidebarManager {
             '/index.html': 'sysinfo',
             '/syslog.html': 'syslog',
             '/firmware.html': 'firmware',
-            '/art.html': 'art',
             '/cdt.html': 'cdt',
             '/ptable.html': 'ptable',
-            '/simg.html': 'simg',
             '/uboot.html': 'uboot',
             '/initramfs.html': 'initramfs',
-            '/mibib.html': 'mibib',
             '/backup.html': 'backup',
             '/env.html': 'env',
             '/mac.html': 'mac',
             '/network.html': 'network',
             '/settings.html': 'settings',
             '/webterm.html': 'webterm',
-            '/flashing.html': 'flashing',
-            '/booting.html': 'booting',
             '/reboot.html': 'reboot',
         };
 
@@ -378,7 +373,10 @@ class SidebarManager {
                 titleKey: "nav.update",
                 items: [
                     { path: "/firmware.html", labelKey: "nav.firmware", id: "firmware" },
-                    { path: "/uboot.html", labelKey: "nav.uboot", id: "uboot" }
+                    { path: "/uboot.html", labelKey: "nav.uboot", id: "uboot" },
+                    { path: "/initramfs.html", labelKey: "nav.initramfs", id: "initramfs" },
+                    { path: "/ptable.html", labelKey: "nav.ptable", id: "ptable" },
+                    { path: "/cdt.html", labelKey: "nav.cdt", id: "cdt" }
                 ]
             },
             system: {

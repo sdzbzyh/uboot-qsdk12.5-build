@@ -244,6 +244,12 @@ static u8 *pa220_web_install_base;
 static u32 pa220_web_install_bytes;
 static u8 pa220_web_install_image;
 static char pa220_web_install_name[HTTP_HANDLER_TEXT_MAX];
+/* uBootKit upgrade type captured from the multipart part name
+ * (firmware/uboot/initramfs/...).  K8 initramfs: the RAM boot flow is
+ * selected by this field (or by the detected image format) instead of
+ * the firmware eMMC planner. */
+static char pa220_web_install_field[16];
+static char pa220_web_upload_field[16];
 
 /* K5 install planning (P8 dry-run): parse + read-only inventory +
  * manifest-gated plan.  The planner library (board/octeon/pa220) is
@@ -275,6 +281,11 @@ static u64 pa220_web_backup_done;  /* bytes already handed to the stream */
  * walk; cleared by a new upload or by successful completion. */
 #define PA220_WEB_UBOOT_BASE  0x250000ULL
 #define PA220_WEB_UBOOT_CHUNK 0x10000u
+/* K8 cdt: SPI-flash device-tree window.  Sits after the U-Boot window
+ * (0x250000..0x3C0000) and before the env area (0xe00000); the
+ * original-device backup showed this range as all-0xFF. */
+#define PA220_WEB_CDT_BASE    0x400000ULL
+#define PA220_WEB_CDT_CHUNK   0x10000u
 static u8 pa220_web_uboot_armed;
 static u32 pa220_web_uboot_ram_crc;    /* CRC over the whole image */
 static u64 pa220_web_uboot_total;      /* image bytes to write */
@@ -356,6 +367,15 @@ static u8 pa220_web_apply_reboot;
  * corner that never drains would silently swallow the reset.  The
  * service loop latches a bounded deadline and forces do_reset. */
 static u32 pa220_web_reboot_deadline;
+/* K8 initramfs (uBootKit upload-page contract): POST /result arms a RAM
+ * boot of the uploaded initramfs instead of a storage write.  The boot
+ * fires once the 200 JSON response has drained (all bytes ACKed and the
+ * FIN emitted), exactly like the reboot path, via bootoctlinux on the
+ * image's load address.  A stalled drain is bounded the same way and
+ * forces the boot so the browser contract cannot be swallowed. */
+static u8 pa220_web_boot_pending;
+static u32 pa220_web_boot_deadline;
+static char pa220_web_boot_cmd[96];
 /* K8: last forward progress instant (bytes moved or a TCP state
  * transition).  The listener guard resets a slot that sits still. */
 static u32 pa220_web_progress_ms;
@@ -1526,6 +1546,226 @@ static int pa220_web_build_reboot_response(void)
 	return 0;
 }
 
+/* K8 initramfs: fire the armed RAM boot once the response has drained
+ * (all bytes ACKed, FIN emitted).  The bootoctlinux command runs on the
+ * image's load address; a failed boot leaves the serial console at the
+ * U-Boot prompt (no reset -- the web service is gone with the boot). */
+static void pa220_web_fire_boot(void)
+{
+	if (!pa220_web_boot_pending)
+		return;
+	pa220_web_boot_pending = 0;
+	pa220_web_boot_deadline = 0;
+	printf("[web] response drained, booting initramfs: %s\n",
+	       pa220_web_boot_cmd);
+	(void)run_command(pa220_web_boot_cmd, 0);
+}
+
+/* Format a RAM address as the hex literal the bootoctlinux command
+ * takes (the same address the upload reserve placed the image at). */
+static void pa220_web_addr_hex(unsigned long v, char *out, size_t cap)
+{
+	if (cap < 12) {
+		if (cap)
+			out[0] = '\0';
+		return;
+	}
+	snprintf(out, cap, "0x%08lx", v);
+}
+
+/* K8 initramfs (uBootKit LOAD INITRAMFS page): POST /result arms a RAM
+ * boot of the uploaded initramfs instead of a storage write.  The image
+ * must be a validated upload in RAM; the boot fires once the 200 JSON
+ * response drains (see pa220_web_boot_pending).  The response keeps the
+ * frozen uBootKit contract -- booting initramfs is equivalent to an
+ * automatic reboot, so info.reboot is always true. */
+static int pa220_web_build_initramfs_result(void)
+{
+	struct pa220_image_info image;
+	u32 n = 0;
+
+	if (!pa220_web_install_valid || !pa220_web_install_base ||
+	    !pa220_web_install_bytes)
+		return pa220_web_build_fail_json("unknown",
+						 "no validated upload in RAM");
+	if (pa220_image_parse((const uint8_t *)pa220_web_install_base,
+			      (uint64_t)pa220_web_install_bytes, &image) ||
+	    image.format != PA220_IMAGE_INITRAMFS)
+		return pa220_web_build_fail_json("unknown",
+						 "uploaded image is not an initramfs");
+	/* Arm the RAM boot: bootoctlinux on the image's load address with the
+ * PA-220 boot parameters (K8 device-verified authoritative RAM boot). */
+	pa220_web_addr_hex((unsigned long)pa220_web_install_base,
+		       pa220_web_boot_cmd, sizeof(pa220_web_boot_cmd));
+	strncat(pa220_web_boot_cmd, " bootoctlinux ",
+		sizeof(pa220_web_boot_cmd) - strlen(pa220_web_boot_cmd) - 1);
+	strncat(pa220_web_boot_cmd, " numcores=4 endbootargs mem=0",
+		sizeof(pa220_web_boot_cmd) - strlen(pa220_web_boot_cmd) - 1);
+	pa220_web_boot_pending = 1;
+	pa220_web_boot_deadline = 0;
+	pa220_web_uboot_armed = 0;
+	pa220_web_mmc_armed = 0;
+	pa220_web_apply_reboot = 0;
+	printf("[web] initramfs armed: %s (%u bytes @ %s)\n",
+	       pa220_web_install_name[0] ? pa220_web_install_name :
+	       "initramfs.bin", pa220_web_install_bytes, pa220_web_boot_cmd);
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  "{\"status\":\"success\",\"info\":{"
+				  "\"name\":");
+	n = pa220_web_json_string(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  pa220_web_install_name[0] ?
+				  pa220_web_install_name : "initramfs.bin");
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  ",\"size\":%u,\"type\":\"initramfs\""
+				  ",\"reboot\":true}}",
+				  pa220_web_install_bytes);
+	if (!n)
+		return pa220_web_build_error_response();
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 pa220_web_json_buf, n);
+}
+
+/* K8 ptable: POST /result validates the uploaded partition-table image
+ * (DOS/MBR or GPT) against the in-memory parser and writes it to the
+ * eMMC partition-table sector (LBA 0).  The write is a single
+ * sector-aligned block_write; the response keeps the uBootKit contract
+ * -- a partition-table change takes effect on the next boot, so
+ * info.reboot is always true. */
+struct pa220_web_ptable_reader {
+	const u8 *base;
+	u64 size;
+};
+
+static int pa220_web_ptable_read_sector(void *ctx, uint64_t lba,
+					 uint8_t sector[512])
+{
+	struct pa220_web_ptable_reader *r = ctx;
+	u64 off = lba * 512ULL;
+
+	if (off + 512ULL > r->size)
+		return -1;
+	memcpy(sector, r->base + off, 512);
+	return 0;
+}
+
+static int pa220_web_build_ptable_result(void)
+{
+	struct pa220_partition_table table;
+	struct pa220_web_ptable_reader reader;
+	block_dev_desc_t *desc;
+	u64 sectors;
+	u32 n = 0;
+
+	if (!pa220_web_install_valid || !pa220_web_install_base ||
+	    !pa220_web_install_bytes)
+		return pa220_web_build_fail_json("unknown",
+						 "no validated upload in RAM");
+	desc = pa220_web_mmc_dev();
+	if (!desc || !desc->block_write || desc->blksz != 512)
+		return pa220_web_build_fail_json("mmc_unavailable",
+						 "eMMC device not available");
+	reader.base = (const u8 *)pa220_web_install_base;
+	reader.size = (u64)pa220_web_install_bytes;
+	/* The capacity is the eMMC sector count, not the image size: the
+	 * partition entries describe spans across the whole device. */
+	if (pa220_partition_scan(pa220_web_ptable_read_sector, &reader,
+				 (u64)desc->lba, &table) ||
+	    table.status != PA220_PT_OK)
+		return pa220_web_build_fail_json("unknown",
+						 "uploaded image is not a valid partition table");
+	sectors = ((u64)pa220_web_install_bytes + 511ULL) / 512ULL;
+	if (sectors > (u64)desc->lba)
+		return pa220_web_build_fail_json("unknown",
+						 "partition table exceeds eMMC capacity");
+	if (desc->block_write(desc->dev, 0, (lbaint_t)sectors,
+			  (const u8 *)pa220_web_install_base) != (unsigned long)sectors)
+		return pa220_web_build_fail_json("write_failed",
+						 "partition-table write failed");
+	printf("[web] ptable written: %u bytes (%s, %u partitions)\n",
+	       (unsigned)pa220_web_install_bytes,
+	       table.format == PA220_PT_DOS_MBR ? "DOS/MBR" : "GPT",
+	       (unsigned)table.count);
+	pa220_web_reboot_pending = 1;
+	pa220_web_reboot_deadline = 0;
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  "{\"status\":\"success\",\"info\":{\"name\":\"");
+	n = pa220_web_json_string(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  pa220_web_install_name[0] ?
+				  pa220_web_install_name : "ptable.bin");
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  "\",\"size\":%u,\"type\":\"ptable\",\"reboot\":true}}",
+				  (unsigned)pa220_web_install_bytes);
+	if (!n)
+		return pa220_web_build_error_response();
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 pa220_web_json_buf, n);
+}
+
+/* K8 cdt: POST /result validates the uploaded device-tree blob (FDT
+ * magic 0xd00dfeed), writes it to the SPI-flash DTB window and arms a
+ * reboot so the bootloader picks it up on the next boot.  The write is
+ * one 64 KiB erase + write from the validated RAM image; the response
+ * keeps the uBootKit contract (info.reboot is always true). */
+static int pa220_web_build_cdt_result(void)
+{
+	struct pa220_image_info image;
+	struct spi_flash *sf;
+	u32 chunk, n = 0;
+
+	if (!pa220_web_install_valid || !pa220_web_install_base ||
+	    !pa220_web_install_bytes)
+		return pa220_web_build_fail_json("unknown",
+						 "no validated upload in RAM");
+	if (pa220_image_parse((const uint8_t *)pa220_web_install_base,
+			      (uint64_t)pa220_web_install_bytes, &image) ||
+	    image.format != PA220_IMAGE_FIT_FDT)
+		return pa220_web_build_fail_json("unknown",
+						 "uploaded image is not a device tree");
+	sf = pa220_web_uboot_flash();
+	if (!sf || !sf->erase || !sf->write || !sf->read)
+		return pa220_web_build_fail_json("flash_unavailable",
+						 "SPI flash probe failed");
+	chunk = (u32)pa220_web_install_bytes;
+	if (chunk > PA220_WEB_CDT_CHUNK)
+		chunk = PA220_WEB_CDT_CHUNK;
+	if (sf->erase(sf, (u32)PA220_WEB_CDT_BASE, PA220_WEB_CDT_CHUNK))
+		return pa220_web_build_fail_json("erase_failed",
+						 "DTB window erase failed");
+	if (sf->write(sf, (u32)PA220_WEB_CDT_BASE, chunk,
+		  (const u8 *)pa220_web_install_base))
+		return pa220_web_build_fail_json("write_failed",
+						 "DTB window write failed");
+	printf("[web] cdt written: %u bytes @ 0x%x\n",
+	       (unsigned)pa220_web_install_bytes,
+	       (unsigned)PA220_WEB_CDT_BASE);
+	pa220_web_reboot_pending = 1;
+	pa220_web_reboot_deadline = 0;
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  "{\"status\":\"success\",\"info\":{\"name\":\"");
+	n = pa220_web_json_string(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  pa220_web_install_name[0] ?
+				  pa220_web_install_name : "cdt.bin");
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  "\",\"size\":%u,\"type\":\"cdt\",\"reboot\":true}}",
+				  (unsigned)pa220_web_install_bytes);
+	if (!n)
+		return pa220_web_build_error_response();
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 pa220_web_json_buf, n);
+}
+
 /* POST /result: uBootKit continue-step contract carrying the PA-220 dry-run
  * install plan.  Parses the captured form fields, re-validates the uploaded
  * image, scans the live inventory (or builds the proposed repartition
@@ -1565,10 +1805,25 @@ static int pa220_web_build_result_response(void)
 	 * plan names it explicitly before any write is authorised. */
 	if (!target)
 		target = 3;
+	/* K8 ptable/cdt: these uploads are NOT pa220_image_parse formats
+	 * (a partition table is a raw MBR/GPT sector, a DTB is a raw FDT
+	 * blob), so they must be routed BEFORE the image parse -- otherwise
+	 * the parse rejects them with a generic "failed validation".  The
+	 * field name selects the flow; each handler does its own validation. */
+	if (!strcmp(pa220_web_install_field, "ptable"))
+		return pa220_web_build_ptable_result();
+	if (!strcmp(pa220_web_install_field, "cdt"))
+		return pa220_web_build_cdt_result();
 	if (pa220_image_parse((const uint8_t *)pa220_web_install_base,
 			      (uint64_t)pa220_web_install_bytes, &image))
 		return pa220_web_build_fail_json("unknown",
 						 "uploaded image failed validation");
+	/* K8 initramfs: the uBootKit LOAD INITRAMFS page posts the RAM boot
+	 * request; the upload type field or the detected format selects the
+	 * boot flow instead of the eMMC/U-Boot planners. */
+	if (!strcmp(pa220_web_install_field, "initramfs") ||
+	    image.format == PA220_IMAGE_INITRAMFS)
+		return pa220_web_build_initramfs_result();
 	/* K7.5(C): a bootloader image upgrades the SPI custom window, not
 	 * the eMMC firmware partitions.  Build the U-Boot plan and arm the
 	 * chunked apply instead of the eMMC planner. */
@@ -1768,6 +2023,7 @@ static void pa220_web_upload_state_clear(void)
 	pa220_web_upload_fail_type = 0;
 	pa220_web_upload_bytes = 0;
 	memset(pa220_web_upload_name, 0, sizeof(pa220_web_upload_name));
+	memset(pa220_web_upload_field, 0, sizeof(pa220_web_upload_field));
 	pa220_web_webterm_upload = 0;
 }
 static u32 pa220_web_write_retry_deadline;
@@ -1787,6 +2043,9 @@ static void pa220_web_http_reset(void)
 	pa220_web_backup_streaming = 0;
 	pa220_web_reboot_pending = 0;
 	pa220_web_reboot_deadline = 0;
+	pa220_web_boot_pending = 0;
+	pa220_web_boot_deadline = 0;
+	memset(pa220_web_boot_cmd, 0, sizeof(pa220_web_boot_cmd));
 	pa220_web_request_started = 0;
 	pa220_web_conn_served = 0;
 	pa220_web_response_ready = 0;
@@ -2401,10 +2660,54 @@ static void pa220_web_upload_finish(void)
 		}
 	}
 
+	/* uBootKit upgrade type: the multipart part name (firmware/uboot/
+	 * initramfs/...).  Best effort, bounded, same header window. */
+	{
+		const char *fn = pa220_web_ci_find(
+			(const char *)body, (u16)payload_start, "name=\"");
+		u16 i;
+
+		if (fn) {
+			const char *v = fn + 6;
+
+			for (i = 0; i < sizeof(pa220_web_upload_field) - 1 &&
+				    &v[i] < (const char *)body + payload_start &&
+				    v[i] != '\"';
+			     i++)
+				pa220_web_upload_field[i] = v[i];
+			pa220_web_upload_field[i] = '\0';
+		}
+	}
+
 	if (file_size >= 4 && body[payload_start] == 0x7f &&
 	    body[payload_start + 1] == 'E' && body[payload_start + 2] == 'L' &&
 	    body[payload_start + 3] == 'F')
 		elf = 1;
+	/* K8 initramfs: gzip (0x1f 0x8b, CM=8) or cpio newc payloads are
+	 * the uBootKit initramfs upload type -- flagged for the /result RAM
+	 * boot flow. */
+	else if (file_size >= 64 &&
+		 ((body[payload_start] == 0x1f &&
+		  body[payload_start + 1] == 0x8b &&
+		  body[payload_start + 2] == 8) ||
+		  !memcmp(body + payload_start, "070701", 6)))
+		elf = 2;
+	/* K8 ptable: a partition-table image (DOS/MBR with the 0xAA55
+	 * signature at offset 510, or GPT with the "EFI PART" signature at
+	 * offset 512) -- flagged for the /result eMMC write flow. */
+	else if (file_size >= 512 &&
+		 ((body[payload_start + 510] == 0x55 &&
+		  body[payload_start + 511] == 0xAA) ||
+		  !memcmp(body + payload_start + 512, "EFI PART", 8)))
+		elf = 3;
+	/* K8 cdt: a device-tree blob (FDT magic 0xd00dfeed at offset 0) --
+	 * flagged for the /result SPI-flash write + reboot flow. */
+	else if (file_size >= 4 &&
+		 (((u32)body[payload_start] << 24) |
+		 ((u32)body[payload_start + 1] << 16) |
+		 ((u32)body[payload_start + 2] << 8) |
+		 (u32)body[payload_start + 3]) == 0xd00dfeedU)
+		elf = 4;
 
 	memmove(body, body + payload_start, file_size);
 	pa220_web_upload_bytes = file_size;
@@ -2417,11 +2720,14 @@ static void pa220_web_upload_finish(void)
 	pa220_web_uboot_armed = 0; /* a new image invalidates an armed plan */
 	pa220_web_mmc_armed = 0;
 	pa220_web_apply_reboot = 0;
+	pa220_web_boot_pending = 0; /* a new image cancels an armed boot */
 	pa220_web_install_base = pa220_web_upload_base;
 	pa220_web_install_bytes = file_size;
 	pa220_web_install_image = elf;
 	memcpy(pa220_web_install_name, pa220_web_upload_name,
 	       sizeof(pa220_web_install_name));
+	memcpy(pa220_web_install_field, pa220_web_upload_field,
+	       sizeof(pa220_web_install_field));
 }
 
 /*
@@ -3157,7 +3463,23 @@ static int pa220_web_build_network_reset(void)
  * The frontend contract (frozen main.js macManager):
  *   GET  /mac/info  -> {"part_name":"...","macs":["AA:BB:...",...]}
  *   POST /mac/set   -> field mac_data = ';'-separated MACs, body "ok"
+ *
+ * K8 Stage 3 storage-layout alignment with uBootKit's mac module: the
+ * upstream module stores MAC data in a flash partition named by
+ * CONFIG_MAC_PART_NAME at CONFIG_MAC_OFFSET_IN_PART, with
+ * CONFIG_MAC_COUNT entries in RAW_HEX or ASCII format.  The PA-220
+ * EEPROM TLV backend is the hardware-specific equivalent, but the
+ * layout configuration is made explicit and configurable here so the
+ * storage-layout contract matches uBootKit:
+ *   PA220_MAC_PART_NAME  -- the "part_name" reported in /mac/info
+ *   PA220_MAC_COUNT      -- max MAC entries (uBootKit CONFIG_MAC_COUNT)
+ *   PA220_MAC_TYPE_RAW   -- 1 = raw 6-byte entries (uBootKit RAW_HEX)
+ * The PA-220 always stores raw bytes (the EEPROM TLV base[6] + count
+ * layout is inherently RAW_HEX), so PA220_MAC_TYPE_RAW is fixed at 1.
  */
+#define PA220_MAC_PART_NAME   "EEPROM"
+#define PA220_MAC_COUNT       16
+#define PA220_MAC_TYPE_RAW    1
 
 /* Parse one hex byte "XX" (case-insensitive) at *sp; advance on success. */
 static int pa220_web_mac_hex_byte(const char **sp, unsigned char *out)
@@ -3215,12 +3537,13 @@ static int pa220_web_build_mac_info(void)
 	/* Always surface at least the base MAC so the page has data. */
 	if (!count)
 		count = 1;
-	if (count > 16)
-		count = 16;
+	if (count > PA220_MAC_COUNT)
+		count = PA220_MAC_COUNT;
 
 	n = pa220_web_json_append(pa220_web_json_buf,
 				  sizeof(pa220_web_json_buf), n,
-				  "{\"part_name\":\"EEPROM\",\"macs\":[");
+				  "{\"part_name\":\"%s\",\"macs\":[",
+				  PA220_MAC_PART_NAME);
 	for (i = 0; i < count; i++) {
 		unsigned char mac[6];
 
@@ -3280,7 +3603,7 @@ static int pa220_web_build_mac_set(void)
 		if (!*p)
 			break;
 	}
-	if (!count || count > 16)
+	if (!count || count > PA220_MAC_COUNT)
 		return pa220_web_build_fail_json("invalid_mac_count",
 					       "MAC count out of range");
 
@@ -4099,8 +4422,12 @@ static void pa220_web_service_tx(u32 now)
 			pa220_web_close_retry_deadline = 0;
 			/* K7.5: every response byte was ACKed and the FIN
 			 * just went out, so the browser already has the
-			 * reboot JSON and the page; reset now. */
-			if (pa220_web_reboot_pending) {
+			 * reboot JSON and the page; reset now.  K8
+			 * initramfs: an armed RAM boot takes precedence
+			 * over the reset. */
+			if (pa220_web_boot_pending) {
+				pa220_web_fire_boot();
+			} else if (pa220_web_reboot_pending) {
 				pa220_web_reboot_pending = 0;
 				pa220_web_reboot_deadline = 0;
 				puts("[web] response drained, resetting\n");
@@ -4116,6 +4443,24 @@ static void pa220_web_service_tx(u32 now)
 static void pa220_web_service(u32 now)
 {
 	u8 was_ready = pa220_web_response_ready;
+	/* K8 initramfs: a stalled drain must not swallow the armed RAM
+	 * boot.  The 200 JSON is on the wire long before this fires, so
+	 * forcing keeps the browser contract and the serial line explains
+	 * why. */
+	if (pa220_web_boot_pending) {
+		if (!pa220_web_boot_deadline)
+			pa220_web_boot_deadline =
+				now + PA220_WEB_REBOOT_FORCE_MS;
+		if (pa220_web_time_reached(now, pa220_web_boot_deadline)) {
+			printf("[web] boot forced after drain stall: "
+			       "inflight=%u win=%u state=%d\n",
+			       tcp_core_inflight_bytes(&pa220_web_connection),
+			       pa220_web_connection.peer_window,
+			       (int)pa220_web_connection.state);
+			pa220_web_fire_boot();
+			return;
+		}
+	}
 	/* K8: a stalled drain must not swallow the user-visible reboot.
 	 * The 200 JSON is on the wire long before this fires, so forcing
 	 * keeps the browser contract and the serial line explains why. */
@@ -4151,6 +4496,13 @@ static void pa220_web_service(u32 now)
 			guard_ms = PA220_WEB_IDLE_GUARD_MS;
 		if (pa220_web_time_reached(now, pa220_web_progress_ms +
 					   guard_ms)) {
+			if (pa220_web_boot_pending) {
+				/* A silent peer must not eat an armed
+				 * RAM boot: force it here, before the
+				 * recovery would clear the flag. */
+				pa220_web_fire_boot();
+				return;
+			}
 			if (pa220_web_reboot_pending) {
 				/* A silent peer must not eat an armed
 				 * reboot: force it here, before the

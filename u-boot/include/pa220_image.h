@@ -6,7 +6,8 @@
 enum pa220_image_format {
     PA220_IMAGE_UNKNOWN = 0, PA220_IMAGE_OCTEON_BOOTLOADER,
     PA220_IMAGE_LEGACY_UIMAGE, PA220_IMAGE_FIT_FDT,
-    PA220_IMAGE_ELF32, PA220_IMAGE_ELF64
+    PA220_IMAGE_ELF32, PA220_IMAGE_ELF64,
+    PA220_IMAGE_INITRAMFS
 };
 struct pa220_image_segment {
     uint64_t file_offset, load_address, file_size, memory_size;
