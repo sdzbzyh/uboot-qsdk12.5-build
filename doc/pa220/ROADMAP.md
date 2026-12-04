@@ -1,3 +1,5 @@
+> **历史文档（最后更新 2026-11-30）。** 其中的状态、分支名和“不得 / 必须 / 禁止”只对当时的阶段有效，不是现行规则。现行规则见根目录 AGENTS.md，当前任务见 reports/pa220/K8/ 下最新的 RESUME 接续文档。
+
 # PA-220 U-BootKit 项目路线图
 
 > 本文包含按时间追加的历史状态，旧段落中的“当前”和阶段状态不一定仍然有效。当前要求与顺序见 [CURRENT-REQUIREMENTS.md](CURRENT-REQUIREMENTS.md)，P4-7 最新工作见 [工作记录](../../reports/pa220/P4-7/WORK-STATUS.md)。

@@ -849,7 +849,7 @@ BIN **48af5f653874fb41… / 1,542,184 (0x178828) / crc32 50ecafa**（+928 B vs v
    **沿用 uBootKit 页面逻辑**（统一上传管理器、armed 自动开写、圆形
    进度）。服务端 /uboot/plan + /uboot/apply 契约不变。
 
-**改动**（commit 71abc2f0，重生成 fsdata sha256=0b59016e…）：
+**改动**（commit cc366bf2，重生成 fsdata sha256=0b59016e…）：
 
 - **firmware.html**（三处）：静态标记、ensureApplyPanel 重建字符串中的
   线性条（`backup-progress-bar-wrapper`/`mmcBarFill`）→ 圆形进度
@@ -878,3 +878,5 @@ apply）。
 main，解决 workflow_dispatch 422——该 workflow 只在 arena 分支，
 GitHub 只为默认分支上的 workflow 注册触发器）。合并后对 arena 分支
 workflow_dispatch 触发构建与 BIN 发布，谱系回填后更新本节。
+
+v27 未单独构建，随 c82f981e 在 run 47287839435 中首次构建（固件 ef321026）。

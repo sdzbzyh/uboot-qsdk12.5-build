@@ -1,3 +1,5 @@
+> **历史文档（最后更新 2026-11-23）。** 其中的状态、分支名和“不得 / 必须 / 禁止”只对当时的阶段有效，不是现行规则。现行规则见根目录 AGENTS.md，当前任务见 reports/pa220/K8/ 下最新的 RESUME 接续文档。
+
 # PA-220 Maintenance U-Boot: 功能盘点与开发路线
 
 > **历史草案提示（2026-11-23）：** 本文件形成于 P5 HTTP 实现之前，后文 M0/M1 的“当前阶段”和“HTTP 未实现”等描述已过时。请以 [`doc/pa220/README.md`](pa220/README.md)、[`ROADMAP.md`](pa220/ROADMAP.md)、[`FEATURE-MATRIX.md`](pa220/FEATURE-MATRIX.md)、[`TEST-PLAN.md`](pa220/TEST-PLAN.md) 和 [`reports/pa220/P5-2C/ACCEPTANCE.md`](../reports/pa220/P5-2C/ACCEPTANCE.md) 为当前权威状态。原文保留作为历史功能盘点，不应据此重新执行已完成的 P5 工作。

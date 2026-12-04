@@ -1,3 +1,5 @@
+> **历史文档（最后更新 2026-11-30）。** 其中的状态、分支名和“不得 / 必须 / 禁止”只对当时的阶段有效，不是现行规则。现行规则见根目录 AGENTS.md，当前任务见 reports/pa220/K8/ 下最新的 RESUME 接续文档。
+
 # PA-220 U-BootKit 项目章程
 
 > 历史状态及分支描述具有时间属性；当前要求见 [CURRENT-REQUIREMENTS.md](CURRENT-REQUIREMENTS.md)，资料范围及用户/云端分工见 [SOURCE-REFERENCE-MAP.md](SOURCE-REFERENCE-MAP.md)。

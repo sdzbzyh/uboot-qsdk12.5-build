@@ -10,19 +10,7 @@
 
 ## 0. 一页状态
 
-| 事项 | 状态 |
-|---|---|
-| "页面点了永远不写入"的根因 | **已修复（v24），且 v24 设备复测走通**：370 块写入 → `mmc region verified crc=5b58e78e` |
-| v24 复测暴露的四缺陷（假完成/写慢/尾块丢失/network 404） | **v25 已修复**（§4b），待设备复测确认 |
-| 一键流（上传→更新→自动写入→进度→真实完成→重启） | v26：512KiB 对齐 staging 单次写 + 逐块 write/verify 计时插桩（判别式速度修复，§4c）；完成提示只随真实 done=1 出现 |
-| v26 固件 | **3d557c7d** + 文档 **7765cec5** / publish **bbc5607a**；P5-2C OCTEON CI **47136089174 GREEN**；BIN **aa960d72dc34a57a / 1,541,256 B (0x178488) / crc32 4f8abc1d**（+768 B vs v25） |
-| part3 清空 → web 写入 → part3 引导 闭环 | 配方就绪（§6），v25 复测通过后执行 |
-| 自动启动（bootcmd/bootdelay） | **未做**（§7.3）；env 页可先手工 setenv |
-| U-Boot 页 web 升级 armed→verified | **v26 已修页面缺陷**：pollPlan armed 即自动开写（对齐 firmware 页 v22 语义；v25 HAR 22 次 armed 轮询 0 次 apply 的根因，§4c）；端点+幂等 replay 在位；待设备走通一次（§7.4） |
-| env 编辑页面 | **代码已实现**（main.js envManager + /env/list|set|unset|reset/single|restore|reset/all，WEBENV 套件覆盖）；设备端随 v25 复测 |
-| network 页保存 404 | **v25 已修复**（/network/info|set|reset 端点落地） |
-| 装机选项（是否重分区/目标分区/引导分区） | 页面选择器已在（installTarget），默认 part3；重分区分支未设备验证 |
-| 回归矩阵 | 全绿（§8；WEBENV 108 / UBOOT 79 / EMMC 73——EMMC 镜像扩到 1280KiB 三块走查 + 擦除组 collateral 断言） |
+当前状态见 reports/pa220/K8/ 下最新的 RESUME 接续文档
 
 **一句话背景**：PA-220 的 OEM U-Boot 需要换成带 web 升级服务的自研 U-Boot。
 固件本体（SPI custom 区）烧录链路早已打通且稳定；卡了数月的是"网页上传后
@@ -68,7 +56,7 @@
 
 ---
 
-## 3. 版本谱系（v19→v24）
+## 3. 版本谱系（v19→v28）
 
 | 版本 | commit | CI run | BIN（sha16 / 字节 / crc32） | 结论 |
 |---|---|---|---|---|
@@ -80,7 +68,10 @@
 | **v25** | **69f2d1d5** + 文档 16240d5d / publish **40882218** | **47095841912** | **38d923cb8f4e9b35 / 1,540,488 (0x178188) / 623970ec** | 四缺陷修复（§4b）：假完成提示、写速度 bulk erase、guard 刷窗+done 幂等 replay、network 端点 |
 | **v26** | **3d557c7d** + 文档 7765cec5 / publish **bbc5607a** | **47136089174** | **aa960d72dc34a57a / 1,541,256 (0x178488) / 4f8abc1d** | 两缺陷再修（§4c）：写路径 512KiB 对齐 staging+擦除组 collateral+计时插桩；uboot 页 armed 自动开写 |
 | **v26b** | **4100fd2b** / publish **5089d0a1** | **47246377594** | **48af5f653874fb41… / 1,542,184 (0x178828) / 50ecafa** | v26 设备复测（§4d）：缺陷①确认修复；缺陷②根因=main.js 重渲染销毁 #ubootApply 面板→v26b ensureApplyPanel+token 前置+空 token 守卫+页面版本标记；jsdom 仿真验证 |
-| **v27** | **cc366bf2**（待发布） | 待触发 | 待构建 | 长期 UI 约束落地（§7）：所有页面刷写进度统一 uBootKit 圆形进度；/uboot.html 去自定义升级功能、沿用 uBootKit 逻辑；host 全回归+jsdom 仿真绿 |
+| **v27** | **cc366bf2**（文档 bdae0f19） | 未单独构建 | 未单独构建 | 圆形进度；uboot 页去掉自定义升级功能；设备验证：未验证 |
+| — | c82e78fc | 47282328535 失败（cli-hooks） | — | 网页终端 + MAC 管理；设备验证：— |
+| — | c82f981e / publish **45c07fbd** | **47287839435** 成功 | **ef321026dafeb1fb… / 1,548,392 / aa504280** | 测试桩 cmd_tbl_s 的 usage 字段挪到 cmd 之后；设备验证：未验证 |
+| v28 | 1bf96c92 | 未构建 | — | initramfs / ptable / cdt；设备验证：不可烧录，待 P2 |
 
 v8–v18 的服务生命周期教训（静默丢弃→RST→年龄门→相位锁→状态不变式→显式提示）已收敛进 v20/v21，与本根因无关，细节见 IMPLEMENTATION.md。
 
@@ -302,6 +293,8 @@ mmc read 0x21000000 0x7A2420 0x17138
 bootoctlinux 0x21000000 numcores=4 endbootargs mem=0
 ```
 
+> 注：D-028 已过时；这里引导的是 OpenWrt，不是 PAN-OS。
+
 引导成功 = web 写入 eMMC 链路端到端闭环。
 
 ---
@@ -322,9 +315,9 @@ bootoctlinux 0x21000000 numcores=4 endbootargs mem=0
    恒为 APPLY-050ecafa、`uboot window verified crc=050ecafa`），两缺陷全部闭环。
 2. **part3 闭环**（§6）。
 3. **自动启动**：verified 后设备目前停串口等手动引导。落地方式（二选一）：
-   控制台 `setenv bootcmd 'mmc read 0x21000000 0x7A2420 0x17138 && bootoctlinux 0x21000000 numcores=4 endbootargs mem=0'` + `setenv bootdelay 3` + `saveenv`；
+   控制台 `setenv bootcmd 'mmc read 0x21000000 0x7A2420 0x17138 && bootoctlinux 0x21000000 numcores=4 endbootargs mem=0'` + `setenv bootdelay 3` + `saveenv`（D-028 已过时；这里引导的是 OpenWrt，不是 PAN-OS）；
    或并入 env 页能力（env 页代码已实现，见下）。
-4. **U-Boot 页 web 升级**（`/uboot/plan`→`/uboot/apply`，写 SPI custom 区）：
+4. ~~**U-Boot 页 web 升级**~~ → **已完成（v26b 设备复测：armed→verified，crc 050ecafa，见 §7.1）**（`/uboot/plan`→`/uboot/apply`，写 SPI custom 区）：
    v26b 已修根因（ensureApplyPanel 重建被 main.js 销毁的面板 + token 前置落位 +
    空 token 守卫 + 页面版本标记，§4d）+ v25 幂等 replay + guard 刷窗；
    armed→verified 需**新 BIN** 设备走通一次；串口判据 `uboot apply: recv …` /
@@ -375,9 +368,9 @@ U-Boot 本体在 SPI custom 区。若烧挂（串口无输出/启动失败）：
 
 - [x] eMMC 写入执行器 host 走查 + 回归绿（EMMC 55/0）
 - [x] 页面永不写入根因定案并修复（v24，两层缺陷，浏览器级 A/B 证明）
-- [ ] **v24 设备一键流复测走通**（§5.3，下一次设备实测）
+- [x] **v24 设备一键流复测走通**（§5.3；370 块写入 → `mmc region verified crc=5b58e78e`）
 - [ ] part3 清空 → web 写入 → part3 引导成功（§6）
 - [ ] 自动启动落地（§7.3）
-- [ ] U-Boot 页 armed→verified 设备走通（§7.4）
+- [x] U-Boot 页 armed→verified 设备走通（§7.4；v26b，`uboot window verified crc=050ecafa`）
 - [ ] 设备 eMMC 安装实测成功、断电重启进 OpenWRT
 - 完成后进 K9（发布报告）。

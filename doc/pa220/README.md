@@ -1,3 +1,5 @@
+> **历史文档（最后更新 2026-11-30）。** 其中的状态、分支名和“不得 / 必须 / 禁止”只对当时的阶段有效，不是现行规则。现行规则见根目录 AGENTS.md，当前任务见 reports/pa220/K8/ 下最新的 RESUME 接续文档。
+
 # PA-220 U-BootKit 项目文档
 
 本目录是 PA-220 U-BootKit 移植项目的正式文档入口。项目目标是在 PA-220 原生 OCTEON U-Boot 上，系统评估并移植 uBootKit 中可适配的维护功能；不把 Qualcomm/IPQ 专有实现直接搬入 MIPS 平台。

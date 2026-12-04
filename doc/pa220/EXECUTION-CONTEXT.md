@@ -1,3 +1,5 @@
+> **历史文档（最后更新 2026-11-30）。** 其中的状态、分支名和“不得 / 必须 / 禁止”只对当时的阶段有效，不是现行规则。现行规则见根目录 AGENTS.md，当前任务见 reports/pa220/K8/ 下最新的 RESUME 接续文档。
+
 # PA-220 当前执行上下文
 
 > 当前要求索引见 [CURRENT-REQUIREMENTS.md](CURRENT-REQUIREMENTS.md)，P4-7 进行中工作见 [工作记录](../../reports/pa220/P4-7/WORK-STATUS.md)。本文件按时间保留多个交接检查点，旧段落中的 HEAD、状态和下一步均有时间属性；历史证据以各正式报告为准。
