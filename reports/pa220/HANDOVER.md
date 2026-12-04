@@ -307,9 +307,18 @@ bootoctlinux 0x21000000 numcores=4 endbootargs mem=0
 
 ## 7. 剩余待办（优先级序）
 
+**长期 UI 约束（用户 2026-12-04 裁定，v27 起生效，后续所有页面必须遵守）**：
+1. **进度显示**：`/uboot.html`、`/firmware.html` 及后续新增页面，**不得使用
+   额外线性进度条**；刷写/写入进度一律用 **uBootKit 圆形进度**
+   （`.bar-circle` + `--percent` CSS 变量，见 main.js FileUploadComponent）。
+2. **uboot 页**：`/uboot.html` **去掉自定义升级功能**（确认门禁输入、应用按钮、
+   线性进度条），**沿用 uBootKit 页面逻辑**（统一上传管理器 + armed 自动开写 +
+   圆形进度，与 firmware.html 一致）；服务端 /uboot/plan + /uboot/apply 契约不变。
+
 1. ~~v26 设备复测~~ → **已完成（2026-12-04，§4d）**：缺陷①写速度设备确认修复
-   （14~15ms/512KiB）；缺陷②uboot 页未修好（面板被 main.js 重渲染销毁→空
-   confirm 127 次），v26b 修复已落地并仿真验证，**待新 BIN 设备复测**。
+   （14~15ms/512KiB）；缺陷②uboot 页 v26 未修好（面板被 main.js 重渲染销毁→空
+   confirm 127 次）。**v26b 设备复测亦已通过**（v26b.txt：24 块走完、confirm
+   恒为 APPLY-050ecafa、`uboot window verified crc=050ecafa`），两缺陷全部闭环。
 2. **part3 闭环**（§6）。
 3. **自动启动**：verified 后设备目前停串口等手动引导。落地方式（二选一）：
    控制台 `setenv bootcmd 'mmc read 0x21000000 0x7A2420 0x17138 && bootoctlinux 0x21000000 numcores=4 endbootargs mem=0'` + `setenv bootdelay 3` + `saveenv`；

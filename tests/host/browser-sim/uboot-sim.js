@@ -70,7 +70,9 @@ vc.on('jsdomError', (e) => { events.push(`t=${ts()} jsdomError: ${e.message}`); 
       panel_display: el('ubootApply') ? el('ubootApply').style.display : 'NO-ELEM',
       planinfo_text: el('ubootPlanInfo') ? el('ubootPlanInfo').textContent.slice(0,90) : 'NO-ELEM',
       status_text: el('ubootStatus') ? el('ubootStatus').textContent.slice(0,90) : 'NO-ELEM',
-      confirm_value: el('ubootConfirm') ? el('ubootConfirm').value : 'NO-ELEM'
+      bar_circle: el('ubootBarCircle') ? 'YES' : 'NO-ELEM',
+      bar_percent: el('ubootBarCircle') ? el('ubootBarCircle').style.getPropertyValue('--percent') : 'NO-ELEM',
+      confirm_input: el('ubootConfirm') ? 'PRESENT' : 'removed'
     });
   })()`);
   console.log('[probe]', probe);
@@ -89,7 +91,8 @@ vc.on('jsdomError', (e) => { events.push(`t=${ts()} jsdomError: ${e.message}`); 
   const statusOk = /written and verified|verified/i.test(probe);
   console.log('status text check:', statusOk);
   const pass = applies > 0 && empty === 0 && wrong === 0 && received.length >= 24 &&
-    probe.includes('page v26b') && statusOk;
+    probe.includes('page v26b') && statusOk &&
+    probe.includes('"bar_circle":"YES"') && probe.includes('"confirm_input":"removed"');
   console.log(pass ? 'UBOOT-SIM: PASS' : 'UBOOT-SIM: FAIL');
   require('fs').writeFileSync('/home/user/simwork/uboot-sim-events.txt',
     events.join('\n') + '\n' + probe + '\nVERDICT applies=' + applies +

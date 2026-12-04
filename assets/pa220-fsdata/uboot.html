@@ -67,30 +67,19 @@
 							<div id="result-success-info" class="result-info"></div>
 						</div>
 
-						<!-- K7.5(C): gated chunked apply panel.  The panel
-						     appears only while the server reports an
-						     armed plan; the write starts only when the
-						     typed token matches the plan's literal. -->
-						<div id="ubootApply" style="display: none;">
-							<div id="ubootPlanInfo" class="result-info"></div>
-							<div class="form-row form-row-2">
-								<div class="field">
-									<label for="ubootConfirm" data-i18n="uboot.apply.token"></label>
-									<input id="ubootConfirm" class="field-control" type="text" autocomplete="off" spellcheck="false">
-								</div>
-								<div class="field">
-									<label for="ubootApplyBtn">&nbsp;</label>
-									<button type="button" id="ubootApplyBtn" class="button" data-i18n="uboot.apply.start"></button>
-								</div>
-							</div>
-							<div class="backup-progress-bar-wrapper">
-								<div class="backup-progress-bar-track">
-									<div class="backup-progress-bar-fill" id="ubootBarFill" style="width: 0%;"></div>
-								</div>
-								<span class="backup-progress-bar-text" id="ubootBarText">0%</span>
-							</div>
-							<div id="ubootStatus" class="result-info"></div>
+					<!-- v27: uBootKit page logic -- no custom upgrade UI
+					     (no confirm gate, no apply button, no linear bar).
+					     The panel shows the armed plan and the flashing
+					     progress on the uBootKit circular progress; the
+					     write starts automatically when the plan arms. -->
+					<div id="ubootApply" style="display: none;">
+						<div id="ubootPlanInfo" class="result-info"></div>
+						<div class="progress-container">
+							<div class="bar-circle" id="ubootBarCircle" style="--percent: 0;"></div>
 						</div>
+						<p class="progress-status" id="ubootBarText">0%</p>
+						<div id="ubootStatus" class="result-info"></div>
+					</div>
 
 							<div id="loadingSpinner" style="display: none;">
 								<div class="spinner"></div>
@@ -125,24 +114,16 @@
         if (el) el.textContent = t(key) + (extra ? " " + extra : "");
     }
 
-    /* v26b: main.js's appInit('uboot') re-renders document.body and
+    /* v27: main.js's appInit('uboot') re-renders document.body and
      * destroys the static #ubootApply panel (the same defect class v24
      * fixed on the firmware page with ensureApplyPanel).  Without the
      * panel, showPanel() returned before latching the token and the
      * auto-start posted /uboot/apply with an empty confirm on every
-     * armed poll (127 refusals in the v26 device retest).  Rebuild the
-     * panel in the live post-render DOM on demand and rebind the button. */
-    function onApplyClick() {
-        if (applyState.busy || !applyState.armed) return;
-        if ($("ubootConfirm").value.trim() !== applyState.token) {
-            setStatus("uboot.apply.fail",
-                      t("uboot.apply.confirm_mismatch"));
-            return;
-        }
-        applyState.finished = false;
-        applyChunks(applyState.token);
-    }
-
+     * armed poll (127 refusals in the v26 device retest).  v27 drops the
+     * custom upgrade UI (confirm gate, apply button, linear bar) and
+     * follows the uBootKit page logic: rebuild the panel in the live
+     * post-render DOM on demand, show the flashing progress on the
+     * uBootKit circular progress, and auto-start the write on arm. */
     function ensureApplyPanel() {
         if ($("ubootApply")) return;
         var host = document.querySelector(".main") || document.body;
@@ -151,29 +132,12 @@
         wrap.innerHTML =
             '<div id="ubootApply" style="display: none;">' +
             '<div id="ubootPlanInfo" class="result-info"></div>' +
-            '<div class="form-row form-row-2">' +
-            '<div class="field">' +
-            '<label for="ubootConfirm" data-i18n="uboot.apply.token"></label>' +
-            '<input id="ubootConfirm" class="field-control" type="text"' +
-            ' autocomplete="off" spellcheck="false"></div>' +
-            '<div class="field">' +
-            '<label for="ubootApplyBtn">&nbsp;</label>' +
-            '<button type="button" id="ubootApplyBtn" class="button"' +
-            ' data-i18n="uboot.apply.start"></button></div></div>' +
-            '<div class="backup-progress-bar-wrapper">' +
-            '<div class="backup-progress-bar-track">' +
-            '<div class="backup-progress-bar-fill" id="ubootBarFill"' +
-            ' style="width: 0%;"></div></div>' +
-            '<span class="backup-progress-bar-text" id="ubootBarText">0%' +
-            '</span></div>' +
+            '<div class="progress-container">' +
+            '<div class="bar-circle" id="ubootBarCircle"' +
+            ' style="--percent: 0;"></div></div>' +
+            '<p class="progress-status" id="ubootBarText">0%</p>' +
             '<div id="ubootStatus" class="result-info"></div></div>';
         host.appendChild(wrap.firstChild);
-        var btn = $("ubootApplyBtn");
-        if (btn) {
-            if (typeof t === "function")
-                btn.textContent = t("uboot.apply.start");
-            btn.addEventListener("click", onApplyClick);
-        }
     }
 
     function showPanel(info) {
@@ -190,12 +154,7 @@
         $("ubootPlanInfo").textContent =
             t("uboot.apply.ready") + " [page " + PAGE_VERSION + "] [" +
             hex(info.install.window_base) + " +" + hex(info.install.window_size) +
-            "] RAM CRC " + info.install.ram_crc +
-            " · " + t("uboot.apply.token") + " " + info.install.confirm;
-        /* K8: pre-fill the typed gate — the token is derived from the
-         * armed plan, so making the user transcribe it adds only typos. */
-        var ci = $("ubootConfirm");
-        if (ci && !ci.value) ci.value = info.install.confirm;
+            "] RAM CRC " + info.install.ram_crc;
         /* A fresh arm is a new plan: the finished flag belonged to the
          * previous walk and must not block the next auto-start. */
         applyState.finished = false;
@@ -227,11 +186,9 @@
             } else if (!applyState.busy) {
                 applyState.armed = false;
                 var panel = $("ubootApply");
-                if (panel && !$("ubootConfirm").value) {
-                    /* Stay hidden until a plan arms again; a finished
-                     * write keeps its status visible. */
-                    if (!applyState.finished) panel.style.display = "none";
-                }
+                /* Stay hidden until a plan arms again; a finished
+                 * write keeps its status visible. */
+                if (panel && !applyState.finished) panel.style.display = "none";
             }
         }).catch(function () {});
     }
@@ -265,7 +222,8 @@
                     var pct = Math.min(100,
                         Math.round(j.info.next_offset * 100 /
                                    applyState.windowSize));
-                    $("ubootBarFill").style.width = pct + "%";
+                    /* v27: uBootKit circular progress, not a linear bar. */
+                    $("ubootBarCircle").style.setProperty("--percent", pct);
                     $("ubootBarText").textContent = pct + "%";
                     if (j.info.done) {
                         applyState.finished = true;
@@ -296,7 +254,7 @@
 
     window.addEventListener("load", function () {
         /* The static panel may already be gone (main.js re-render); make
-         * sure it exists and the button is bound before polling starts. */
+         * sure it exists before polling starts. */
         ensureApplyPanel();
         setInterval(pollPlan, 1000);
     });

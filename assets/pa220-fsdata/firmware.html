@@ -82,12 +82,13 @@
 									<button type="button" id="mmcApplyBtn" class="button" data-i18n="uboot.apply.start"></button>
 								</div>
 							</div>
-							<div class="backup-progress-bar-wrapper">
-								<div class="backup-progress-bar-track">
-									<div class="backup-progress-bar-fill" id="mmcBarFill" style="width: 0%;"></div>
-								</div>
-								<span class="backup-progress-bar-text" id="mmcBarText">0%</span>
-							</div>
+					<!-- v27: flashing progress uses the uBootKit circular
+					     progress (.bar-circle + --percent), never a
+					     custom linear bar. -->
+					<div class="progress-container">
+						<div class="bar-circle" id="mmcBarCircle" style="--percent: 0;"></div>
+					</div>
+					<p class="progress-status" id="mmcBarText">0%</p>
 							<div id="mmcStatus" class="result-info"></div>
 						</div>
 
@@ -144,12 +145,10 @@
             '<label for="mmcApplyBtn">&nbsp;</label>' +
             '<button type="button" id="mmcApplyBtn" class="button"' +
             ' data-i18n="uboot.apply.start"></button></div></div>' +
-            '<div class="backup-progress-bar-wrapper">' +
-            '<div class="backup-progress-bar-track">' +
-            '<div class="backup-progress-bar-fill" id="mmcBarFill"' +
-            ' style="width: 0%;"></div></div>' +
-            '<span class="backup-progress-bar-text" id="mmcBarText">0%' +
-            '</span></div>' +
+            '<div class="progress-container">' +
+            '<div class="bar-circle" id="mmcBarCircle"' +
+            ' style="--percent: 0;"></div></div>' +
+            '<p class="progress-status" id="mmcBarText">0%</p>' +
             '<div id="mmcStatus" class="result-info"></div></div>';
         host.appendChild(wrap.firstChild);
         var btn = $("mmcApplyBtn");
@@ -262,7 +261,8 @@
                     var pct = Math.min(100,
                         Math.round(j.info.next_offset * 100 /
                                    applyState.payloadSize));
-                    $("mmcBarFill").style.width = pct + "%";
+                    /* v27: uBootKit circular progress, not a linear bar. */
+                    $("mmcBarCircle").style.setProperty("--percent", pct);
                     $("mmcBarText").textContent = pct + "%";
                     if (j.info.done) {
                         applyState.finished = true;
