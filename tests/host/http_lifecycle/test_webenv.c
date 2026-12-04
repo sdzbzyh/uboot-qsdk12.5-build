@@ -106,13 +106,20 @@ int main(void)
 	memcpy(&NetOurIP, local_ip, sizeof(local_ip));
 	memset(pa220_web_timewait, 0, sizeof(pa220_web_timewait));
 
-	/* we-1: GET /env/list prints the editable set, printenv style. */
+	/* we-1: GET /env/list prints the editable set, printenv style.
+	 * v28c: only variables that are set (upstream printenv list) --
+	 * an unset editable name must not appear as an empty row, or the
+	 * page's Add refuses it as "already exists". */
+	pa220_host_setenv("bootdelay", "5");
 	we_connect(50000, 1000);
 	we_head(head, sizeof(head), "GET", "/env/list", 0);
 	we_request(50000, 1000, head, NULL, body, sizeof(body));
-	WEC(strstr(body, "bootcmd="));
+	WEC(pa220_host_getenv("bootdelay") != NULL);
 	WEC(strstr(body, "bootdelay="));
 	WEC(!strstr(body, "bootargs"));
+	WEC(pa220_host_getenv("gatewayip") == NULL);
+	WEC(!strstr(body, "gatewayip="));
+	WEC(!strstr(body, "=\n"));
 
 	/* we-2: POST /env/set bootcmd answers "ok" and persists. */
 	we_connect(50001, 2000);

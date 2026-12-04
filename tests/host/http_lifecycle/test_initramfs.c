@@ -191,6 +191,52 @@ static u32 ir_build_octeon(u8 *out, u32 payload_len)
  return total;
 }
 
+/* v28c: minimal ELF64 kernel image (one PT_LOAD).  big_mips=1 builds
+ * the OpenWrt initramfs-kernel shape (ELFDATA2MSB, EM_MIPS); 0 builds
+ * a little-endian x86-64 ELF that must be refused. */
+static void ir_be16(u8 *p, u16 v) { p[0]=(u8)(v>>8); p[1]=(u8)v; }
+static void ir_be32(u8 *p, u32 v) { ir_be16(p, (u16)(v>>16)); ir_be16(p+2, (u16)v); }
+static void ir_be64(u8 *p, u32 hi, u32 lo) { ir_be32(p, hi); ir_be32(p+4, lo); }
+static void ir_le16(u8 *p, u16 v) { p[0]=(u8)v; p[1]=(u8)(v>>8); }
+static void ir_le32(u8 *p, u32 v) { ir_le16(p, (u16)v); ir_le16(p+2, (u16)(v>>16)); }
+static u32 ir_build_elf64(u8 *out, u32 payload_len, int big_mips)
+{
+ u32 total = 64 + 56 + payload_len, i;
+
+ memset(out, 0, 120);
+ out[0] = 0x7f; out[1] = 'E'; out[2] = 'L'; out[3] = 'F';
+ out[4] = 2;                    /* ELFCLASS64 */
+ out[5] = big_mips ? 2 : 1;     /* data encoding */
+ out[6] = 1;                    /* EV_CURRENT */
+ if (big_mips) {
+  ir_be16(out + 16, 2);         /* ET_EXEC */
+  ir_be16(out + 18, 8);         /* EM_MIPS */
+  ir_be32(out + 20, 1);
+  ir_be64(out + 24, 0xffffffffu, 0x80100000u); /* entry */
+  ir_be64(out + 32, 0, 64);     /* phoff */
+  ir_be16(out + 52, 64); ir_be16(out + 54, 56); ir_be16(out + 56, 1);
+  ir_be16(out + 58, 64);
+  ir_be32(out + 64, 1);         /* PT_LOAD */
+  ir_be32(out + 68, 7);
+  ir_be64(out + 72, 0, 120);    /* p_offset */
+  ir_be64(out + 80, 0xffffffffu, 0x80100000u);
+  ir_be64(out + 88, 0xffffffffu, 0x80100000u);
+  ir_be64(out + 96, 0, payload_len);
+  ir_be64(out + 104, 0, payload_len);
+ } else {
+  ir_le16(out + 16, 2); ir_le16(out + 18, 62); ir_le32(out + 20, 1);
+  out[32] = 64;                 /* phoff */
+  ir_le16(out + 52, 64); ir_le16(out + 54, 56); ir_le16(out + 56, 1);
+  ir_le16(out + 58, 64);
+  ir_le32(out + 64, 1); ir_le32(out + 68, 7);
+  out[72] = 120;                /* p_offset */
+  ir_le32(out + 96, payload_len); ir_le32(out + 104, payload_len);
+ }
+ for (i = 0; i < payload_len; i++)
+  out[120 + i] = (u8)(i * 7u + 1u);
+ return total;
+}
+
 /* ---- exchange plumbing (same pacing as test_uboot) ---- */
 
 static u32 ir_seq;
@@ -367,7 +413,9 @@ int main(void)
  IRC(strstr(ir_cmd, "bootoctlinux") != NULL);
  IRC(strstr(ir_cmd, "numcores=4") != NULL);
  IRC(strstr(ir_cmd, "mem=0") != NULL);
- IRC(strncmp(ir_cmd, "0x", 2) == 0); /* load addr hex literal */
+ /* v28c: the device-verified shape "bootoctlinux <addr> ..." -- the
+  * command name first, then the load address hex literal. */
+ IRC(strncmp(ir_cmd, "bootoctlinux 0x", 15) == 0);
  /* ir-3: the boot latches once — a second /result drain does not re-fire. */
  {
   unsigned before = ir_cmd_count;
@@ -442,6 +490,37 @@ int main(void)
   pa220_web_service(pa220_web_progress_ms);
   IRC(ir_cmd_count >= before + 2);
   IRC(strstr(ir_cmd, "bootoctlinux") != NULL);
+ }
+
+ /* ir-8 (v28c): the OpenWrt initramfs-kernel is a big-endian MIPS
+  * ELF64 -- the payload bootoctlinux actually loads.  /result arms it
+  * and the boot fires with "bootoctlinux 0x<addr> numcores=4 ...". */
+ {
+  unsigned before = ir_cmd_count;
+
+  total = ir_build_elf64(image, 4096, 1);
+  if (ir_upload("ir-upload-elf", "initramfs", image, total)) return 1;
+  IRC(ir_contains("\"status\":\"success\""));
+  IRC(ir_contains("\"type\":\"elf\""));
+  IRC(ir_cmd_count == before);
+  if (ir_post_form("ir-result-elf", "/result")) return 1;
+  IRC(ir_contains("\"status\":\"success\""));
+  IRC(ir_contains("\"reboot\":true"));
+  IRC(ir_cmd_count == before + 1);
+  IRC(strncmp(ir_cmd, "bootoctlinux 0x", 15) == 0);
+  IRC(strstr(ir_cmd, " numcores=4 endbootargs mem=0") != NULL);
+ }
+ /* ir-9 (v28c): a little-endian / non-MIPS ELF is still refused. */
+ {
+  unsigned before = ir_cmd_count;
+
+  total = ir_build_elf64(image, 4096, 0);
+  if (ir_upload("ir-upload-elf-x86", "initramfs", image, total)) return 1;
+  IRC(ir_contains("\"status\":\"success\""));
+  if (ir_post_form("ir-result-elf-x86", "/result")) return 1;
+  IRC(ir_contains("\"status\":\"fail\""));
+  IRC(ir_contains("not an initramfs"));
+  IRC(ir_cmd_count == before);
  }
 
  fprintf(stderr, "initramfs checks: %u, failures: %u\n", ir_checks,

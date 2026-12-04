@@ -552,7 +552,10 @@ static u32 pa220_web_json_string(char *buf, u32 cap, u32 n, const char *s)
 			buf[n++] = '\\';
 			buf[n++] = (char)c;
 		} else if (c < 0x20) {
-			n += pa220_web_json_append(buf, cap, n, "\\u%04x", c);
+			/* v28c: json_append returns the new offset, not
+			 * the byte count ("n +=" doubled n and corrupted
+			 * every string holding a control character). */
+			n = pa220_web_json_append(buf, cap, n, "\\u%04x", c);
 		} else {
 			buf[n++] = (char)c;
 		}
@@ -1134,6 +1137,13 @@ static int pa220_web_build_uboot_apply(void)
 		pa220_web_uboot_final_crc = crc;
 		pa220_web_uboot_armed = 0; /* one armed plan, one window */
 		printf("[web] uboot window verified crc=%08x\n", total_crc);
+		if (pa220_web_apply_reboot) {
+			pa220_web_apply_reboot = 0;
+			pa220_web_reboot_pending = 1;
+			pa220_web_reboot_deadline = 0;
+			puts("[web] auto_reboot: reset follows once the "
+			     "apply response drains\n");
+		}
 	}
 	pa220_web_uboot_off = off + chunk;
 	n = pa220_web_json_append(pa220_web_json_buf,
@@ -1583,17 +1593,27 @@ static int pa220_web_build_initramfs_result(void)
 	    !pa220_web_install_bytes)
 		return pa220_web_build_fail_json("unknown",
 						 "no validated upload in RAM");
+	/* v28c: bootoctlinux is the OCTEON ELF loader, so the OpenWrt
+	 * initramfs-kernel (ELF64, big-endian MIPS -- the image this
+	 * project ships in artifacts/pa220/os-images/) is the primary
+	 * payload; gzip/cpio stay accepted for the existing contract. */
 	if (pa220_image_parse((const uint8_t *)pa220_web_install_base,
 			      (uint64_t)pa220_web_install_bytes, &image) ||
-	    image.format != PA220_IMAGE_INITRAMFS)
+	    !(image.format == PA220_IMAGE_INITRAMFS ||
+	      ((image.format == PA220_IMAGE_ELF64 ||
+		image.format == PA220_IMAGE_ELF32) &&
+	       image.architecture_compatible)))
 		return pa220_web_build_fail_json("unknown",
 						 "uploaded image is not an initramfs");
-	/* Arm the RAM boot: bootoctlinux on the image's load address with the
- * PA-220 boot parameters (K8 device-verified authoritative RAM boot). */
+	/* Arm the RAM boot with the device-verified command shape
+	 * "bootoctlinux <addr> numcores=4 endbootargs mem=0" (K8 RAM boot
+	 * milestone).  v28c: the command name comes first -- the old
+	 * "<addr> bootoctlinux ..." string was not a runnable command. */
+	strcpy(pa220_web_boot_cmd, "bootoctlinux ");
 	pa220_web_addr_hex((unsigned long)pa220_web_install_base,
-		       pa220_web_boot_cmd, sizeof(pa220_web_boot_cmd));
-	strncat(pa220_web_boot_cmd, " bootoctlinux ",
-		sizeof(pa220_web_boot_cmd) - strlen(pa220_web_boot_cmd) - 1);
+			   pa220_web_boot_cmd + strlen(pa220_web_boot_cmd),
+			   sizeof(pa220_web_boot_cmd) -
+			   strlen(pa220_web_boot_cmd));
 	strncat(pa220_web_boot_cmd, " numcores=4 endbootargs mem=0",
 		sizeof(pa220_web_boot_cmd) - strlen(pa220_web_boot_cmd) - 1);
 	pa220_web_boot_pending = 1;
@@ -1691,8 +1711,14 @@ static int pa220_web_build_result_response(void)
 	/* K7.5(C): a bootloader image upgrades the SPI custom window, not
 	 * the eMMC firmware partitions.  Build the U-Boot plan and arm the
 	 * chunked apply instead of the eMMC planner. */
-	if (image.format == PA220_IMAGE_OCTEON_BOOTLOADER)
+	if (image.format == PA220_IMAGE_OCTEON_BOOTLOADER) {
+		/* v28c: "Update & Reboot" on the U-Boot page -- the reset
+		 * fires once the final /uboot/apply chunk verifies (same
+		 * contract as the eMMC writer), never at /result. */
+		pa220_web_apply_reboot =
+		    (u8)(!strcmp(fields.auto_reboot, "true"));
 		return pa220_web_build_uboot_result(&image);
+	}
 	if (!pa220_web_manifest_approved(&manifest))
 		return pa220_web_build_fail_json("unknown",
 						 "no approved install manifest");
@@ -2954,7 +2980,11 @@ static int pa220_web_env_allowed(const char *name)
 }
 
 /* GET /env/list: printenv-style lines over the editable set -- the
- * frozen uBootKit main.js parses exactly this shape. */
+ * frozen uBootKit main.js parses exactly this shape.  v28c: like the
+ * upstream printenv list, only variables that are actually set are
+ * listed.  Listing unset names as empty rows made the page's Add
+ * button refuse every editable name ("already exists") and its Delete
+ * button fail with "variable is not set". */
 static int pa220_web_build_env_list(void)
 {
 	static char body[1600];
@@ -2969,9 +2999,6 @@ static int pa220_web_build_env_list(void)
 			n += (u32)snprintf(body + n, sizeof(body) - n,
 					   "%s=%s\n",
 					   pa220_web_env_allowlist[i], v);
-		else
-			n += (u32)snprintf(body + n, sizeof(body) - n,
-					   "%s=\n", pa220_web_env_allowlist[i]);
 	}
 	return pa220_web_build_buffered_response(&pa220_web_parser.request,
 						 200, "text/plain",
@@ -3485,29 +3512,50 @@ static int pa220_web_build_mac_set(void)
  *   POST /webterm/upload  -> field file, body = file info (text/plain)
  */
 
+/* v28c: dedicated buffer + escaped usage.  The shared 4 KiB JSON
+ * buffer silently truncated the list (the board registers well over a
+ * hundred commands) and unescaped usage strings could break the JSON;
+ * either way main.js's response.json() threw and the web terminal
+ * answered "unknown command!" to everything.  An entry that does not
+ * fit is dropped whole, so the reply is always valid JSON. */
+static char pa220_web_cmdlist_buf[16384];
 static int pa220_web_build_webterm_cmdlist(void)
 {
 	cmd_tbl_t *cmd_start = ll_entry_start(cmd_tbl_t, cmd);
 	const int cmd_items = ll_entry_count(cmd_tbl_t, cmd);
-	u32 n = 0;
-	int i;
+	const u32 cap = (u32)sizeof(pa220_web_cmdlist_buf);
+	char *buf = pa220_web_cmdlist_buf;
+	u32 n, mark;
+	int i, listed = 0, dropped = 0;
 
-	n = pa220_web_json_append(pa220_web_json_buf,
-				  sizeof(pa220_web_json_buf), n,
-				  "{\"cmdlist\":[");
+	n = pa220_web_json_append(buf, cap, 0, "{\"cmdlist\":[");
 	for (i = 0; i < cmd_items; i++) {
-		n = pa220_web_json_append(pa220_web_json_buf,
-					  sizeof(pa220_web_json_buf), n,
-					  "%s{\"name\":\"%s\",\"usage\":\"%s\"}",
-					  i ? "," : "",
-					  cmd_start[i].name,
-					  cmd_start[i].usage ? cmd_start[i].usage : "");
+		mark = n;
+		n = pa220_web_json_append(buf, cap, n, "%s{\"name\":",
+					  listed ? "," : "");
+		n = pa220_web_json_string(buf, cap, n, cmd_start[i].name ?
+					  cmd_start[i].name : "");
+		n = pa220_web_json_append(buf, cap, n, ",\"usage\":");
+		n = pa220_web_json_string(buf, cap, n, cmd_start[i].usage ?
+					  cmd_start[i].usage : "");
+		n = pa220_web_json_append(buf, cap, n, "}");
+		/* json_string stops 6 bytes short of cap when it runs
+		 * out of room, so any clipped field leaves n within 16 of
+		 * cap: drop the entry and keep room for the closing "]}". */
+		if (n + 16 >= cap) {
+			n = mark;
+			dropped++;
+			continue;
+		}
+		listed++;
 	}
-	n = pa220_web_json_append(pa220_web_json_buf,
-				  sizeof(pa220_web_json_buf), n, "]}");
+	n = pa220_web_json_append(buf, cap, n, "]}");
+	if (dropped)
+		printf("[web] webterm cmdlist: %d of %d commands dropped "
+		       "(buffer full)\n", dropped, cmd_items);
 	return pa220_web_build_buffered_response(&pa220_web_parser.request,
-						  200, "application/json",
-						  pa220_web_json_buf, n);
+						 200, "application/json",
+						 buf, n);
 }
 
 #define PA220_WEB_WEBTERM_OUT_MAX 16666
@@ -3906,6 +3954,11 @@ static int pa220_web_build_request_response(void)
 	 * (asset serving must never widen the method surface). */
 	if (pa220_web_method_get_or_head(q)) {
 		asset = pa220_fsdata_find(q->uri, uri_len);
+		/* v28c: upstream serves the overview page under both "/"
+		 * and "/index.html" (main.js maps both to sysinfo). */
+		if (!asset && uri_len == 11 &&
+		    !memcmp(q->uri, "/index.html", 11))
+			asset = pa220_fsdata_find("/", 1);
 		if (asset)
 			return pa220_web_build_asset_response(q, asset, 200);
 	}

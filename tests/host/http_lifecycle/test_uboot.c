@@ -249,6 +249,9 @@ static int ub_contains(const char *needle)
  return contains_bytes(response_capture, response_capture_len, needle);
 }
 
+/* v28c: the auto_reboot form value posted by ub_post_form. */
+static const char *ub_auto_reboot = "false";
+
 static u32 ub_build_form(const char *confirm, const char *offset)
 {
  u32 n = 0;
@@ -256,7 +259,7 @@ static u32 ub_build_form(const char *confirm, const char *offset)
  n += (u32)sprintf((char *)ub_body + n,
                    "--7f3b9e2a\r\n"
                    "Content-Disposition: form-data; name=\"auto_reboot\"\r\n"
-                   "\r\nfalse\r\n");
+                   "\r\n%s\r\n", ub_auto_reboot);
  if (confirm)
   n += (u32)sprintf((char *)ub_body + n,
                     "--7f3b9e2a\r\n"
@@ -486,6 +489,41 @@ int main(void)
   UBC(ub_contains("\"done\":1"));
   UBC(ub_contains("\"verified\":1"));
   UBC(memcmp(flash_image + 0x250000, small, total) == 0);
+ }
+
+ /* ub-11b (v28c): "Update & Reboot" on the U-Boot page.  auto_reboot
+  * =true at /result must not reset (the plan is only armed), nor may an
+  * intermediate chunk; the reset fires exactly once after the final
+  * chunk verifies.  auto_reboot=false (ub-8/ub-11 above) never resets. */
+ {
+  int resets_before = do_reset_stub_count;
+
+  UBC(do_reset_stub_count == resets_before);
+  payload_len = 0x11000;
+  total = ub_build_octeon(image, payload_len);
+  if (ub_upload("ub-upload-reboot", image, total)) return 1;
+  UBC(ub_contains("\"status\":\"success\""));
+  ub_auto_reboot = "true";
+  if (ub_post_form("ub-result-reboot", "/result", NULL, NULL)) return 1;
+  ub_auto_reboot = "false";
+  UBC(ub_contains("\"mode\":\"uboot\""));
+  UBC(do_reset_stub_count == resets_before); /* /result only arms */
+  UBC(ub_take_token(token, sizeof(token)));
+  if (ub_post_form("ub-apply-reboot-0", "/uboot/apply", token, "0x0"))
+   return 1;
+  UBC(ub_contains("\"done\":0"));
+  UBC(do_reset_stub_count == resets_before); /* not before the end */
+  if (ub_post_form("ub-apply-reboot-1", "/uboot/apply", token, "0x10000"))
+   return 1;
+  UBC(ub_contains("\"done\":1"));
+  UBC(ub_contains("\"verified\":1"));
+  UBC(memcmp(flash_image + 0x250000, image, total) == 0);
+  UBC(do_reset_stub_count == resets_before + 1); /* after verify */
+  /* the done-replay must not reset a second time */
+  if (ub_post_form("ub-apply-reboot-replay", "/uboot/apply", token, "0x0"))
+   return 1;
+  UBC(ub_contains("\"done\":1"));
+  UBC(do_reset_stub_count == resets_before + 1);
  }
 
  /* ub-12: reboot contract — GET is 405, POST answers 200 and fires the

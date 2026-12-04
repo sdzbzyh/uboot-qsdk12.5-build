@@ -1991,17 +1991,13 @@ class FileUploadComponent {
         const hintStart = action + '.hint.in_progress';
         const titleDone = action + '.title.done';
         const hintDone = action + '.hint.done';
+        const hintContinue = 'flashing.hint.continue';
 
         this.setTitleAndHint(titleStart, hintStart);
         this.showElementAndHideOthers('loadingSpinner');
 
         const formData = new FormData();
         formData.append('auto_reboot', autoRebootAfterSuccess ? 'true' : 'false');
-        // K8.5 installer options: the firmware page's target selector
-        // (absent/empty = the server default partition).
-        const installTargetEl = document.getElementById('installTarget');
-        if (installTargetEl && installTargetEl.value)
-            formData.append('target', installTargetEl.value);
 
         const xhr = new XMLHttpRequest();
 
@@ -2020,18 +2016,7 @@ class FileUploadComponent {
 
                     switch (response.status) {
                         case 'success':
-                            /* K8 v25: /result only ARMS the write plan --
-                             * the image reaches flash in the apply phase
-                             * (the chunk loop below) and the device
-                             * reboots only after the final chunk verifies.
-                             * Claiming the done state here is exactly the
-                             * fake completion the v24 device session
-                             * flagged: the page said "updated" while 370
-                             * apply calls were still running.  The
-                             * in-progress presentation stays until the
-                             * apply panel reports done=1/verified=1 or the
-                             * device reboots underneath us. */
-                            this.setTitleAndHint(titleStart, hintStart);
+                            this.setTitleAndHint(titleDone, response.info.reboot ? hintDone : hintContinue);
                             this.showSuccess('result', response.info);
                             break;
                         case 'fail':
@@ -7419,15 +7404,6 @@ const I18N = (() => {
             "uboot.hint": t.en.updateHint("U-Boot (bootloader)"),
             "uboot.warn.1": t.en.warnChoose("U-Boot image"),
             "uboot.warn.2": t.en.warnDanger("U-Boot"),
-            "uboot.apply.token": "Confirm token",
-            "uboot.apply.start": "Start writing",
-            "uboot.apply.busy": "An apply is already running - wait for it to finish",
-            "uboot.apply.not_armed": "No armed install plan: upload the firmware and press Continue to build one",
-            "uboot.apply.ready": "Plan armed — window",
-            "uboot.apply.done": "U-Boot written and verified. Reboot to load it.",
-            "uboot.apply.fail": "Apply failed:",
-            "uboot.apply.retry": "Connection hiccup — retrying:",
-            "uboot.apply.confirm_mismatch": "token does not match the plan",
             "art.title": "ART UPDATE",
             "art.hint": t.en.updateHint("ART (Atheros Radio Test)"),
             "art.warn.1": "ART has no fixed magic number, so its file type will be recognized as Unknown.",
@@ -7681,10 +7657,10 @@ const I18N = (() => {
             "initramfs.warn.2": t.en.warnChoose("Initramfs image"),
             "flashing.title.in_progress": "UPDATE IN PROGRESS",
             "flashing.hint.in_progress": "File uploaded successfully! Update is in progress, please wait patiently.<br>Update time depends on image size and may take up to a few minutes.",
-            "flashing.title.done": "WRITE COMPLETE",
-            "flashing.hint.done": "The image was written and verified. The device is rebooting...",
-            "flashing.hint.continue": "Image received; the write is in progress.",
-            "flashing.msg.continue": "The write has started: the image is being programmed to the target partition and the device reboots automatically once it verifies. Keep power and network connected and do not reload this page.",
+            "flashing.title.done": "UPDATE COMPLETED",
+            "flashing.hint.done": "Your device was successfully updated! Now rebooting...",
+            "flashing.hint.continue": "Your device was successfully updated!",
+            "flashing.msg.continue": "You are currently still in U-Boot Web recovery mode. Please continue with other operations or manually restart your device.",
             "booting.title.in_progress": "BOOTING INITRAMFS",
             "booting.hint.in_progress": "Your file was successfully uploaded! Booting is in progress, please wait...<br>This page may be in not responding status for a short time.",
             "booting.title.done": "BOOT SUCCESS",
@@ -7768,15 +7744,6 @@ const I18N = (() => {
             "uboot.hint": t["zh-cn"].updateHint("U-Boot（引导程序）"),
             "uboot.warn.1": t["zh-cn"].warnChoose("U-Boot"),
             "uboot.warn.2": t["zh-cn"].warnDanger("U-Boot "),
-            "uboot.apply.token": "确认令牌",
-            "uboot.apply.start": "开始写入",
-            "uboot.apply.busy": "正在写入中，请等待完成",
-            "uboot.apply.not_armed": "当前没有已武装的写入计划：请先上传固件并点【继续】生成计划",
-            "uboot.apply.ready": "计划已就绪 —— 写入窗口",
-            "uboot.apply.done": "U-Boot 已写入并校验通过，重启后生效。",
-            "uboot.apply.fail": "写入失败：",
-            "uboot.apply.retry": "连接中断——正在重试：",
-            "uboot.apply.confirm_mismatch": "令牌与计划不一致",
             "art.title": "ART 更新",
             "art.hint": t["zh-cn"].updateHint("无线芯片频率校准数据 ART (Atheros Radio Test)"),
             "art.warn.1": "ART 无固定魔数，故其文件类型会被识别为 Unknown。",
@@ -8030,10 +7997,10 @@ const I18N = (() => {
             "initramfs.warn.2": t["zh-cn"].warnChoose("内存固件"),
             "flashing.title.in_progress": "正在刷写",
             "flashing.hint.in_progress": "文件上传成功！正在执行刷写，请耐心等待。<br>刷写时间取决于镜像大小，可能需要几分钟。",
-            "flashing.title.done": "写入完成",
-            "flashing.hint.done": "镜像已写入并校验通过，设备正在重启…",
-            "flashing.hint.continue": "镜像已接收，正在写入。",
-            "flashing.msg.continue": "写入已开始：镜像正在写入目标分区，校验通过后将自动重启。请保持电源与网络连接，勿刷新本页面。",
+            "flashing.title.done": "刷写完成",
+            "flashing.hint.done": "设备已成功更新！正在重启…",
+            "flashing.hint.continue": "设备已成功更新！",
+            "flashing.msg.continue": "当前仍处于 U-Boot Web 恢复模式，请继续执行其他操作或手动重启设备。",
             "booting.title.in_progress": "正在启动内存固件",
             "booting.hint.in_progress": "文件上传成功！正在启动，请稍候…<br>该页面短时间可能显示无响应，这是正常现象。",
             "booting.title.done": "启动成功",

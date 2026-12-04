@@ -3,10 +3,82 @@
  * connection.  The EEPROM TLV writer and the command runner are host
  * stubs; the contracts under test are the JSON/text response shapes and
  * the gd->arch.mac_desc RAM refresh. */
+/* v28c: feed /webterm/cmdlist a fake command table (the board
+ * registers well over a hundred commands; usage strings carry quotes). */
+struct cmd_tbl_s;
+extern struct cmd_tbl_s *wm_cmd_table;
+extern int wm_cmd_count;
+#define ll_entry_start(_type, _list) ((_type *)(void *)wm_cmd_table)
+#define ll_entry_count(_type, _list) (wm_cmd_count)
 #define main foreground_original_main
 #include "test_foreground.c"
 #undef main
 #include "../../../u-boot/common/cmd_pa220_web.c"
+
+struct cmd_tbl_s *wm_cmd_table;
+int wm_cmd_count;
+#define WM_CMDS 400
+static cmd_tbl_t wm_cmds[WM_CMDS];
+static char wm_cmd_names[WM_CMDS][16];
+static char wm_cmdlist_body[24 * 1024];
+
+static void wm_fill_cmds(void)
+{
+	int i;
+
+	for (i = 0; i < WM_CMDS; i++) {
+		snprintf(wm_cmd_names[i], sizeof(wm_cmd_names[i]), "cmd%03d", i);
+		wm_cmds[i].name = wm_cmd_names[i];
+		wm_cmds[i].cmd = NULL;
+		wm_cmds[i].usage = (i % 3) ? "print \"quoted\" text \\ with a\ttab" :
+			"boot application image from memory\n";
+	}
+	wm_cmd_table = (struct cmd_tbl_s *)wm_cmds;
+}
+
+/* Minimal JSON shape check: strings closed, escapes legal, no raw
+ * control bytes inside strings, brackets balanced to zero at the end. */
+static int wm_json_valid(const char *s, u32 n)
+{
+	u32 i;
+	int depth = 0, in_str = 0;
+
+	for (i = 0; i < n; i++) {
+		unsigned char c = (unsigned char)s[i];
+
+		if (in_str) {
+			if (c < 0x20)
+				return 0;
+			if (c == '\\') {
+				if (++i >= n || !strchr("\"\\/bfnrtu", s[i]))
+					return 0;
+			} else if (c == '"') {
+				in_str = 0;
+			}
+			continue;
+		}
+		if (c == '"')
+			in_str = 1;
+		else if (c == '{' || c == '[')
+			depth++;
+		else if (c == '}' || c == ']') {
+			if (--depth < 0)
+				return 0;
+		}
+	}
+	return !in_str && depth == 0 && n > 0;
+}
+
+static int wm_count(const char *s, u32 n, const char *needle)
+{
+	u32 i, k = (u32)strlen(needle);
+	int c = 0;
+
+	for (i = 0; i + k <= n; i++)
+		if (!memcmp(s + i, needle, k))
+			c++;
+	return c;
+}
 
 static unsigned wm_checks, wm_failures;
 #define WMC(x) do { wm_checks++; if (!(x)) { wm_failures++; \
@@ -149,6 +221,40 @@ int main(void)
 	wm_head(head, sizeof(head), "GET", "/webterm/cmdlist", 0);
 	wm_request(60003, 4000, head, NULL, body, sizeof(body));
 	WMC(strstr(body, "\"cmdlist\":[") != NULL);
+
+	/* wm-4b (v28c): a 40-command table lists every command, usage
+	 * strings JSON-escaped (quotes, backslash, tab, newline). */
+	wm_fill_cmds();
+	wm_cmd_count = 40;
+	wm_connect(60013, 4100);
+	wm_head(head, sizeof(head), "GET", "/webterm/cmdlist", 0);
+	wm_request(60013, 4100, head, NULL, wm_cmdlist_body,
+		   sizeof(wm_cmdlist_body));
+	WMC(wm_json_valid(wm_cmdlist_body, (u32)strlen(wm_cmdlist_body)));
+	WMC(wm_count(wm_cmdlist_body, (u32)strlen(wm_cmdlist_body),
+		     "{\"name\":") == 40);
+	WMC(strstr(wm_cmdlist_body, "\\\"quoted\\\"") != NULL);
+	WMC(strstr(wm_cmdlist_body, "memory\\u000a") != NULL);
+
+	/* wm-4c (v28c): a table larger than the buffer (400 commands) is
+	 * still valid JSON -- overflowing entries are dropped whole; the
+	 * old shared 4 KiB buffer truncated mid-string, so main.js's
+	 * response.json() threw and every command was "unknown". */
+	wm_cmd_count = WM_CMDS;
+	wm_connect(60014, 4200);
+	wm_head(head, sizeof(head), "GET", "/webterm/cmdlist", 0);
+	wm_request(60014, 4200, head, NULL, wm_cmdlist_body,
+		   sizeof(wm_cmdlist_body));
+	{
+		u32 bl = (u32)strlen(wm_cmdlist_body);
+		int listed = wm_count(wm_cmdlist_body, bl, "{\"name\":");
+
+		WMC(wm_json_valid(wm_cmdlist_body, bl));
+		WMC(bl > 4096);              /* beyond the old shared buffer */
+		WMC(listed >= 150 && listed < WM_CMDS);
+		WMC(bl >= 2 && !memcmp(wm_cmdlist_body + bl - 2, "]}", 2));
+	}
+	wm_cmd_count = 0;
 
 	/* wm-5 (v27): POST /webterm/exec runs the command (stub) and
 	 * answers 200 text (empty output under the host stub). */

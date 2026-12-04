@@ -43,6 +43,9 @@ ASSET_MAP = {
     "404.html": ("/404.html", "text/html; charset=utf-8", True),
     "style.css": ("/style.css", "text/css; charset=utf-8", True),
     "main.js": ("/main.js", "application/javascript", True),
+    # v28c: PA-220 plan -> token -> apply -> read-back driver for the
+    # firmware/uboot upload cards (wraps FileUploadComponent).
+    "apply.js": ("/apply.js", "application/javascript", True),
 }
 HEADER_SENTINEL = "PA220_FSDATA_GENERATED_V1"
 
