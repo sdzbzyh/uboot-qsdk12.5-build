@@ -874,9 +874,13 @@ uboot-sim PASS（armed 后 24/24 块自动开写、0 空 0 错、
 `bar_circle=YES`、`confirm_input=removed`），mmc 仿真走通（142 次
 apply）。
 
-**发布**：CI 构建需先合并 PR #1（将 pa220-p5-2c-octeon.yml 引入
+**发布**：~~CI 构建需先合并 PR #1（将 pa220-p5-2c-octeon.yml 引入
 main，解决 workflow_dispatch 422——该 workflow 只在 arena 分支，
 GitHub 只为默认分支上的 workflow 注册触发器）。合并后对 arena 分支
-workflow_dispatch 触发构建与 BIN 发布，谱系回填后更新本节。
+workflow_dispatch 触发构建与 BIN 发布，谱系回填后更新本节。~~
+
+> 2026-12-04 更正：上面这段已过时。现行规则是**不合并 PR #1**；构建用
+> `gh workflow run pa220-p5-2c-octeon.yml -R sdzbzyh/uboot-qsdk12.5-build --ref <分支>`
+> 直接触发（见根目录 AGENTS.md「分支与发布」）。
 
 v27 未单独构建，随 c82f981e 在 run 47287839435 中首次构建（固件 ef321026）。

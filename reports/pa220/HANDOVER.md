@@ -1,7 +1,7 @@
 # PA-220 U-Boot Web 升级（K8）交接文档
 
-- 日期：2026-12-03（v26 发布日；v25 设备复测裁定“只修好了 network”后两缺陷再修）
-- 分支：`arena/c9552be4-uboot-qsdk12-5-build`（基线 `feature/pa220-ubootkit-web` @ 473a1a9c）
+- 日期：2026-12-03 起草（v26 发布日）；2026-12-04 同步。当前状态见 reports/pa220/K8/ 下最新的 RESUME 接续文档
+- 主线：`arena/c9552be4-uboot-qsdk12-5-build`（基线 `feature/pa220-ubootkit-web` @ 473a1a9c）。各会话只推送自己的 `arena/<id>` 分支，由用户快进同步到主线（见根目录 AGENTS.md）
 - 本文档读者：接手 PA-220 U-Boot Web 升级（uBootKit 一键装机）的工程师/代理
 - 真源参考：uBootKit 上游 `chenxin527/uboot-qsdk12.5-build`（fsdata/env 模型与冻结前端 main.js 的语义基准）
 - 详细逐版本日志：`reports/pa220/K8/IMPLEMENTATION.md`（本文是其浓缩+导航）
@@ -320,9 +320,10 @@ bootoctlinux 0x21000000 numcores=4 endbootargs mem=0
 4. ~~**U-Boot 页 web 升级**~~ → **已完成（v26b 设备复测：armed→verified，crc 050ecafa，见 §7.1）**（`/uboot/plan`→`/uboot/apply`，写 SPI custom 区）：
    v26b 已修根因（ensureApplyPanel 重建被 main.js 销毁的面板 + token 前置落位 +
    空 token 守卫 + 页面版本标记，§4d）+ v25 幂等 replay + guard 刷窗；
-   armed→verified 需**新 BIN** 设备走通一次；串口判据 `uboot apply: recv …` /
-   `uboot window verified crc=…`；成功后 `sf read 0x20010000 0x250000 <len>` + crc32 对账。
-   **烧前务必硬刷新页面（Ctrl+F5）**，确认计划行含 `[page v26b]`。
+   armed→verified 已由 v26b 设备走通（v26b.txt：24 块、`uboot window verified crc=050ecafa`）。
+   以后复测的串口判据仍是 `uboot apply: recv …` / `uboot window verified crc=…`，成功后
+   `sf read 0x20010000 0x250000 <len>` + crc32 对账。烧新 BIN 后先硬刷新页面（Ctrl+F5）；
+   v27 起计划行不再带 `[page …]` 版本标记（PAGE_VERSION 已随自定义升级功能删除）。
 5. **env 编辑页面**：~~未做~~ → **代码已实现**（main.js envManager + 7 个 /env/* 端点，WEBENV 套件覆盖），设备端随 v25 复测确认即可。
 6. **装机选项收尾**：installTarget 选择器已 populated；"是否重分区"分支的服务端实现（repartition 字段已在 /result 契约里，`"repartition":null` 现值=不重分区）需设备验证。
 7. K9 发布报告（K8 关闭判据见 IMPLEMENTATION.md 末尾）。
