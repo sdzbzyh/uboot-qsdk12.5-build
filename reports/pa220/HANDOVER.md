@@ -17,7 +17,7 @@
   `mmc read 0x21000000 0x7A21c0 0x17138 && bootoctlinux 0x21000000 numcores=4 endbootargs mem=0`
   （0x7A21C0 = 8004032 = part3 起点；0x17138 = 94520 扇区 = 48,394,104 B）
 - 网页刷写流程（v28c）：firmware / uboot / initramfs 页是 uBootKit 原版空壳，`apply.js` 在原版卡片内完成 plan → 令牌 → apply → 回读，用圆形进度。**写入只由用户点击触发**（v24–v27 的“轮询到 armed 就自动开写”和卡片外的面板都已删除）。
-- 下一步：P3（重分区与目标分区），设计见 `reports/pa220/K9/REPARTITION-DESIGN.md`。
+- P3（重分区与目标分区）：**代码完成（P3-1~P3-5），未构建、未上设备**，等用户同意后构建。设计、实现和设备测试清单见 `reports/pa220/K9/REPARTITION-DESIGN.md`。之后是 R 阶段（整盘写回 + 读写速度优化，同文 §8）。
 - 本文 §4–§6 是 v24–v26 的历史分析，涉及 firmware.html 内联脚本、ensureApplyPanel、browser-sim 的内容都已过时，仅作背景。
 
 **一句话背景**：PA-220 的 OEM U-Boot 需要换成带 web 升级服务的自研 U-Boot。
@@ -35,7 +35,7 @@
 | 分区 | 起 LBA | 扇区数 | 类型 | 出厂文件系统 / 用途 |
 |---|---|---|---|---|
 | p1 | 16 | 3,952 | 主 0x83 | ext2，1.9 MiB（OEM） |
-| p2 | 3,968 | 8,000,064 | 主 0x83 | ext3，PAN-OS sysroot0。**保持不动=回滚通道**，v28c 起 `/result` 拒绝任何与它重叠的目标 |
+| p2 | 3,968 | 8,000,064 | 主 0x83 | ext3，PAN-OS sysroot0。**保持不动=回滚通道**，v28c 起 `/result` 拒绝任何与它重叠的目标（P3 起：只要实时表里还有起点 3968 的分区；R3 整盘重分后解除） |
 | p3 | **8,004,032 (=0x7A21C0)** | 8,000,064 | 主 0x83 | 出厂 ext3 sysroot1；**现在存放 web 写入的 OpenWrt 原始镜像**，web 安装默认目标 |
 | p4 | 16,004,096 | 41,798,656 | 扩展 0x05 | 到磁盘末尾 |
 | p5 | 16,004,112 | 24,000,048 | 逻辑 0x83 | ext3，11.4 GiB |
@@ -66,11 +66,11 @@
 | `u-boot/net/http_handler.c` | HTTP 层。v23 起全响应注入 `Cache-Control: no-store`；**第 719 行 `Connection: close` 硬编码=事实连接模型（每请求一连接），勿按 keep-alive 建模** |
 | `u-boot/net/http_handler.h` | `HTTP_HANDLER_HEADER_CAPACITY`=256（v23 由 192 扩容；**给响应加头必须复核容量**） |
 | `assets/pa220-fsdata/firmware.html`、`uboot.html`、`initramfs.html` | v28c 起是 uBootKit 原版空壳（只有 head + `<body onload='appInit("…")'>`），与上游 `upload_html_handler` 生成的页面一致 |
-| `assets/pa220-fsdata/apply.js` | v28c：包装 FileUploadComponent 的 `continue` / `showSuccess`；`/result` 返回已武装的 install 后，在原版卡片内跑 plan → 令牌 → apply（firmware：`/mmc/*`；uboot：`/uboot/*`），圆形进度，完成态用原版文案 |
+| `assets/pa220-fsdata/apply.js` | v28c：包装 FileUploadComponent 的 `continue` / `showSuccess`；`/result` 返回已武装的 install 后，在原版卡片内跑 plan → 令牌 → apply（firmware：`/mmc/*`；uboot：`/uboot/*`），圆形进度，完成态用原版文案。P3：firmware 页在 `#uploadSuccess` 内插入“安装选项”（目标分区、bootcmd、重新分区 → `/repart/plan`、`/repart/apply`），并给 `/result` 追加 `target`、`set_bootcmd` |
 | `assets/pa220-fsdata/main.js` | **冻结前端（UBootKit 原版）**，勿改（v28c 起 i18n 与 `continue()` 和上游逐字一致；剩余差异：侧边栏、reboot 用 POST、上传 status 0 重试一次、备份 partTypes 加 spi）。要点：`appInit('firmware')` → `FileUploadComponent.render()` → **`document.body.innerHTML` 整体重建**；`t()` 是全局函数可用；POST /upload(1973)、POST /result(2041) 由它发出 |
 | `u-boot/net/pa220_fsdata.c` | 由 `scripts/generate-pa220-fsdata.py` 从 assets 生成（gzip 存储）。**改 assets 后必须重新生成**，并记录输出 sha256 |
 | `tests/host/http_lifecycle/` | host 全套件：`bash run.sh`（EMMC/UBOOT/BACKUP/FSDATA/WEBENV/FOREGROUND/UPLOAD/TIME_WAIT…）；`run-service-sanitized.sh`、`run-timewait-sanitized.sh` 双 sanitized |
-| `tests/host/web-emu/` | v28c：真实后端 + 真实 socket 的模拟器（假 eMMC/SPI/env/MAC，出厂 8 分区），加 `audit/` 下的无头 Chromium 审查脚本（截图、完整刷写流程、逐个点按钮、和上游原版并排对比）。用法见目录 README。取代已删除的 `tests/host/browser-sim/`（v24 的 jsdom 回放） |
+| `tests/host/web-emu/` | v28c：真实后端 + 真实 socket 的模拟器（假 eMMC/SPI/env/MAC；P3 起 eMMC 上是真实出厂 MBR + EBR，由真实 `pa220_partition_scan` 解析，重分区后各页面看到的都是新表），加 `audit/` 下的无头 Chromium 审查脚本（截图、完整刷写流程、逐个点按钮、和上游原版并排对比）。用法见目录 README。取代已删除的 `tests/host/browser-sim/`（v24 的 jsdom 回放） |
 | `reports/pa220/K8/IMPLEMENTATION.md` | v8→v24 逐版本实现与证据日志 |
 | `reports/pa220/K8/evidence/` | 用户交付的取证：`192.168.1.1.har`(v19)、`_v20/_v21/_v22/_v23.har`、串口文本、`raw_spi_*.bin` SPI 全量 dump |
 | `artifacts/pa220/builds/latest/` | CI publish 推送的**可烧 BIN**（每版带 .sha256） |

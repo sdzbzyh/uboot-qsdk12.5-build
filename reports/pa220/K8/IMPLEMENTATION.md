@@ -934,3 +934,15 @@ v27 未单独构建，随 c82f981e 在 run 47287839435 中首次构建（固件 
 **验证**：本机 8 组测试全部通过（http-lifecycle 包括：UBOOT 92、initramfs 45、WEBENV 111、WEBTERM-MAC 67、FSDATA 73、ptable-reject 21、EMMC 73）。改动文件编译零警告（cli-hooks 那 6 条 missing-initializer 是原有的，来自它自己生成的测试代码）。在模拟器 + 无头 Chromium 上，中英文各跑了一遍完整流程，四种组合全部符合原版显示：U-Boot 更新、U-Boot 更新并重启（校验后复位 1 次）、固件更新（不复位）、固件更新并重启（校验后复位 1 次）。第 8–12 条之后又重跑了 8 组测试（UPLOAD 49/0），并在模拟器上复测：手工 POST 的 `target=2` / `mode=repartition` 被拒绝且 `/mmc/plan` 为 not_armed，默认目标仍为 p3（LBA 8004032，令牌 APPLY-5b58e78e）；浏览器跑固件更新并重启（中文）、U-Boot 更新（英文）均正常。initramfs 显示“启动成功”加转圈。fsdata 已重新生成，sha256 `34605c6c7d66022c…`。
 
 **发布**：CI run 47356050909 构建 `714082f2` 成功，发布提交 `23e53002`。可烧录 BIN：sha256 `55178e5301618d94a40711a6cc08de4bb58ab9c464561e53d995a3cc4006479f`，1,545,672 B，crc32 `01b7df6c`（本机复算，与 CI 主 annotation 一致；离 SPI 窗口上限还有 27,192 B）。BIN 中可以找到 v28c 新增的串口 / 错误字符串。设备未验证。
+
+## P3 —— 重分区与目标分区（2026-12-04，代码完成，未构建）
+
+设计与完整记录见 `reports/pa220/K9/REPARTITION-DESIGN.md`（r3）。要点：
+1. `POST /repart/plan`、`POST /repart/apply`：三种范围（R1 p3 之后 / R2 p2 之后 / R3 整盘从 LBA 2048，需 `allow_p2=1`）；新表叠加在实时盘上用 `pa220_partition_scan` 解析验证；令牌 `REPART-%08x`；EBR 从后往前写，LBA 0 最后写（提交点），逐扇区回读，写完重新扫描比对；GPT 只能走 R3 并清掉 LBA 1–33 和最后 33 扇区；同令牌重放只核对不重写。
+2. `/result`：`set_bootcmd`（仅 ELF，最后一块校验通过后、自动重启前执行 setenv + saveenv + 读回；`bootcmd_state` 回报）；part2 保护改为按实时表判断。
+3. 擦除修正：擦除终点向下对齐到 erase group 边界——以前终点未对齐时卡片会擦到下一个 group 边界，镜像接近占满分区时会擦掉下一个分区开头最多 1023 扇区。镜像内没有完整 group 时不擦除。
+4. `/api/storage`：新增 `p2_protected`、`image_sectors`、`image_bootable`。
+5. 页面：apply.js 在 firmware 卡片内渲染安装选项；main.js 未改。
+6. 测试：`test_repart.c`（78 项）；`test_emmc.c` 按新擦除规则更新并加 bootcmd 断言（77 项）；模拟器改为真实 MBR/EBR + group 擦除；`audit/repart.js` 中英文完整流程。
+7. 体积估计：MIPS64 约增加 18–20 KB（v28c 余量 27,192 B），未验证，以 CI 窗口检查为准。
+

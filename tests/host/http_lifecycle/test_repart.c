@@ -316,6 +316,8 @@ int main(void)
  RPC(part_is(3, PA220_PART_PRIMARY, 0x83, 8004032, 8000064));
  RPC(part_is(8, PA220_PART_LOGICAL, 0x83, 48008208, 9794544));
  RPC(pa220_web_factory_p2_present());
+ if (rp_post("GET", "/api/storage", "")) return 1;
+ RPC(rp_contains("\"p2_protected\":1") && rp_contains("\"image_sectors\":0"));
 
  /* rp-2: input validation; nothing is written. */
  disk_writes = 0;
@@ -419,6 +421,9 @@ int main(void)
              DISK_SECTORS - 1351680ULL));
  RPC(boot_code_intact());
  RPC(!pa220_web_factory_p2_present());
+ if (rp_post("GET", "/api/storage", "")) return 1;
+ RPC(rp_contains("\"p2_protected\":0"));
+ RPC(rp_contains("{\"index\":7,\"kind\":\"LOGICAL\""));
 
  /* rp-9: a GPT disk: regions 1/2 refuse, region 3 converts. */
  {

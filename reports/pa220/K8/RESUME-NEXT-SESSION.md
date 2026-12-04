@@ -28,7 +28,7 @@
 | 设备上实际运行的 U-Boot | 未知（v28c 未烧录、未验证） | — |
 | 设备 eMMC 状态 | 未重新分区（出厂 8 分区，见 HANDOVER §1）；OpenWrt initramfs-kernel 原始镜像在 p3 | 用户报告 |
 | 设备 bootcmd | `mmc read 0x21000000 0x7A21c0 0x17138 && bootoctlinux 0x21000000 numcores=4 endbootargs mem=0` | 用户报告 |
-| 进度 | P1 ✅；P2 ✅（v28b）；页面重做 + 全页面审查 ✅（v28c，已构建）；P3-0 ✅（并入 v28c）；P3-1/P3-2 ✅（后端 `/repart/plan`、`/repart/apply`，host 测试，未上设备）；**下一步 P3-3** | git log |
+| 进度 | P1 ✅；P2 ✅（v28b）；页面重做 + 全页面审查 ✅（v28c，已构建）；P3-0 ✅（并入 v28c）；**P3-1 ~ P3-5 ✅（代码 + host 测试 + 模拟器浏览器流程；未构建、未上设备）**；**下一步：用户同意后构建（P3-6），然后设备测试（K9 §9），再做 R 阶段（整盘写回 + 读写速度优化）** | git log |
 
 ## 2. v28c 包含什么（详见 IMPLEMENTATION.md v28c 小节）
 - firmware / uboot / initramfs 页改为 uBootKit 原版空壳；`apply.js` 在原版卡片内完成 plan → 令牌 → apply，圆形进度，原版完成态。写入只由用户点击触发。
@@ -44,11 +44,16 @@
   4. 加载 Initramfs：显示“启动成功”，串口 `booting initramfs: bootoctlinux 0x… numcores=4 endbootargs mem=0`。
   5. 环境变量页添加 / 删除；网页终端输入 `help`。
 
-## 3. 下一步：P3（重分区与目标分区）
-- 设计：`reports/pa220/K9/REPARTITION-DESIGN.md`（**r3**）。用户已授权“酌情编写”。Q6 已答复：不保留 p1，恢复出厂 = 整盘备份写回（§8，新需求，分段上传，设计中）。
-- 已完成 P3-1/P3-2：`cmd_pa220_web.c` 中 `pa220_web_repart_*`；测试 `tests/host/http_lifecycle/test_repart.c`（已加入 `run.sh`，75 项）。`/result` 的 part2 保护改为“实时表里还有起点 3968 的分区才拒绝”（`pa220_web_factory_p2_present`）。
-- 关键事实（r2 新增）：原作者（sdzbzyh/pa220-openwrt）的持久化安装把 root 写死为 `/dev/mmcblk0p2`（内核 cmdline 以 `-` 开头，替换 U-Boot 参数），并要求“没有 p3”。这和保留 part2 冲突，而且需要 mkfs，U-Boot 做不到。所以 P3 做的是“原始镜像写入用户选择的分区 + 按 LBA 引导 + 可选的受保护重分区”；持久化安装仍走“加载 Initramfs → pa220-install”。
-- 顺序：~~P3-1~~ → ~~P3-2~~ → P3-3 `/result` 扩展 + `set_bootcmd` → P3-4 模拟器真实 MBR → P3-5 页面 → P3-6 构建 + 设备清单 → R-1..R-4 整盘写回。每步跑 8 组测试后推送。
+## 3. P3 状态与下一步
+- 设计与实现记录：`reports/pa220/K9/REPARTITION-DESIGN.md`（r3；§2.1 实际流程，§3 接口，§6 步骤状态，§8 整盘写回 + 速度优化候选，§9 设备测试清单）。
+- 用户 2026-12-04 指示：完成整个 P3；**构建之前先出报告、维护文档，并询问是否开始构建**；整盘写回放在最后（R 阶段），读写速度优化一并放在 R 阶段。
+- 已完成（未构建）：
+  - 后端（`cmd_pa220_web.c`）：`/repart/plan`、`/repart/apply`（`pa220_web_repart_*`）；`/result` 的 `set_bootcmd`（仅 ELF，校验通过后、自动重启前执行，`bootcmd_state` 回报）；擦除终点向下对齐到 group 边界（不再擦到下一个分区）；part2 保护按实时表（`pa220_web_factory_p2_present`）；`/api/storage` 新增 `p2_protected`、`image_sectors`、`image_bootable`。
+  - 页面（`assets/pa220-fsdata/apply.js`，fsdata 已重新生成）：firmware 卡片内“安装选项”（目标分区、bootcmd、重新分区面板）。main.js 未改。
+  - 测试：`test_repart.c`（78 项，已入 `run.sh`）；`test_emmc.c` 更新到新擦除规则 + bootcmd（77 项）。8 组全部通过，gnu89 零警告。
+  - 模拟器：真实出厂 MBR + EBR，真实分区扫描，group 擦除；`EMU_BUILD_ONLY=1`；新审查脚本 `tests/host/web-emu/audit/repart.js`。
+- 体积（未验证）：host `-Os` 对比 v28c，`cmd_pa220_web.o` 的 text 增加约 9.2 KB，apply.js 压缩后增加约 5.9 KB；MIPS64 估计共增加 18–20 KB，v28c 余量 27,192 B，**构建时必须看 CI 的窗口检查**。
+- 关键事实：原作者（sdzbzyh/pa220-openwrt）的持久化安装把 root 写死为 `/dev/mmcblk0p2` 并要求“没有 p3”，需要 mkfs，U-Boot 做不到。所以 P3 做的是“原始镜像写入用户选择的分区 + 按 LBA 引导 + 可选的受保护重分区”；持久化安装仍走“加载 Initramfs → pa220-install”。
 
 ## 4. 版本谱系（v24 之后）
 | 版本 | 提交 | 内容 | CI / 固件 | 设备验证 |

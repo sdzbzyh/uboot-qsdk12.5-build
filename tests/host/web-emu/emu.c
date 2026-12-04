@@ -9,8 +9,10 @@
  * connection, exactly how the device serves one request per connection),
  * and the bytes the stack emits are written back to the socket.
  *
- * Fakes: a sparse 27.6 GiB eMMC carrying the PA-220 MBR layout
- * (part1/2/3/5), a 16 MiB SPI NOR, a small env, a MAC descriptor.
+ * Fakes: a sparse 27.6 GiB eMMC carrying the REAL factory MBR + EBR
+ * chain (p1-p3, p4 extended, p5-p8; parsed by the real
+ * pa220_partition_scan, so /repart/apply changes what every page sees),
+ * a 16 MiB SPI NOR, a small env, a MAC descriptor.
  * Resets / RAM boots are logged, not executed.
  *
  *   bash tests/host/web-emu/run-emu.sh [port]      (default 8080)
@@ -144,9 +146,34 @@ static unsigned long emu_mmc_read(int dev, unsigned long start,
 	}
 	return cnt;
 }
+/* Like the real card: erase snaps to whole 1024-sector groups.  Only
+ * pages that exist are touched (absent pages already read as zero). */
+static unsigned long emu_mmc_erase(int dev, unsigned long start,
+				   lbaint_t cnt)
+{
+	u64 s = (u64)start & ~1023ULL;
+	u64 e = ((u64)start + cnt + 1023ULL) & ~1023ULL, lba;
+
+	(void)dev;
+	if ((u64)start + cnt > EMU_MMC_SECTORS)
+		return 0;
+	if (e > EMU_MMC_SECTORS)
+		e = EMU_MMC_SECTORS;
+	for (lba = s; lba < e; lba++) {
+		u8 *p = emu_page(lba, 0);
+
+		if (p)
+			memset(p + (lba % EMU_PAGE_SECT) * 512, 0xff, 512);
+	}
+	printf("[emu] mmc erase lba=%lu count=%lu (card range %llu..%llu)\n",
+	       start, (unsigned long)cnt, (unsigned long long)s,
+	       (unsigned long long)e - 1ULL);
+	return cnt;
+}
 static block_dev_desc_t emu_mmc = {
 	.dev = 0, .type = 0, .blksz = 512, .lba = EMU_MMC_SECTORS,
 	.block_read = emu_mmc_read, .block_write = emu_mmc_write,
+	.block_erase = emu_mmc_erase,
 };
 struct block_dev_desc *pa220_host_mmc_dev(void)
 {
@@ -155,35 +182,65 @@ struct block_dev_desc *pa220_host_mmc_dev(void)
 
 /* Factory PA-220 eMMC (origin/main emmc-sfdisk.txt + the device MBR read
  * back on 2026-12-04): p1-p3 primary, p4 extended 16004096/41798656,
- * p5-p8 logical (p7 = swap). */
-static const struct { u32 idx; u64 start, sectors; u8 type; } emu_layout[] = {
-	{ 1, 16, 3952, 0x83 },
-	{ 2, 3968, 8000064, 0x83 },
-	{ 3, 8004032, 8000064, 0x83 },
-	{ 5, 16004112, 24000048, 0x83 },
-	{ 6, 40004176, 8000048, 0x83 },
-	{ 7, 48004240, 3952, 0x82 },
-	{ 8, 48008208, 9794544, 0x83 },
-};
-#define EMU_LAYOUT_COUNT (sizeof(emu_layout) / sizeof(emu_layout[0]))
-int pa220_host_storage_scan(struct pa220_partition_table *out)
+ * p5-p8 logical (p7 = swap).  Written as real sectors at start-up. */
+static void emu_le32(u8 *p, u32 v)
 {
+	p[0] = (u8)v;
+	p[1] = (u8)(v >> 8);
+	p[2] = (u8)(v >> 16);
+	p[3] = (u8)(v >> 24);
+}
+static void emu_ent(u8 *e, u8 type, u32 start, u32 n)
+{
+	memset(e, 0, 16);
+	e[4] = type;
+	emu_le32(e + 8, start);
+	emu_le32(e + 12, n);
+}
+static void emu_sector(u64 lba, const u8 *b)
+{
+	memcpy(emu_page(lba, 1) + (lba % EMU_PAGE_SECT) * 512, b, 512);
+}
+static void emu_factory_table(void)
+{
+	static const struct { u32 ebr; u8 type; u32 n, link_rel, link_n; }
+	chain[] = {
+		{ 16004096, 0x83, 24000048, 24000064, 8000064 },
+		{ 40004160, 0x83, 8000048, 32000128, 3968 },
+		{ 48004224, 0x82, 3952, 32004096, 9794560 },
+		{ 48008192, 0x83, 9794544, 0, 0 },
+	};
+	u8 b[512];
 	u32 i;
 
-	memset(out, 0, sizeof(*out));
-	out->status = PA220_PT_OK;
-	out->format = PA220_PT_DOS_MBR;
-	out->capacity = EMU_MMC_SECTORS;
-	for (i = 0; i < EMU_LAYOUT_COUNT; i++) {
-		out->parts[i].index = emu_layout[i].idx;
-		out->parts[i].start_lba = emu_layout[i].start;
-		out->parts[i].sectors = emu_layout[i].sectors;
-		out->parts[i].type = emu_layout[i].type;
-		out->parts[i].kind = emu_layout[i].idx >= 5 ?
-				     PA220_PART_LOGICAL : PA220_PART_PRIMARY;
+	memset(b, 0, sizeof(b));
+	b[440] = 0x22; b[441] = 0x02; b[442] = 0xa1; b[443] = 0x0f; /* disk id */
+	emu_ent(b + 446, 0x83, 16, 3952);
+	emu_ent(b + 462, 0x83, 3968, 8000064);
+	emu_ent(b + 478, 0x83, 8004032, 8000064);
+	emu_ent(b + 494, 0x05, 16004096, 41798656);
+	b[510] = 0x55;
+	b[511] = 0xaa;
+	emu_sector(0, b);
+	for (i = 0; i < 4; i++) {
+		memset(b, 0, sizeof(b));
+		emu_ent(b + 446, chain[i].type, 16, chain[i].n);
+		if (chain[i].link_n)
+			emu_ent(b + 462, 0x05, chain[i].link_rel,
+				chain[i].link_n);
+		b[510] = 0x55;
+		b[511] = 0xaa;
+		emu_sector(chain[i].ebr, b);
 	}
-	out->count = EMU_LAYOUT_COUNT;
-	return 0;
+}
+static int emu_scan_read(void *ctx, uint64_t lba, uint8_t sector[512])
+{
+	(void)ctx;
+	return emu_mmc_read(0, (unsigned long)lba, 1, sector) == 1 ? 0 : -1;
+}
+int pa220_host_storage_scan(struct pa220_partition_table *out)
+{
+	return pa220_partition_scan(emu_scan_read, NULL, EMU_MMC_SECTORS, out);
 }
 
 void http_handler_storage_fill(struct http_handler_storage *st)
@@ -212,12 +269,21 @@ void http_handler_storage_fill(struct http_handler_storage *st)
 	st->mmc_block_size = 512;
 	st->mmc_size = EMU_MMC_SECTORS * 512ULL;
 	memcpy(st->mmc_version, "Octeon MMC/SD0: 0", 18);
-	st->mmc_parts = 4;
-	for (i = 0; i < 4; i++) {
-		snprintf(st->mmc_part[i].name, HTTP_HANDLER_PART_NAME_MAX,
-			 "part%u", (unsigned)emu_layout[i].idx);
-		st->mmc_part[i].start = emu_layout[i].start * 512ULL;
-		st->mmc_part[i].size = emu_layout[i].sectors * 512ULL;
+	{
+		static struct pa220_partition_table t;
+		u32 n = 0;
+
+		if (!pa220_host_storage_scan(&t))
+			for (i = 0; i < t.count && n < 4; i++, n++) {
+				snprintf(st->mmc_part[n].name,
+					 HTTP_HANDLER_PART_NAME_MAX, "part%u",
+					 (unsigned)t.parts[i].index);
+				st->mmc_part[n].start =
+					t.parts[i].start_lba * 512ULL;
+				st->mmc_part[n].size =
+					t.parts[i].sectors * 512ULL;
+			}
+		st->mmc_parts = n;
 	}
 }
 
@@ -337,6 +403,7 @@ int main(int argc, char **argv)
 	service_argv[1] = "web";
 	service_argv[2] = NULL;
 	memset(emu_flash, 0xFF, sizeof(emu_flash));
+	emu_factory_table();
 
 	if (emu_sock_listen(port)) {
 		perror("listen");

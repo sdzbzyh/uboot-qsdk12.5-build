@@ -523,14 +523,16 @@ int main(void)
    if (ramdisk[i] == 0xff) break;
   MCC(i == (size_t)229376);
  }
- /* The snap also erased the group tail BEYOND the payload end (the
-  * card keeps erasing to the next group boundary inside part3): the
-  * payload ends 512-aligned mid-group, so the final 64 sectors
-  * (window bytes [1835008..1867776)) are erased 0xff -- and the seed
-  * pattern resumes right after the group boundary. */
- MCC(ramdisk[1835008] == 0xff);
- MCC(ramdisk[1867775] == 0xff);
+ /* P3-3: the erase now ENDS on the last group boundary inside the
+  * payload, so the group tail beyond the payload end (window bytes
+  * [1835008..1867776) -- on a full slot that is the NEXT partition)
+  * is never snap-erased: the seed pattern survives untouched. */
+ MCC(ramdisk[1835008] == 0x5A);
+ MCC(ramdisk[1867775] == 0x5A);
  MCC(ramdisk[1867776] == 0x5A);
+ /* No set_bootcmd in this /result: bootcmd untouched. */
+ MCC(mc_contains("\"bootcmd_state\":\"none\""));
+ MCC(pa220_host_getenv("bootcmd") == NULL);
 
  /* mc-7 (v25): completion disarms.  A further apply carrying the
   * completed plan's own token is answered idempotently with the
@@ -564,6 +566,8 @@ int main(void)
            "Content-Disposition: form-data; name=\"mode\"\r\n"
            "\r\nexisting\r\n"
            "--7f3b9e2a\r\n"
+           "Content-Disposition: form-data; name=\"set_bootcmd\"\r\n"
+           "\r\ntrue\r\n"
            "--7f3b9e2a--\r\n");
    sprintf(head,
            "POST /result HTTP/1.1\r\nHost: h\r\n"
@@ -586,7 +590,15 @@ int main(void)
   MCC(mc_contains("\"done\":1"));
   MCC(mc_contains("\"verified\":1"));
   MCC(memcmp(ramdisk + EMMC_PART3_OFF, small, sizeof(small)) == 0);
-  MCC(fk_erase_calls == 2);
+  /* P3-3: 192 sectors from LBA 8004032 hold no whole erase group:
+   * no erase at all (programming covers it). */
+  MCC(fk_erase_calls == 1);
+  /* P3-3: set_bootcmd=true + ELF64 -> bootcmd points at the slot. */
+  MCC(mc_contains("\"bootcmd_state\":\"saved\""));
+  MCC(pa220_host_getenv("bootcmd") != NULL &&
+      !strcmp(pa220_host_getenv("bootcmd"),
+              "mmc read 0x21000000 0x7a21c0 0xc0 && bootoctlinux "
+              "0x21000000 numcores=4 endbootargs mem=0"));
  }
  /* mc-9 (v22, uBootKit one-click): /result with auto_reboot=true arms
   * the reset at verify time -- the apply response drains and the

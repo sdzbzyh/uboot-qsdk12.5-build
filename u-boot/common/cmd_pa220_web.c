@@ -352,6 +352,13 @@ static u32 pa220_web_mmc_payload_size; /* bytes to write */
 static u32 pa220_web_mmc_target_index; /* plan partition index */
 static char pa220_web_mmc_token[24];
 static u8 pa220_web_mmc_done_ok;
+/* P3-3: /result set_bootcmd=true -> once the region verifies, point
+ * bootcmd at it (same form as the user's hand-set command).  Only ELF
+ * images: bootoctlinux boots an ELF from RAM. */
+static u8 pa220_web_mmc_set_bootcmd;
+static u8 pa220_web_mmc_bootable;
+static const char *pa220_web_bootcmd_state = "none";
+static char pa220_web_bootcmd_value[160];
 /* K7.5: POST /reboot arms this only after the 200 JSON response has been
  * built; the reset fires once the connection has drained (all response
  * bytes ACKed and the FIN emitted), so the browser always sees the page. */
@@ -398,6 +405,7 @@ struct pa220_web_form_fields {
 	char sizes[96];
 	char types[64];
 	char allow_p2[8];
+	char set_bootcmd[8];
 	/* K8.5: /env/set|unset|reset fields. */
 	char ename[32];
 	char evalue[256];
@@ -658,6 +666,9 @@ static void pa220_web_parse_form_fields(const u8 *body, u32 len,
 		} else if (!memcmp(fn, "allow_p2", 8) && fn[8] == '"') {
 			dest = f->allow_p2;
 			dest_cap = sizeof(f->allow_p2);
+		} else if (!memcmp(fn, "set_bootcmd", 11) && fn[11] == '"') {
+			dest = f->set_bootcmd;
+			dest_cap = sizeof(f->set_bootcmd);
 		} else if (!memcmp(fn, "start", 5) && fn[5] == '"') {
 			dest = f->start;
 			dest_cap = sizeof(f->start);
@@ -778,26 +789,43 @@ static int pa220_web_apply_fail(const char *kind, const char *code,
 	return pa220_web_build_fail_json(code, msg);
 }
 
+static int pa220_web_factory_p2_present(void);
+
 /* GET /api/storage: live read-only partition inventory for the install
- * options UI. */
+ * options UI.  P3: plus the part2 guard state and the uploaded image
+ * (sectors it needs, whether bootoctlinux can boot it). */
 static int pa220_web_build_storage_response(void)
 {
-	struct pa220_partition_table table;
-	u32 n = 0;
+	static struct pa220_partition_table table;
+	struct pa220_image_info image;
+	u32 n = 0, img_sectors = 0, bootable = 0;
 	u32 i;
 
 	if (pa220_web_storage_scan(&table) || table.status != PA220_PT_OK) {
 		return pa220_web_build_fail_json("storage_unavailable",
 						 "partition inventory unreadable");
 	}
+	if (pa220_web_install_valid && pa220_web_install_base &&
+	    !pa220_image_parse((const uint8_t *)pa220_web_install_base,
+			       (uint64_t)pa220_web_install_bytes, &image)) {
+		u64 bytes = image.format == PA220_IMAGE_LEGACY_UIMAGE ?
+			    image.payload_size : image.total_size;
+
+		img_sectors = (u32)((bytes + 511ULL) / 512ULL);
+		bootable = (u32)(image.format == PA220_IMAGE_ELF32 ||
+				 image.format == PA220_IMAGE_ELF64);
+	}
 	n = pa220_web_json_append(pa220_web_json_buf,
 				  sizeof(pa220_web_json_buf), n,
 				  "{\"status\":\"success\",\"info\":{"
 				  "\"capacity_sectors\":%llu,\"format\":\"%s\","
-				  "\"partitions\":[",
+				  "\"p2_protected\":%u,\"image_sectors\":%u,"
+				  "\"image_bootable\":%u,\"partitions\":[",
 				  (unsigned long long)table.capacity,
 				  table.format == PA220_PT_DOS_MBR ?
-				  "DOS/MBR" : "GPT");
+				  "DOS/MBR" : "GPT",
+				  (u32)pa220_web_factory_p2_present(),
+				  img_sectors, bootable);
 	for (i = 0; i < table.count && i < PA220_PART_MAX; i++) {
 		const struct pa220_partition *p = &table.parts[i];
 
@@ -1162,13 +1190,18 @@ static void pa220_web_mmc_arm(const struct pa220_image_info *image,
 			      const struct pa220_install_plan *plan,
 			      u32 payload_off, u32 payload_size)
 {
-	(void)image; /* the RAM bytes are re-validated at every apply call */
+	/* the RAM bytes are re-validated at every apply call */
 	pa220_web_mmc_region_erased = 0;
 	pa220_web_mmc_erase_skip = 0;
 	pa220_web_mmc_head_lba = 0;
 	pa220_web_mmc_head_sectors = 0;
 	pa220_web_mmc_head_saved = 0;
 	pa220_web_mmc_final_crc = 0;
+	pa220_web_mmc_set_bootcmd = 0;
+	pa220_web_mmc_bootable = (u8)(image->format == PA220_IMAGE_ELF32 ||
+				       image->format == PA220_IMAGE_ELF64);
+	pa220_web_bootcmd_state = "none";
+	pa220_web_bootcmd_value[0] = 0;
 	pa220_web_mmc_armed = 1;
 	pa220_web_mmc_payload_off = payload_off;
 	pa220_web_mmc_payload_size = payload_size;
@@ -1229,6 +1262,49 @@ static int pa220_web_build_mmc_plan_response(void)
 						 pa220_web_json_buf, n);
 }
 
+/* P3-3: after the region verified, point bootcmd at it.  A failure is
+ * only reported (the image is written); the page shows the command. */
+static void pa220_web_mmc_point_bootcmd(void)
+{
+	const char *now;
+
+	sprintf(pa220_web_bootcmd_value,
+		"mmc read 0x21000000 0x%llx 0x%llx && bootoctlinux "
+		"0x21000000 numcores=4 endbootargs mem=0",
+		(unsigned long long)pa220_web_mmc_start_lba,
+		(unsigned long long)pa220_web_mmc_sectors);
+	if (!pa220_web_mmc_bootable) {
+		pa220_web_bootcmd_state = "skipped";
+		printf("[web] bootcmd unchanged: image is not ELF\n");
+		return;
+	}
+	if (setenv("bootcmd", pa220_web_bootcmd_value) || saveenv()) {
+		pa220_web_bootcmd_state = "failed";
+		printf("[web] bootcmd -> save FAILED\n");
+		return;
+	}
+	now = getenv("bootcmd");
+	if (!now || strcmp(now, pa220_web_bootcmd_value)) {
+		pa220_web_bootcmd_state = "failed";
+		printf("[web] bootcmd -> read-back differs\n");
+		return;
+	}
+	pa220_web_bootcmd_state = "saved";
+	printf("[web] bootcmd -> %s\n", pa220_web_bootcmd_value);
+}
+
+/* ,"bootcmd_state":"..","bootcmd":".." for the final apply replies. */
+static u32 pa220_web_mmc_bootcmd_json(u32 n)
+{
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  ",\"bootcmd_state\":\"%s\",\"bootcmd\":",
+				  pa220_web_bootcmd_state);
+	return pa220_web_json_string(pa220_web_json_buf,
+				     sizeof(pa220_web_json_buf), n,
+				     pa220_web_bootcmd_value);
+}
+
 /* K8 v25: the completed plan answers an apply that carries its own
  * token with the stored done payload.  The v24 device walk lost the
  * final done=1 response once (guard-vs-drain race, since fixed); the
@@ -1243,11 +1319,14 @@ static int pa220_web_build_mmc_done_replay(void)
 				      "\"mode\":\"mmc_apply\",\"written\":0,"
 				      "\"offset\":%llu,\"next_offset\":%llu,"
 				      "\"done\":1,\"chunk_crc\":\"%08x\","
-				      "\"ram_crc\":\"%08x\",\"verified\":1}}",
+				      "\"ram_crc\":\"%08x\",\"verified\":1",
 				      (unsigned long long)pa220_web_mmc_off_bytes,
 				      (unsigned long long)pa220_web_mmc_off_bytes,
 				      pa220_web_mmc_final_crc,
 				      pa220_web_mmc_ram_crc);
+	n = pa220_web_mmc_bootcmd_json(n);
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, "}}");
 	if (!n)
 		return pa220_web_build_error_response();
 	return pa220_web_build_buffered_response(&pa220_web_parser.request,
@@ -1320,10 +1399,29 @@ static int pa220_web_build_mmc_apply(void)
 	 * chunk, before anything programs it.  Drivers without an erase
 	 * op keep the old overwrite behaviour (the write loop itself is
 	 * unaffected; the card just pays the read-erase-program cost). */
+	/* P3-3: the card erases whole groups, so an unaligned END would
+	 * wipe up to a group past the payload -- into the next partition
+	 * when the image nearly fills its slot.  The erase ends on the last
+	 * group boundary inside the payload; the partial tail group is
+	 * simply programmed over.  No whole group inside: no erase. */
+	if (!pa220_web_mmc_region_erased && !pa220_web_mmc_erase_skip &&
+	    d->block_erase &&
+	    (pa220_web_mmc_start_lba + (pa220_web_mmc_payload_size + 511ULL) /
+	     512ULL) / PA220_WEB_MMC_ERASE_GROUP_SECTORS *
+	    PA220_WEB_MMC_ERASE_GROUP_SECTORS <= pa220_web_mmc_start_lba) {
+		pa220_web_mmc_erase_skip = 1;
+		printf("[web] mmc erase skipped: no whole erase group inside "
+		       "the payload\n");
+	}
 	if (!pa220_web_mmc_region_erased && !pa220_web_mmc_erase_skip &&
 	    d->block_erase) {
 		u64 esec = (pa220_web_mmc_payload_size + 511ULL) / 512ULL;
 		u32 t0 = (u32)get_timer(0);
+
+		esec = (pa220_web_mmc_start_lba + esec) /
+		       PA220_WEB_MMC_ERASE_GROUP_SECTORS *
+		       PA220_WEB_MMC_ERASE_GROUP_SECTORS -
+		       pa220_web_mmc_start_lba;
 
 		printf("[web] mmc region erase lba=%llu sectors=%llu\n",
 		       (unsigned long long)pa220_web_mmc_start_lba,
@@ -1472,6 +1570,8 @@ static int pa220_web_build_mmc_apply(void)
 				       "FAILED\n");
 			}
 		}
+		if (pa220_web_mmc_set_bootcmd)
+			pa220_web_mmc_point_bootcmd();
 		if (pa220_web_apply_reboot) {
 			pa220_web_apply_reboot = 0;
 			pa220_web_reboot_pending = 1;
@@ -1487,11 +1587,15 @@ static int pa220_web_build_mmc_apply(void)
 				  "\"mode\":\"mmc_apply\",\"written\":%u,"
 				  "\"offset\":%llu,\"next_offset\":%llu,"
 				  "\"done\":%u,\"chunk_crc\":\"%08x\","
-				  "\"ram_crc\":\"%08x\",\"verified\":%u}}",
+				  "\"ram_crc\":\"%08x\",\"verified\":%u",
 				  chunk, (unsigned long long)off,
 				  (unsigned long long)pa220_web_mmc_off_bytes,
 				  final ? 1 : 0, crc,
 				  pa220_web_mmc_ram_crc, final ? 1 : 0);
+	if (final)
+		n = pa220_web_mmc_bootcmd_json(n);
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, "}}");
 	if (!n)
 		return pa220_web_build_error_response();
 	return pa220_web_build_buffered_response(&pa220_web_parser.request,
@@ -2384,6 +2488,8 @@ static int pa220_web_build_result_response(void)
 	 * below stays byte-identical to the frozen contract). */
 	pa220_web_mmc_arm(&image, &plan, (u32)comp.source_offset,
 			  (u32)comp.size_bytes);
+	pa220_web_mmc_set_bootcmd = (u8)(!strcmp(fields.set_bootcmd, "true") ||
+					 !strcmp(fields.set_bootcmd, "1"));
 
 	n = pa220_web_json_append(pa220_web_json_buf,
 				  sizeof(pa220_web_json_buf), n,
@@ -2424,7 +2530,10 @@ static int pa220_web_build_result_response(void)
 	/* "repartition":null stays: part of the frozen v24 /result contract. */
 	n = pa220_web_json_append(pa220_web_json_buf,
 				  sizeof(pa220_web_json_buf), n,
-				  ",\"repartition\":null");
+				  ",\"repartition\":null,\"set_bootcmd\":%u,"
+				  "\"bootable\":%u",
+				  (u32)pa220_web_mmc_set_bootcmd,
+				  (u32)pa220_web_mmc_bootable);
 	n = pa220_web_json_append(pa220_web_json_buf,
 				  sizeof(pa220_web_json_buf), n, "}}}");
 	return pa220_web_build_buffered_response(&pa220_web_parser.request,
