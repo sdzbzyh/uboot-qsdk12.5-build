@@ -884,3 +884,21 @@ workflow_dispatch 触发构建与 BIN 发布，谱系回填后更新本节。~~
 > 直接触发（见根目录 AGENTS.md「分支与发布」）。
 
 v27 未单独构建，随 c82f981e 在 run 47287839435 中首次构建（固件 ef321026）。
+
+## v28b —— 删除 cdt，移除 ptable 直接写盘（用户 2026-12-04 决定）
+
+**输入**：v28（1bf96c92）新增 initramfs / ptable / cdt 三条上传流程，审查后判定不可烧录：
+- **cdt**：在 `/result` 当场擦写 SPI 0x400000。PA-220 上没有任何代码读取这个地址，功能无效，还多一次 SPI 持久化写入。
+- **ptable**：在 `/result` 当场把整个上传文件从 eMMC LBA 0 写下去，没有 plan → 令牌 → apply → 回读校验，文件一大就会覆盖 part2（LBA 3968 起的回滚通道）。
+
+**改动**（v28 未单独构建，v28b 是 v28 之后第一个候选构建）：
+- `cmd_pa220_web.c`：删除 `PA220_WEB_CDT_BASE/CHUNK`、`pa220_web_build_cdt_result`、`pa220_web_build_ptable_result`（连同 reader）及其分派；删除 `/upload` 里把 MBR/GPT 判成 ptable（3）、把 FDT 判成 cdt（4）的分类。`/result` 在图像解析之前直接拒绝上传类型 `ptable` / `cdt`（`"upload type not supported"`，串口 `[web] result refused: upload type … unsupported`），这样即使把可解析的镜像挂在这两个字段名下提交，也到不了其他规划器。
+- 页面：删除 `cdt.html`、`ptable.html`，以及 main.js 侧边栏里的两个条目（v28 加的）和 generate-pa220-fsdata.py ASSET_MAP 里的两个条目。main.js 的路由表、uploadConfig、i18n 里的 cdt/ptable 是 uBootKit 原版内容，保留不动。
+- `pa220_fsdata.c` 已重新生成，sha256 `bbf42142bcd55470…`。
+- 测试：`test_ptable_cdt.c` 改名为 `test_ptable_reject.c`（run.sh 同步）。断言：合法 MBR 和非法表挂在 `ptable` 下都被 `/result` 拒绝，eMMC block_write 计数为 0（任何 LBA 都算），不触发重启；合法 FDT 挂在 `cdt` 下同样被拒，SPI 擦/写计数为 0。共 21 checks。
+- initramfs（只在内存中引导）不动。
+- 遗留：`http_handler.c` 里 `upload_image==3/4` 输出 `"ptable"`/`"cdt"` 的两个分支已成死代码。AGENTS.md 规定后端只改 cmd_pa220_web.c，所以没删，不影响行为。
+
+**验证**：本机跑 pa220-p5-2c-octeon.yml 的全部 8 组测试，全部通过（http-lifecycle 含 FSDATA 73 checks 和 ptable-reject 21 checks；service-sanitized、timewait-sanitized、dhcpd-core、dhcpd-adapter、command-dispatch、cli-hooks、ubootenter）。改动文件编译零警告。
+
+**发布**：待用户把本分支快进到主线后触发构建，设备未验证。分区功能改由 P3 在装机流程里实现（设计见 reports/pa220/K9/REPARTITION-DESIGN，待写）。

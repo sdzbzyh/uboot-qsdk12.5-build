@@ -162,7 +162,7 @@ CC=${CC:-cc}
 "$BUILD_DIR/test_initramfs"
 "$CC" -std=gnu99 -O2 -g -Wall -Wextra -DPA220_IMAGE_HOST_TEST -DPA220_PARTITION_HOST_TEST -DPA220_INSTALL_PLAN_HOST_TEST -DPA220_WEB_HOST_TEST \
   -I"$TEST_DIR/include" -I"$ROOT/u-boot/include" \
-  "$TEST_DIR/test_ptable_cdt.c" \
+  "$TEST_DIR/test_ptable_reject.c" \
   "$ROOT/u-boot/net/tcp.c" \
   "$ROOT/u-boot/net/http_request.c" \
   "$ROOT/u-boot/net/http_handler.c" \
@@ -173,8 +173,8 @@ CC=${CC:-cc}
   "$ROOT/u-boot/board/octeon/pa220/pa220_image.c" \
   "$ROOT/u-boot/board/octeon/pa220/pa220_partition.c" \
   "$ROOT/u-boot/board/octeon/pa220/pa220_install_plan.c" \
-  -o "$BUILD_DIR/test_ptable_cdt"
-"$BUILD_DIR/test_ptable_cdt"
+  -o "$BUILD_DIR/test_ptable_reject"
+"$BUILD_DIR/test_ptable_reject"
 "$CC" -std=gnu99 -O2 -g -Wall -Wextra -DPA220_IMAGE_HOST_TEST -DPA220_PARTITION_HOST_TEST -DPA220_INSTALL_PLAN_HOST_TEST -DPA220_WEB_HOST_TEST \
   -I"$TEST_DIR/include" -I"$ROOT/u-boot/include" \
   "$TEST_DIR/test_emmc.c" \

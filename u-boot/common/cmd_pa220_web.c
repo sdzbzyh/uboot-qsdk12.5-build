@@ -281,11 +281,6 @@ static u64 pa220_web_backup_done;  /* bytes already handed to the stream */
  * walk; cleared by a new upload or by successful completion. */
 #define PA220_WEB_UBOOT_BASE  0x250000ULL
 #define PA220_WEB_UBOOT_CHUNK 0x10000u
-/* K8 cdt: SPI-flash device-tree window.  Sits after the U-Boot window
- * (0x250000..0x3C0000) and before the env area (0xe00000); the
- * original-device backup showed this range as all-0xFF. */
-#define PA220_WEB_CDT_BASE    0x400000ULL
-#define PA220_WEB_CDT_CHUNK   0x10000u
 static u8 pa220_web_uboot_armed;
 static u32 pa220_web_uboot_ram_crc;    /* CRC over the whole image */
 static u64 pa220_web_uboot_total;      /* image bytes to write */
@@ -1629,143 +1624,6 @@ static int pa220_web_build_initramfs_result(void)
 						 pa220_web_json_buf, n);
 }
 
-/* K8 ptable: POST /result validates the uploaded partition-table image
- * (DOS/MBR or GPT) against the in-memory parser and writes it to the
- * eMMC partition-table sector (LBA 0).  The write is a single
- * sector-aligned block_write; the response keeps the uBootKit contract
- * -- a partition-table change takes effect on the next boot, so
- * info.reboot is always true. */
-struct pa220_web_ptable_reader {
-	const u8 *base;
-	u64 size;
-};
-
-static int pa220_web_ptable_read_sector(void *ctx, uint64_t lba,
-					 uint8_t sector[512])
-{
-	struct pa220_web_ptable_reader *r = ctx;
-	u64 off = lba * 512ULL;
-
-	if (off + 512ULL > r->size)
-		return -1;
-	memcpy(sector, r->base + off, 512);
-	return 0;
-}
-
-static int pa220_web_build_ptable_result(void)
-{
-	struct pa220_partition_table table;
-	struct pa220_web_ptable_reader reader;
-	block_dev_desc_t *desc;
-	u64 sectors;
-	u32 n = 0;
-
-	if (!pa220_web_install_valid || !pa220_web_install_base ||
-	    !pa220_web_install_bytes)
-		return pa220_web_build_fail_json("unknown",
-						 "no validated upload in RAM");
-	desc = pa220_web_mmc_dev();
-	if (!desc || !desc->block_write || desc->blksz != 512)
-		return pa220_web_build_fail_json("mmc_unavailable",
-						 "eMMC device not available");
-	reader.base = (const u8 *)pa220_web_install_base;
-	reader.size = (u64)pa220_web_install_bytes;
-	/* The capacity is the eMMC sector count, not the image size: the
-	 * partition entries describe spans across the whole device. */
-	if (pa220_partition_scan(pa220_web_ptable_read_sector, &reader,
-				 (u64)desc->lba, &table) ||
-	    table.status != PA220_PT_OK)
-		return pa220_web_build_fail_json("unknown",
-						 "uploaded image is not a valid partition table");
-	sectors = ((u64)pa220_web_install_bytes + 511ULL) / 512ULL;
-	if (sectors > (u64)desc->lba)
-		return pa220_web_build_fail_json("unknown",
-						 "partition table exceeds eMMC capacity");
-	if (desc->block_write(desc->dev, 0, (lbaint_t)sectors,
-			  (const u8 *)pa220_web_install_base) != (unsigned long)sectors)
-		return pa220_web_build_fail_json("write_failed",
-						 "partition-table write failed");
-	printf("[web] ptable written: %u bytes (%s, %u partitions)\n",
-	       (unsigned)pa220_web_install_bytes,
-	       table.format == PA220_PT_DOS_MBR ? "DOS/MBR" : "GPT",
-	       (unsigned)table.count);
-	pa220_web_reboot_pending = 1;
-	pa220_web_reboot_deadline = 0;
-	n = pa220_web_json_append(pa220_web_json_buf,
-				  sizeof(pa220_web_json_buf), n,
-				  "{\"status\":\"success\",\"info\":{\"name\":\"");
-	n = pa220_web_json_string(pa220_web_json_buf,
-				  sizeof(pa220_web_json_buf), n,
-				  pa220_web_install_name[0] ?
-				  pa220_web_install_name : "ptable.bin");
-	n = pa220_web_json_append(pa220_web_json_buf,
-				  sizeof(pa220_web_json_buf), n,
-				  "\",\"size\":%u,\"type\":\"ptable\",\"reboot\":true}}",
-				  (unsigned)pa220_web_install_bytes);
-	if (!n)
-		return pa220_web_build_error_response();
-	return pa220_web_build_buffered_response(&pa220_web_parser.request,
-						 200, "application/json",
-						 pa220_web_json_buf, n);
-}
-
-/* K8 cdt: POST /result validates the uploaded device-tree blob (FDT
- * magic 0xd00dfeed), writes it to the SPI-flash DTB window and arms a
- * reboot so the bootloader picks it up on the next boot.  The write is
- * one 64 KiB erase + write from the validated RAM image; the response
- * keeps the uBootKit contract (info.reboot is always true). */
-static int pa220_web_build_cdt_result(void)
-{
-	struct pa220_image_info image;
-	struct spi_flash *sf;
-	u32 chunk, n = 0;
-
-	if (!pa220_web_install_valid || !pa220_web_install_base ||
-	    !pa220_web_install_bytes)
-		return pa220_web_build_fail_json("unknown",
-						 "no validated upload in RAM");
-	if (pa220_image_parse((const uint8_t *)pa220_web_install_base,
-			      (uint64_t)pa220_web_install_bytes, &image) ||
-	    image.format != PA220_IMAGE_FIT_FDT)
-		return pa220_web_build_fail_json("unknown",
-						 "uploaded image is not a device tree");
-	sf = pa220_web_uboot_flash();
-	if (!sf || !sf->erase || !sf->write || !sf->read)
-		return pa220_web_build_fail_json("flash_unavailable",
-						 "SPI flash probe failed");
-	chunk = (u32)pa220_web_install_bytes;
-	if (chunk > PA220_WEB_CDT_CHUNK)
-		chunk = PA220_WEB_CDT_CHUNK;
-	if (sf->erase(sf, (u32)PA220_WEB_CDT_BASE, PA220_WEB_CDT_CHUNK))
-		return pa220_web_build_fail_json("erase_failed",
-						 "DTB window erase failed");
-	if (sf->write(sf, (u32)PA220_WEB_CDT_BASE, chunk,
-		  (const u8 *)pa220_web_install_base))
-		return pa220_web_build_fail_json("write_failed",
-						 "DTB window write failed");
-	printf("[web] cdt written: %u bytes @ 0x%x\n",
-	       (unsigned)pa220_web_install_bytes,
-	       (unsigned)PA220_WEB_CDT_BASE);
-	pa220_web_reboot_pending = 1;
-	pa220_web_reboot_deadline = 0;
-	n = pa220_web_json_append(pa220_web_json_buf,
-				  sizeof(pa220_web_json_buf), n,
-				  "{\"status\":\"success\",\"info\":{\"name\":\"");
-	n = pa220_web_json_string(pa220_web_json_buf,
-				  sizeof(pa220_web_json_buf), n,
-				  pa220_web_install_name[0] ?
-				  pa220_web_install_name : "cdt.bin");
-	n = pa220_web_json_append(pa220_web_json_buf,
-				  sizeof(pa220_web_json_buf), n,
-				  "\",\"size\":%u,\"type\":\"cdt\",\"reboot\":true}}",
-				  (unsigned)pa220_web_install_bytes);
-	if (!n)
-		return pa220_web_build_error_response();
-	return pa220_web_build_buffered_response(&pa220_web_parser.request,
-						 200, "application/json",
-						 pa220_web_json_buf, n);
-}
-
 /* POST /result: uBootKit continue-step contract carrying the PA-220 dry-run
  * install plan.  Parses the captured form fields, re-validates the uploaded
  * image, scans the live inventory (or builds the proposed repartition
@@ -1805,15 +1663,21 @@ static int pa220_web_build_result_response(void)
 	 * plan names it explicitly before any write is authorised. */
 	if (!target)
 		target = 3;
-	/* K8 ptable/cdt: these uploads are NOT pa220_image_parse formats
-	 * (a partition table is a raw MBR/GPT sector, a DTB is a raw FDT
-	 * blob), so they must be routed BEFORE the image parse -- otherwise
-	 * the parse rejects them with a generic "failed validation".  The
-	 * field name selects the flow; each handler does its own validation. */
-	if (!strcmp(pa220_web_install_field, "ptable"))
-		return pa220_web_build_ptable_result();
-	if (!strcmp(pa220_web_install_field, "cdt"))
-		return pa220_web_build_cdt_result();
+	/* v28b: the raw ptable write (whole upload -> eMMC LBA 0 at
+	 * /result, able to clobber the part2 rollback slot) and the cdt
+	 * SPI write (0x400000, read by nothing on PA-220) are removed.
+	 * Both upload types are refused outright -- before the image
+	 * parse, so a parseable payload posted under these field names
+	 * can never fall through to another planner.  Repartitioning is
+	 * planned inside the install flow (plan -> token -> apply ->
+	 * read-back verify), never written here. */
+	if (!strcmp(pa220_web_install_field, "ptable") ||
+	    !strcmp(pa220_web_install_field, "cdt")) {
+		printf("[web] result refused: upload type %s unsupported\n",
+		       pa220_web_install_field);
+		return pa220_web_build_fail_json("unknown",
+						 "upload type not supported");
+	}
 	if (pa220_image_parse((const uint8_t *)pa220_web_install_base,
 			      (uint64_t)pa220_web_install_bytes, &image))
 		return pa220_web_build_fail_json("unknown",
@@ -2692,22 +2556,6 @@ static void pa220_web_upload_finish(void)
 		  body[payload_start + 2] == 8) ||
 		  !memcmp(body + payload_start, "070701", 6)))
 		elf = 2;
-	/* K8 ptable: a partition-table image (DOS/MBR with the 0xAA55
-	 * signature at offset 510, or GPT with the "EFI PART" signature at
-	 * offset 512) -- flagged for the /result eMMC write flow. */
-	else if (file_size >= 512 &&
-		 ((body[payload_start + 510] == 0x55 &&
-		  body[payload_start + 511] == 0xAA) ||
-		  !memcmp(body + payload_start + 512, "EFI PART", 8)))
-		elf = 3;
-	/* K8 cdt: a device-tree blob (FDT magic 0xd00dfeed at offset 0) --
-	 * flagged for the /result SPI-flash write + reboot flow. */
-	else if (file_size >= 4 &&
-		 (((u32)body[payload_start] << 24) |
-		 ((u32)body[payload_start + 1] << 16) |
-		 ((u32)body[payload_start + 2] << 8) |
-		 (u32)body[payload_start + 3]) == 0xd00dfeedU)
-		elf = 4;
 
 	memmove(body, body + payload_start, file_size);
 	pa220_web_upload_bytes = file_size;

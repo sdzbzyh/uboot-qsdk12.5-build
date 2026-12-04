@@ -1,9 +1,10 @@
 /*
- * K8 ptable + cdt: the uBootKit PTABLE and CDT web flows.  Drives a
- * partition-table upload (multipart, field "ptable"), the /result
- * validate + eMMC LBA-0 write + reboot arm, an invalid-table refusal,
- * a device-tree upload (field "cdt"), the /result validate + SPI-flash
- * DTB-window write + reboot arm, and an invalid-DTB refusal.
+ * v28b: the raw ptable write and the cdt SPI write are removed.  Drives
+ * a partition-table upload (multipart, field "ptable") and asserts that
+ * POST /result refuses it with zero eMMC block writes and no reboot,
+ * for both a valid MBR and an invalid table; then asserts the same for
+ * a device-tree upload under the retired "cdt" field (zero SPI
+ * erase/write calls).
  * SPDX-License-Identifier: GPL-2.0+
  */
 #define main foreground_original_main
@@ -45,17 +46,13 @@ int pa220_host_storage_scan(struct pa220_partition_table *out)
  return 0;
 }
 
-/* ---- fake eMMC: captures the LBA-0 partition-table write ---- */
-static u8 mmc_lba0[512];
+/* ---- fake eMMC: counts EVERY block write (any LBA, any length) ---- */
 static unsigned mmc_write_count;
 static unsigned long mmc_block_write(int dev, unsigned long start,
                                      lbaint_t blkcnt, const void *buffer)
 {
- (void)dev;
- if (start == 0 && blkcnt == 1) {
-  memcpy(mmc_lba0, buffer, 512);
-  mmc_write_count++;
- }
+ (void)dev; (void)start; (void)buffer;
+ mmc_write_count++;
  return (unsigned long)blkcnt;
 }
 static unsigned long mmc_block_read(int dev, unsigned long start,
@@ -73,8 +70,9 @@ struct block_dev_desc *pa220_host_mmc_dev(void)
  return &fake_mmc;
 }
 
-/* ---- fake SPI flash: captures the DTB-window write ---- */
+/* ---- fake SPI flash: counts every erase/write call ---- */
 static u8 flash_image[16 * 1024 * 1024];
+static unsigned flash_write_count;
 static int fk_read(struct spi_flash *f, u32 off, size_t len, void *buf)
 {
  (void)f;
@@ -85,6 +83,7 @@ static int fk_read(struct spi_flash *f, u32 off, size_t len, void *buf)
 static int fk_write(struct spi_flash *f, u32 off, size_t len, const void *buf)
 {
  (void)f;
+ flash_write_count++;
  if (off + len > sizeof(flash_image)) return -1;
  memcpy(flash_image + off, buf, len);
  return 0;
@@ -92,6 +91,7 @@ static int fk_write(struct spi_flash *f, u32 off, size_t len, const void *buf)
 static int fk_erase(struct spi_flash *f, u32 off, size_t len)
 {
  (void)f;
+ flash_write_count++;
  if (off + len > sizeof(flash_image)) return -1;
  memset(flash_image + off, 0xFF, len);
  return 0;
@@ -302,75 +302,61 @@ int main(void)
  service_argv[1] = "web";
  service_argv[2] = NULL;
  memset(flash_image, 0x5A, sizeof(flash_image));
- memset(mmc_lba0, 0x5A, sizeof(mmc_lba0));
-
- /* pt-1: MBR partition-table upload -- /upload classifies it ptable. */
- total = pt_build_mbr(image);
  mmc_write_count = 0;
+ flash_write_count = 0;
+
+ /* pt-1: a valid MBR under field "ptable" uploads into RAM only. */
+ total = pt_build_mbr(image);
  if (pt_upload("pt-upload-mbr", "ptable", image, total)) return 1;
  PTC(pt_contains("\"status\":\"success\""));
- PTC(pt_contains("\"type\":\"ptable\""));
- PTC(mmc_write_count == 0); /* no write during upload */
+ PTC(!pt_contains("\"type\":\"ptable\"")); /* no ptable classification */
+ PTC(mmc_write_count == 0);
 
- /* pt-2: /result validates + writes to eMMC LBA 0 + arms reboot. */
- if (pt_post_form("pt-result-mbr", "/result")) return 1;
- PTC(pt_contains("\"status\":\"success\""));
- PTC(pt_contains("\"type\":\"ptable\""));
- PTC(pt_contains("\"reboot\":true"));
- PTC(mmc_write_count == 1);
- PTC(memcmp(mmc_lba0, image, 512) == 0);
- PTC(do_reset_stub_count >= 1); /* reboot fired after drain */
-
- /* pt-3: an invalid partition table is refused by /result. */
+ /* pt-2: /result refuses the ptable upload type: no write, no reboot. */
  {
-  unsigned resets_before = do_reset_stub_count;
-  unsigned writes_before = mmc_write_count;
+  int resets_before = do_reset_stub_count;
 
-  memset(image, 0, 512); /* no signature, no entries */
+  if (pt_post_form("pt-result-mbr", "/result")) return 1;
+  PTC(pt_contains("\"status\":\"fail\""));
+  PTC(pt_contains("upload type not supported"));
+  PTC(!pt_contains("\"reboot\":true"));
+  PTC(mmc_write_count == 0);
+  PTC(flash_write_count == 0);
+  PTC(do_reset_stub_count == resets_before);
+ }
+
+ /* pt-3: an invalid table under "ptable" is refused the same way. */
+ {
+  int resets_before = do_reset_stub_count;
+
+  memset(image, 0, 512);
   if (pt_upload("pt-upload-bad", "ptable", image, 512)) return 1;
   PTC(pt_contains("\"status\":\"success\""));
   if (pt_post_form("pt-result-bad", "/result")) return 1;
   PTC(pt_contains("\"status\":\"fail\""));
-  PTC(pt_contains("not a valid partition table"));
-  PTC(mmc_write_count == writes_before); /* nothing written */
-  PTC(do_reset_stub_count == resets_before); /* no reboot */
- }
-
- /* pt-4: DTB upload -- /upload classifies it cdt. */
- total = pt_build_fdt(image);
- if (pt_upload("pt-upload-fdt", "cdt", image, total)) return 1;
- PTC(pt_contains("\"status\":\"success\""));
- PTC(pt_contains("\"type\":\"cdt\""));
-
- /* pt-5: /result validates + writes to SPI-flash DTB window + reboot. */
- {
-  unsigned resets_before = do_reset_stub_count;
-
-  if (pt_post_form("pt-result-fdt", "/result")) return 1;
-  PTC(pt_contains("\"status\":\"success\""));
-  PTC(pt_contains("\"type\":\"cdt\""));
-  PTC(pt_contains("\"reboot\":true"));
-  /* DTB window at 0x400000 holds the written blob */
-  PTC(memcmp(flash_image + 0x400000, image, total) == 0);
-  /* the 64 KiB window was erased first (tail is 0xFF) */
-  PTC(flash_image[0x400000 + total] == 0xFF);
-  PTC(do_reset_stub_count >= resets_before + 1);
- }
-
- /* pt-6: an invalid DTB is refused by /result. */
- {
-  unsigned resets_before = do_reset_stub_count;
-
-  memset(image, 0, 128); /* no FDT magic */
-  if (pt_upload("pt-upload-bad-fdt", "cdt", image, 128)) return 1;
-  PTC(pt_contains("\"status\":\"success\""));
-  if (pt_post_form("pt-result-bad-fdt", "/result")) return 1;
-  PTC(pt_contains("\"status\":\"fail\""));
-  PTC(pt_contains("not a device tree"));
+  PTC(pt_contains("upload type not supported"));
+  PTC(mmc_write_count == 0);
   PTC(do_reset_stub_count == resets_before);
  }
 
- fprintf(stderr, "ptable/cdt checks: %u, failures: %u\n", pt_checks,
+ /* pt-4: a valid FDT under the retired "cdt" field is refused too --
+  * it must not reach the eMMC planner or touch SPI. */
+ {
+  int resets_before = do_reset_stub_count;
+
+  total = pt_build_fdt(image);
+  if (pt_upload("pt-upload-fdt", "cdt", image, total)) return 1;
+  PTC(pt_contains("\"status\":\"success\""));
+  PTC(!pt_contains("\"type\":\"cdt\""));
+  if (pt_post_form("pt-result-fdt", "/result")) return 1;
+  PTC(pt_contains("\"status\":\"fail\""));
+  PTC(pt_contains("upload type not supported"));
+  PTC(flash_write_count == 0);
+  PTC(mmc_write_count == 0);
+  PTC(do_reset_stub_count == resets_before);
+ }
+
+ fprintf(stderr, "ptable-reject checks: %u, failures: %u\n", pt_checks,
          pt_failures);
  return pt_failures ? 1 : 0;
 }

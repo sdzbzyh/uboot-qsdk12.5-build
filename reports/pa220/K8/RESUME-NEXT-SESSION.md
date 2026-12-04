@@ -18,9 +18,11 @@
 | 最近一次成功的固件构建 | run 47287839435，构建的是 `c82f981e`；`45c07fbd` 是这次 run 自动提交的发布提交 | Actions API |
 | 当前可烧录固件 | sha256 `ef321026dafeb1fb…`，1,548,392 B，crc32 `aa504280`。内容：v27 + 网页终端 + MAC 管理，不含 v28 | 下载复算 |
 | 设备上实际运行的版本 | 未知（最后一次确认的是 v26b，crc 050ecafa） | 用户报告 |
-| v28 | 本机 8 组测试通过；未构建；**不可烧录**（见 P2） | 用户报告 |
+| v28 | 本机 8 组测试通过；未构建；**不可烧录**，已被 v28b 取代 | 用户报告 |
+| v28b | 删除 cdt、移除 ptable 直接写盘；本机 8 组测试通过；未构建 | 会话 8dd2788f 本机运行 |
+| 进度 | P1 ✅（e0ae5270 + afc4dc0d）；P2 ✅（v28b，待用户快进主线并触发构建）；下一步 P3 | git log |
 
-## P1（最优先）：处理过时内容
+## P1（最优先）：处理过时内容 —— ✅ 已完成
 目的：让后续会话不再被互相冲突的旧规则卡住。只改文档，不改代码。
 
 1. **AGENTS.md**：已由用户提交新版。只需要核对它确实是现行版本（标题含“2026-12-04 重写”）。
@@ -41,7 +43,7 @@
 4. **reports/pa220/K8/IMPLEMENTATION.md**：约 852 行的 `71abc2f0` 改为 `cc366bf2`；v27 小节末尾补一句“v27 未单独构建，随 c82f981e 在 run 47287839435 中首次构建（固件 ef321026）”。
 5. 提交说明用 `docs(pa220): mark stale docs historical; sync HANDOVER/IMPLEMENTATION`，推送后向用户汇报并**停下**。
 
-## P2：修正 v28（用户 2026-12-04 的决定）
+## P2：修正 v28（用户 2026-12-04 的决定）—— ✅ 已完成（v28b，见 IMPLEMENTATION.md v28b 小节）
 1. **删除 cdt**（PA-220 上没有任何代码读取 SPI 0x400000，这个功能没有作用）：
    - 删除 `assets/pa220-fsdata/cdt.html`；
    - 删除 main.js 侧边栏里的 cdt 条目，以及 generate-pa220-fsdata.py ASSET_MAP 里的 cdt 条目；
@@ -79,7 +81,8 @@
 | v27 | cc366bf2（文档 bdae0f19） | 圆形进度；uboot 页去掉自定义升级功能 | 未单独构建 | 未验证 |
 | — | c82e78fc | 网页终端 + MAC 管理 | 47282328535 失败（cli-hooks） | — |
 | — | c82f981e | 测试桩 cmd_tbl_s 的 usage 字段挪到 cmd 之后 | 47287839435 成功 → 45c07fbd / ef321026 | 未验证 |
-| v28 | 1bf96c92 | initramfs / ptable / cdt | 未构建 | 不可烧录，待 P2 |
+| v28 | 1bf96c92 | initramfs / ptable / cdt | 未构建 | 不可烧录，已被 v28b 取代 |
+| v28b | 见 git log（`fix(pa220): drop cdt, remove raw ptable write (v28b)`） | 删除 cdt；ptable/cdt 上传类型一律拒绝，不写盘 | 未构建 | 未验证 |
 
 ## 3. 已知的坑（都已发生过）
 - main.js 会重绘页面，静态面板会被销毁。

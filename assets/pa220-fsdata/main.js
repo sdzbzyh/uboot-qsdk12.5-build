@@ -374,9 +374,7 @@ class SidebarManager {
                 items: [
                     { path: "/firmware.html", labelKey: "nav.firmware", id: "firmware" },
                     { path: "/uboot.html", labelKey: "nav.uboot", id: "uboot" },
-                    { path: "/initramfs.html", labelKey: "nav.initramfs", id: "initramfs" },
-                    { path: "/ptable.html", labelKey: "nav.ptable", id: "ptable" },
-                    { path: "/cdt.html", labelKey: "nav.cdt", id: "cdt" }
+                    { path: "/initramfs.html", labelKey: "nav.initramfs", id: "initramfs" }
                 ]
             },
             system: {
