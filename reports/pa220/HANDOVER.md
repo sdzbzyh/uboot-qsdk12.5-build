@@ -1,6 +1,6 @@
 # PA-220 U-Boot Web 升级（K8）交接文档
 
-- 日期：2026-12-03 起草（v26 发布日）；2026-12-04 同步。当前状态见 reports/pa220/K8/ 下最新的 RESUME 接续文档
+- 日期：2026-12-03 起草（v26 发布日）；2026-12-04 同步至 v28c（会话 8dd2788f）。当前状态见 reports/pa220/K8/ 下最新的 RESUME 接续文档
 - 主线：`arena/c9552be4-uboot-qsdk12-5-build`（基线 `feature/pa220-ubootkit-web` @ 473a1a9c）。各会话只推送自己的 `arena/<id>` 分支，由用户快进同步到主线（见根目录 AGENTS.md）
 - 本文档读者：接手 PA-220 U-Boot Web 升级（uBootKit 一键装机）的工程师/代理
 - 真源参考：uBootKit 上游 `chenxin527/uboot-qsdk12.5-build`（fsdata/env 模型与冻结前端 main.js 的语义基准）
@@ -12,6 +12,14 @@
 
 当前状态见 reports/pa220/K8/ 下最新的 RESUME 接续文档
 
+**v28c 时点速览（2026-12-04）**：
+- 设备现状（用户报告）：**没有重新分区**（仍是出厂 8 分区表）。OpenWrt initramfs-kernel 已通过 web 写入 part3，开机由 bootcmd 从 part3 读进内存引导：
+  `mmc read 0x21000000 0x7A21c0 0x17138 && bootoctlinux 0x21000000 numcores=4 endbootargs mem=0`
+  （0x7A21C0 = 8004032 = part3 起点；0x17138 = 94520 扇区 = 48,394,104 B）
+- 网页刷写流程（v28c）：firmware / uboot / initramfs 页是 uBootKit 原版空壳，`apply.js` 在原版卡片内完成 plan → 令牌 → apply → 回读，用圆形进度。**写入只由用户点击触发**（v24–v27 的“轮询到 armed 就自动开写”和卡片外的面板都已删除）。
+- 下一步：P3（重分区与目标分区），设计见 `reports/pa220/K9/REPARTITION-DESIGN.md`。
+- 本文 §4–§6 是 v24–v26 的历史分析，涉及 firmware.html 内联脚本、ensureApplyPanel、browser-sim 的内容都已过时，仅作背景。
+
 **一句话背景**：PA-220 的 OEM U-Boot 需要换成带 web 升级服务的自研 U-Boot。
 固件本体（SPI custom 区）烧录链路早已打通且稳定；卡了数月的是"网页上传后
 点击更新，设备永远不开始写 eMMC"。v24 找到并修掉根因（§4）。
@@ -22,15 +30,27 @@
 
 - 硬件：Palo Alto PA-220，CN7130-AAP pass1.2（Octeon III，4 核 1GHz / IO 500MHz / DDR 800MHz），8 GiB DRAM
 - SPI：W25Q128BV 16 MiB；自研 U-Boot 位于 custom 区 `0x250000+0x180000`
-- eMMC 分区（LBA/512B 扇区，权威值）：
+- eMMC 分区（LBA/512B 扇区，权威值；来源：main 分支根目录 `emmc-sfdisk.txt` / `emmc-parted.txt` / `pa220-mmcblk0.img.txt`，以及 2026-12-04 设备 MBR 读回）：
 
-| 分区 | 起 LBA | 扇区数 | 用途 |
-|---|---|---|---|
-| part1 | 16 | 3,952 | OEM 保留 |
-| part2 | 3,968 | 8,000,064 | 出厂 sysroot（**保持不动=回滚通道**） |
-| part3 | **8,004,032** (=0x7A2420) | 8,000,064 | **web 安装目标** |
-| part5 | 16,004,112 | — | 其它 |
+| 分区 | 起 LBA | 扇区数 | 类型 | 出厂文件系统 / 用途 |
+|---|---|---|---|---|
+| p1 | 16 | 3,952 | 主 0x83 | ext2，1.9 MiB（OEM） |
+| p2 | 3,968 | 8,000,064 | 主 0x83 | ext3，PAN-OS sysroot0。**保持不动=回滚通道**，v28c 起 `/result` 拒绝任何与它重叠的目标 |
+| p3 | **8,004,032 (=0x7A21C0)** | 8,000,064 | 主 0x83 | 出厂 ext3 sysroot1；**现在存放 web 写入的 OpenWrt 原始镜像**，web 安装默认目标 |
+| p4 | 16,004,096 | 41,798,656 | 扩展 0x05 | 到磁盘末尾 |
+| p5 | 16,004,112 | 24,000,048 | 逻辑 0x83 | ext3，11.4 GiB |
+| p6 | 40,004,176 | 8,000,048 | 逻辑 0x83 | ext3，3.8 GiB |
+| p7 | 48,004,240 | 3,952 | 逻辑 0x82 | swap |
+| p8 | 48,008,208 | 9,794,544 | 逻辑 0x83 | ext3，4.7 GiB |
 
+  容量 57,802,752 扇区（29,595,009,024 B）。逻辑分区数据 = EBR + 16 扇区。设备 MBR 读回（`mmc read 0x20000000 0 1; md.b 0x200001be 0x40`）：
+  ```
+  200001be: 00 01 01 00 83 03 10 3d 10 00 00 00 70 0f 00 00
+  200001ce: 00 00 01 3e 83 03 d0 ff 80 0f 00 00 40 12 7a 00
+  200001de: 00 03 d0 ff 83 03 d0 ff c0 21 7a 00 40 12 7a 00
+  200001ee: 00 03 d0 ff 05 03 d0 ff 00 34 f4 00 00 cc 7d 02
+  ```
+  （2026-12-04 之前的文档把 p3 写成 0x7A2420、把 p5 写成到磁盘末尾，都是错的。）
 - 网络：设备 `192.168.1.1`，HTTP 服务端口 80；串口进 U-Boot 控制台（autoboot 5 秒窗口，或 `pa220 ubootenter` 的 UBOOT:ABORT 机制）
 - 关键内存地址：`loadaddr=0x21000000`；上传暂存 `0x20000000`；设备读回验证暂存 `0x23000000`
 - 目标固件：OpenWrt `openwrt-octeon-generic-pan_pa-220-initramfs-kernel.bin`，48,394,104 字节，RAM CRC **5b58e78e**
@@ -45,11 +65,12 @@
 | `u-boot/common/cmd_pa220_web.c` | web 服务与安装执行器：上传 /result（武装）/mmc/plan（查询）/mmc/apply（逐块写+回读校验）、auto_reboot、U-Boot 区升级同理。**v24 修了 /mmc/plan armed JSON 少一个根闭括号**（~行 1111） |
 | `u-boot/net/http_handler.c` | HTTP 层。v23 起全响应注入 `Cache-Control: no-store`；**第 719 行 `Connection: close` 硬编码=事实连接模型（每请求一连接），勿按 keep-alive 建模** |
 | `u-boot/net/http_handler.h` | `HTTP_HANDLER_HEADER_CAPACITY`=256（v23 由 192 扩容；**给响应加头必须复核容量**） |
-| `assets/pa220-fsdata/firmware.html` | 装机页：内联脚本含 pollPlan（1s 轮询）/showPanel/applyChunks（一键流）。v24 加 `ensureApplyPanel()`（§4 缺陷 B） |
-| `assets/pa220-fsdata/main.js` | **冻结前端（UBootKit 原版）**，勿改。要点：`appInit('firmware')` → `FileUploadComponent.render()` → **`document.body.innerHTML` 整体重建**；`t()` 是全局函数可用；POST /upload(1973)、POST /result(2041) 由它发出 |
+| `assets/pa220-fsdata/firmware.html`、`uboot.html`、`initramfs.html` | v28c 起是 uBootKit 原版空壳（只有 head + `<body onload='appInit("…")'>`），与上游 `upload_html_handler` 生成的页面一致 |
+| `assets/pa220-fsdata/apply.js` | v28c：包装 FileUploadComponent 的 `continue` / `showSuccess`；`/result` 返回已武装的 install 后，在原版卡片内跑 plan → 令牌 → apply（firmware：`/mmc/*`；uboot：`/uboot/*`），圆形进度，完成态用原版文案 |
+| `assets/pa220-fsdata/main.js` | **冻结前端（UBootKit 原版）**，勿改（v28c 起 i18n 与 `continue()` 和上游逐字一致；剩余差异：侧边栏、reboot 用 POST、上传 status 0 重试一次、备份 partTypes 加 spi）。要点：`appInit('firmware')` → `FileUploadComponent.render()` → **`document.body.innerHTML` 整体重建**；`t()` 是全局函数可用；POST /upload(1973)、POST /result(2041) 由它发出 |
 | `u-boot/net/pa220_fsdata.c` | 由 `scripts/generate-pa220-fsdata.py` 从 assets 生成（gzip 存储）。**改 assets 后必须重新生成**，并记录输出 sha256 |
 | `tests/host/http_lifecycle/` | host 全套件：`bash run.sh`（EMMC/UBOOT/BACKUP/FSDATA/WEBENV/FOREGROUND/UPLOAD/TIME_WAIT…）；`run-service-sanitized.sh`、`run-timewait-sanitized.sh` 双 sanitized |
-| `tests/host/browser-sim/` | **浏览器级复现环境**（jsdom+undici）：`mock-server.js`（按 HAR 契约回放；armedBody 末尾括号数=缺陷 A 开关）+ `run.js`（15s 驱动+fetch 全程插桩）+ `diag.js`（DOM 存活探针）。依赖 `npm i jsdom` |
+| `tests/host/web-emu/` | v28c：真实后端 + 真实 socket 的模拟器（假 eMMC/SPI/env/MAC，出厂 8 分区），加 `audit/` 下的无头 Chromium 审查脚本（截图、完整刷写流程、逐个点按钮、和上游原版并排对比）。用法见目录 README。取代已删除的 `tests/host/browser-sim/`（v24 的 jsdom 回放） |
 | `reports/pa220/K8/IMPLEMENTATION.md` | v8→v24 逐版本实现与证据日志 |
 | `reports/pa220/K8/evidence/` | 用户交付的取证：`192.168.1.1.har`(v19)、`_v20/_v21/_v22/_v23.har`、串口文本、`raw_spi_*.bin` SPI 全量 dump |
 | `artifacts/pa220/builds/latest/` | CI publish 推送的**可烧 BIN**（每版带 .sha256） |
@@ -73,7 +94,7 @@
 | — | c82f981e / publish **45c07fbd** | **47287839435** 成功 | **ef321026dafeb1fb… / 1,548,392 / aa504280** | 测试桩 cmd_tbl_s 的 usage 字段挪到 cmd 之后；设备验证：未验证 |
 | v28 | 1bf96c92 | 未构建 | — | initramfs / ptable / cdt；设备验证：不可烧录，已被 v28b 取代 |
 | v28b | 2cb86388 | 未构建 | — | 删除 cdt；ptable/cdt 上传类型一律拒绝；设备验证：未验证 |
-| v28c | 见 git log（v28c） | 未构建 | — | 刷写显示按 uBootKit 原版重做（apply.js，进度在卡片内）；U-Boot 更新并重启生效；initramfs 接受 MIPS ELF，命令顺序修正；env 只列已设置变量；webterm cmdlist 不再截断；/index.html；详见 K8/IMPLEMENTATION.md v28c；设备验证：未验证 |
+| **v28c** | dc1a1705 + 714082f2 / publish **23e53002** | **47356050909** 成功 | **55178e5301618d94… / 1,545,672 / 01b7df6c** | 刷写显示按 uBootKit 原版重做（apply.js，进度在卡片内）；U-Boot 更新并重启生效；initramfs 接受 MIPS ELF，命令顺序修正；env 只列已设置变量；webterm cmdlist 不再截断；/index.html；part2 目标保护；删除 v24 repartition 分支和 ptable/cdt 死代码；/api/storage JSON；详见 K8/IMPLEMENTATION.md v28c；设备验证：未验证 |
 
 v8–v18 的服务生命周期教训（静默丢弃→RST→年龄门→相位锁→状态不变式→显式提示）已收敛进 v20/v21，与本根因无关，细节见 IMPLEMENTATION.md。
 
@@ -291,7 +312,7 @@ md.b 0x23000000 0x100                    ← 应全 ff
 然后走 §5.3 一键流写入；完成（verified）后**引导 part3 = 最终裁决**：
 
 ```
-mmc read 0x21000000 0x7A2420 0x17138
+mmc read 0x21000000 0x7A21C0 0x17138
 bootoctlinux 0x21000000 numcores=4 endbootargs mem=0
 ```
 
@@ -308,16 +329,17 @@ bootoctlinux 0x21000000 numcores=4 endbootargs mem=0
    额外线性进度条**；刷写/写入进度一律用 **uBootKit 圆形进度**
    （`.bar-circle` + `--percent` CSS 变量，见 main.js FileUploadComponent）。
 2. **uboot 页**：`/uboot.html` **去掉自定义升级功能**（确认门禁输入、应用按钮、
-   线性进度条），**沿用 uBootKit 页面逻辑**（统一上传管理器 + armed 自动开写 +
-   圆形进度，与 firmware.html 一致）；服务端 /uboot/plan + /uboot/apply 契约不变。
+   线性进度条），**沿用 uBootKit 页面逻辑**；服务端 /uboot/plan + /uboot/apply 契约不变。
+   v28c 更正：“armed 自动开写”已删除，现在由用户点“更新 / 更新并重启”触发，在原版卡片内显示进度（apply.js）。
+3. **页面布局**（2026-12-04）：显示必须遵循 uBootKit 原版，任何内容都不得出现在原版卡片之外。
 
 1. ~~v26 设备复测~~ → **已完成（2026-12-04，§4d）**：缺陷①写速度设备确认修复
    （14~15ms/512KiB）；缺陷②uboot 页 v26 未修好（面板被 main.js 重渲染销毁→空
    confirm 127 次）。**v26b 设备复测亦已通过**（v26b.txt：24 块走完、confirm
    恒为 APPLY-050ecafa、`uboot window verified crc=050ecafa`），两缺陷全部闭环。
-2. **part3 闭环**（§6）。
-3. **自动启动**：verified 后设备目前停串口等手动引导。落地方式（二选一）：
-   控制台 `setenv bootcmd 'mmc read 0x21000000 0x7A2420 0x17138 && bootoctlinux 0x21000000 numcores=4 endbootargs mem=0'` + `setenv bootdelay 3` + `saveenv`（D-028 已过时；这里引导的是 OpenWrt，不是 PAN-OS）；
+2. ~~**part3 闭环**（§6）~~ → **已完成（用户报告 2026-12-04）**：OpenWrt 已写入 part3，并从 part3 读进内存引导成功。
+3. ~~**自动启动**~~ → **已完成（用户报告 2026-12-04）**：bootcmd 已设为 `mmc read 0x21000000 0x7A21c0 0x17138 && bootoctlinux 0x21000000 numcores=4 endbootargs mem=0`。以下为原记录：verified 后设备目前停串口等手动引导。落地方式（二选一）：
+   控制台 `setenv bootcmd 'mmc read 0x21000000 0x7A21C0 0x17138 && bootoctlinux 0x21000000 numcores=4 endbootargs mem=0'` + `setenv bootdelay 3` + `saveenv`（D-028 已过时；这里引导的是 OpenWrt，不是 PAN-OS）；
    或并入 env 页能力（env 页代码已实现，见下）。
 4. ~~**U-Boot 页 web 升级**~~ → **已完成（v26b 设备复测：armed→verified，crc 050ecafa，见 §7.1）**（`/uboot/plan`→`/uboot/apply`，写 SPI custom 区）：
    v26b 已修根因（ensureApplyPanel 重建被 main.js 销毁的面板 + token 前置落位 +
@@ -327,7 +349,7 @@ bootoctlinux 0x21000000 numcores=4 endbootargs mem=0
    `sf read 0x20010000 0x250000 <len>` + crc32 对账。烧新 BIN 后先硬刷新页面（Ctrl+F5）；
    v27 起计划行不再带 `[page …]` 版本标记（PAGE_VERSION 已随自定义升级功能删除）。
 5. **env 编辑页面**：~~未做~~ → **代码已实现**（main.js envManager + 7 个 /env/* 端点，WEBENV 套件覆盖），设备端随 v25 复测确认即可。
-6. **装机选项收尾**：installTarget 选择器已 populated；"是否重分区"分支的服务端实现（repartition 字段已在 /result 契约里，`"repartition":null` 现值=不重分区）需设备验证。
+6. **装机选项** → 改由 **P3** 实现（`reports/pa220/K9/REPARTITION-DESIGN.md`）。v28c 已删除 installTarget 下拉框（它从未显示过）和 v24 的只规划不写盘的 repartition 分支（它会按一张没写入磁盘的分区表武装写入）。`"repartition":null` 字段保留在 /result 契约里。
 7. K9 发布报告（K8 关闭判据见 IMPLEMENTATION.md 末尾）。
 
 ---
@@ -341,7 +363,7 @@ bootoctlinux 0x21000000 numcores=4 endbootargs mem=0
 - `Connection: close` 逐响应硬编码是**事实**（http_handler.c:719）——浏览器每请求一连接，
   slot 在 LISTEN/ESTABLISHED/TIME_WAIT 循环，state 8 接管（`supersedes … adopting`）=正常形态；
   不要按 keep-alive 建模，不要把 state 8 当缺陷
-- 改 assets 页面必重跑 `scripts/generate-pa220-fsdata.py` 并记录新 sha256；改页面必过 browser-sim；
+- 改 assets 页面必重跑 `scripts/generate-pa220-fsdata.py` 并记录新 sha256；改页面后用 `tests/host/web-emu` 在浏览器里跑一遍（见其 README）；
   改 C 必过全套件 + 双 sanitized
 - main.js 是冻结前端：不修改；其 `body.innerHTML` 重建行为是所有"静态 DOM 消失"问题的第一嫌疑
 - 产物谱系：主（较大）annotation = PRODUCT 构建 = 可烧；十六进制程序化复核
@@ -372,8 +394,8 @@ U-Boot 本体在 SPI custom 区。若烧挂（串口无输出/启动失败）：
 - [x] eMMC 写入执行器 host 走查 + 回归绿（EMMC 55/0）
 - [x] 页面永不写入根因定案并修复（v24，两层缺陷，浏览器级 A/B 证明）
 - [x] **v24 设备一键流复测走通**（§5.3；370 块写入 → `mmc region verified crc=5b58e78e`）
-- [ ] part3 清空 → web 写入 → part3 引导成功（§6）
-- [ ] 自动启动落地（§7.3）
+- [x] part3 web 写入 → part3 引导成功（用户报告 2026-12-04）
+- [x] 自动启动落地（§7.3；用户报告 2026-12-04，bootcmd 见 §0）
 - [x] U-Boot 页 armed→verified 设备走通（§7.4；v26b，`uboot window verified crc=050ecafa`）
 - [ ] 设备 eMMC 安装实测成功、断电重启进 OpenWRT
 - 完成后进 K9（发布报告）。

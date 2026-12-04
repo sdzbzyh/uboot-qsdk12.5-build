@@ -361,16 +361,16 @@ pending 洪流 = "交换间隙"条件被陈旧旗标永久封死）**：
    立即接管**，不受年龄门限制（无可被抢占的活连接）。SYN_RECEIVED/
    忙槽保护不变。TIME_WAIT 119/0（新增终端态立即接管用例）。
 3. **part3 LBA 修正（我的算术错误，设备日志 `lba=8004032` 实锤）**：
-   4,098,064,384B ÷ 512 = **8004032 = 0x7A2420**（此前误算 8007968=
+   4,098,064,384B ÷ 512 = **8004032 = 0x7A21C0**（2026-12-04 更正：此处原写 0x7A2420，那是 8004640，十六进制算错，偏入 part3 608 扇区；用户设备上的 bootcmd 用的是正确的 0x7A21c0）（此前误算 8007968=
    0x7A3120，多 3936 扇区 ~1.97MB）。设备 MBR 与面板 plan（读 MBR）
    一直正确（`lba=8004032`）；测试夹具原值 8004032 本就对，被我"改错"
    现已恢复。**此前 CLI 写入 0x7A3120 偏入 part3 内部 ~1.97MB**（crc
    写读自洽但不在分区起点，属良性废数据）。正确命令 =
-   `mmc write 0x20000000 0x7A2420 0x17138` / 读回同址。bootcmd 模板：
-   `mmc read 0x21000000 0x7A2420 0x17138 && bootoctlinux 0x21000000
+   `mmc write 0x20000000 0x7A21C0 0x17138` / 读回同址。bootcmd 模板：
+   `mmc read 0x21000000 0x7A21C0 0x17138 && bootoctlinux 0x21000000
    numcores=4 endbootargs mem=0`。
 4. **自动启动（用户问题）**：bootcmd 在 web allowlist（env 页可改），
-   console 亦可直接：`setenv bootcmd 'mmc read 0x21000000 0x7A2420
+   console 亦可直接：`setenv bootcmd 'mmc read 0x21000000 0x7A21C0
    0x17138 && bootoctlinux 0x21000000 numcores=4 endbootargs mem=0'` +
    `setenv bootdelay 2` + `saveenv` + reset。bootdelay=5 现值可缩短。
 
@@ -921,6 +921,16 @@ v27 未单独构建，随 c82f981e 在 run 47287839435 中首次构建（固件 
 6. **`pa220_web_json_string` 潜在 bug**：遇到控制字符时写成了 `n += json_append(...)`，而 json_append 返回的是新偏移，于是 n 翻倍，输出被破坏。改为 `n =`。（上面第 5 条的测试暴露了它。）
 7. **`/index.html` 返回 404**：上游可以访问，main.js 也把它映射为 sysinfo。现在作为 `/` 的别名提供。
 
+8. **part2 保护（设计 P3 时发现）**：手工 POST `/result` 带 `target=2` 会武装一次写到 LBA 3968（part2 起点）的写入。现在凡是和出厂 part2 范围 [3968, 8004032) 重叠的目标一律拒绝（`target overlaps protected part2`，串口 `[web] result refused: target pN overlaps factory part2`），什么都不武装。
+9. **删除 v24 的只规划不写盘的 repartition 分支**：`mode=repartition` + `sizes` 会按一张**从未写入磁盘**的拟议分区表计算 LBA，并照样武装写入（`sizes=100,100` + `target=2` → LBA 204824，落在 part2 内部）。`pa220_web_build_repartition_table()` 和 `sizes` 字段已删除；`mode` 不是空也不是 `existing` 时拒绝（`install mode not supported`）。`/result` 响应里的 `"repartition":null` 保留（冻结契约）。重分区改由 P3 实现。
+10. **`/api/storage` 一直是非法 JSON**：结尾写成了 `]}]`（应为 `]}}`），从 K5 起就是坏的。当时没有页面解析它，所以没发现；P3 的目标分区下拉框要用它。已修，加了测试。
+11. **死代码**（用户 2026-12-04：“没有用的代码删掉”）：`http_handler.c` 里输出 `"ptable"` / `"cdt"` 的 `upload_image==3/4` 分支（v28b 之后已不可达）；`tests/host/browser-sim/`（v24 针对旧 firmware.html 的 jsdom 回放，页面已删，由 web-emu 取代）。
+12. **模拟器分区表**改成出厂的 8 分区（p5–p8 逻辑分区，p7 是 swap）。之前写的是 p5 一个分区占到磁盘末尾，是错的。host 测试夹具本来就是对的。
+
+**另外记录**：`tests/host/http_handler/`（只被旧的 p5-1d / p5-2b 工作流引用，不在 8 组之内）在 HEAD 上就有 30 个失败（用 git archive 取 HEAD 单独跑确认过，和本次改动无关），已过时。没有修，也没有删。
+
 **审查中确认无问题的**：其余页面的静态布局与上游一致（只有配色不同）。所有按钮都有效果；“无效果”的几个分别是：打开文件选择框、聚焦输入框、切换主题属性、默认已全选。syslog 用长轮询，所以 networkidle 超时，上游也一样。
 
-**验证**：本机 8 组测试全部通过（http-lifecycle 包括：UBOOT 92、initramfs 45、WEBENV 111、WEBTERM-MAC 67、FSDATA 73、ptable-reject 21、EMMC 73）。改动文件编译零警告（cli-hooks 那 6 条 missing-initializer 是原有的，来自它自己生成的测试代码）。在模拟器 + 无头 Chromium 上，中英文各跑了一遍完整流程，四种组合全部符合原版显示：U-Boot 更新、U-Boot 更新并重启（校验后复位 1 次）、固件更新（不复位）、固件更新并重启（校验后复位 1 次）。initramfs 显示“启动成功”加转圈。fsdata 已重新生成，sha256 `34605c6c7d66022c…`。设备未验证。
+**验证**：本机 8 组测试全部通过（http-lifecycle 包括：UBOOT 92、initramfs 45、WEBENV 111、WEBTERM-MAC 67、FSDATA 73、ptable-reject 21、EMMC 73）。改动文件编译零警告（cli-hooks 那 6 条 missing-initializer 是原有的，来自它自己生成的测试代码）。在模拟器 + 无头 Chromium 上，中英文各跑了一遍完整流程，四种组合全部符合原版显示：U-Boot 更新、U-Boot 更新并重启（校验后复位 1 次）、固件更新（不复位）、固件更新并重启（校验后复位 1 次）。第 8–12 条之后又重跑了 8 组测试（UPLOAD 49/0），并在模拟器上复测：手工 POST 的 `target=2` / `mode=repartition` 被拒绝且 `/mmc/plan` 为 not_armed，默认目标仍为 p3（LBA 8004032，令牌 APPLY-5b58e78e）；浏览器跑固件更新并重启（中文）、U-Boot 更新（英文）均正常。initramfs 显示“启动成功”加转圈。fsdata 已重新生成，sha256 `34605c6c7d66022c…`。
+
+**发布**：CI run 47356050909 构建 `714082f2` 成功，发布提交 `23e53002`。可烧录 BIN：sha256 `55178e5301618d94a40711a6cc08de4bb58ab9c464561e53d995a3cc4006479f`，1,545,672 B，crc32 `01b7df6c`（本机复算，与 CI 主 annotation 一致；离 SPI 窗口上限还有 27,192 B）。BIN 中可以找到 v28c 新增的串口 / 错误字符串。设备未验证。
