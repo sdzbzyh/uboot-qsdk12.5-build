@@ -832,5 +832,6 @@ uboot.html + mock server 的 /uboot/plan、/uboot/apply 契约）：armed 后自
 开写，24/24 块走完，服务端收到的 confirm 全为 `APPLY-4f8abc1d`
 （0 空 0 错），面板 `[page v26b]`、状态 "U-Boot written and verified"。
 同时修复 mock-server.js 的 `const path` 重复声明（该文件此前无法启动）。
-**待办**：v26b 需新 BIN（fsdata 变更）烧录后设备复测；烧前硬刷新页面
-确认 `[page v26b]`。
+**待办**：v26b 已构建发布——CI **47246377594 GREEN**，publish **5089d0a1**，
+BIN **48af5f653874fb41… / 1,542,184 (0x178828) / crc32 50ecafa**（+928 B vs v26）。
+烧录后设备复测；烧前硬刷新页面确认 `[page v26b]`。
