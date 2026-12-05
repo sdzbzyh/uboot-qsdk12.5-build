@@ -26,9 +26,9 @@
 | 设备上运行的 U-Boot | **v33**（CI 47490645992，sha256 `771feef945e3ee340f4df2930e7a62067def4d94f19765cd26a3627a54b83a19`，1,588,488 B，窗口余量 508,664 B，发布提交 304102d5） | 用户报告 |
 | 设备 eMMC | 出厂 8 分区表未动；**p3 = OpenWrt ext4 根文件系统**（去掉 `64bit`），内核 `p3:/boot/vmlinux.oct3-mp`（root 已改成 p3），由 `scripts/pa220-install-p3` 安装，用户确认能启动 | 用户报告 2026-12-05 |
 | 设备 bootcmd | `ext4load mmc 0:3 0x21000000 /boot/vmlinux.oct3-mp && bootoctlinux 0x21000000 numcores=4 endbootargs`（按 K10/P3-INSTALL.md 手动设置；未逐字核对） | 未验证 |
-| **v34（代码完成，未构建）** | B1 擦除不越界；A1–A6 系统扫描 / 启动管理页（`/boot.html` + `bootmgr.js`）/ `pa220boot` / 默认 bootcmd 回退 p3（补丁 0019）/ 安装页文件系统保护；C 串口分级 `pa220_web_log`；logo 原件移到 `assets/brand/panw/`。详见 IMPLEMENTATION.md v34、`doc/PA220.md`“当前状态” | git log；8 组测试 |
+| **v34（已构建，未上机）** CI 47502737190，sha256 `150b9aad49f2ff9f4421277d69a097f579540dd7fe835eb2c66bd7c26ee27618`，1,602,856 B，crc32 `185bc3dd`，余量 494,296 B（发布提交 ec0753d0）；实机测试清单 `reports/pa220/V34-DEVICE-TEST.md` | B1 擦除不越界；A1–A6 系统扫描 / 启动管理页（`/boot.html` + `bootmgr.js`）/ `pa220boot` / 默认 bootcmd 回退 p3（补丁 0019）/ 安装页文件系统保护；C 串口分级 `pa220_web_log`；logo 原件移到 `assets/brand/panw/`。详见 IMPLEMENTATION.md v34、`doc/PA220.md`“当前状态” | git log；8 组测试 |
 | 收尾清单 | `reports/pa220/WRAPUP-CHECKLIST.md`：A7 暂不做；**D 上机验证放最后** | — |
-| 下一步 | 1）用户同意后构建 v34（CI `pa220-p5-2c-octeon.yml` dispatch build + publish）；2）上机按清单 D 验证；3）U-Boot 完成后进入 OpenWrt 定制；4）仓库整理：私有构建仓库（不含工作痕迹）+ 公开发布仓库（只有截图和用法） | 用户 2026-12-05 |
+| 下一步 | 1）~~构建 v34~~（已完成）；2）用户按 `V34-DEVICE-TEST.md` 上机验证（T0–T11），根据回传修复；3）U-Boot 完成后进入 OpenWrt 定制；4）仓库整理：私有构建仓库（不含工作痕迹）+ 公开发布仓库（只有截图和用法） | 用户 2026-12-05 |
 
 v30 及更早的固件 sha256 / 窗口数据见 §4 版本谱系和 IMPLEMENTATION.md 对应小节。
 
@@ -79,7 +79,7 @@ v30 及更早的固件 sha256 / 窗口数据见 §4 版本谱系和 IMPLEMENTATI
 | **v31** | 8c60cdc2 | 网页终端 / MAC / 分区卷标 / logo 页脚 / 备份多块读 + 测速 | **47475581438 / 98894465**（发布提交 35a09866，1,587,432 B，窗口余量 509,720 B） | 未验证 |
 | v32 | 8059eabe + 本次提交 | 备份发送滑动窗口；U-Boot 写入 64 KiB 块擦除 + 只探测一次 SPI + 写入耗时汇总 | **47480004396 / 58928636**（发布提交 7c1ac1bc，1,588,008 B，余量 509,144 B） | 未验证 |
 | v33 | 8fa686ea + 2db73eed | CLI 空闲轮询一次收完队列（原每毫秒一帧）；CRC32 查表；eMMC / U-Boot 写入不再逐块重算整镜像 CRC；bootcmd 先启动硬盘系统（p1 /vmlinux.oct3-mp）；拒绝 sysupgrade tar | **47490645992 / 771feef9**（发布提交 304102d5，1,588,488 B，余量 508,664 B） | 未验证 |
-| v34 | bdd08cae + 本次提交 | B1 擦除不越界；A1–A6 p3 系统适配与启动管理页；`pa220boot`；补丁 0019；C 串口分级；logo 搬迁 | 未构建 | 未验证 |
+| v34 | bdd08cae + efb2d26f + 15191605 | B1 擦除不越界；A1–A6 p3 系统适配与启动管理页；`pa220boot`；补丁 0019；C 串口分级；logo 搬迁 | **47502737190 / 150b9aad**（发布提交 ec0753d0，1,602,856 B，余量 494,296 B） | 未验证 |
 | **v28c** | dc1a1705 + 714082f2 | 刷写显示按原版；审查修复；part2 保护；删除死代码 | **47356050909 / 55178e53**（发布提交 23e53002） | 未验证 |
 
 ## 5. 已知的坑（都已发生过）
