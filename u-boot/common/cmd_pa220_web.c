@@ -382,7 +382,7 @@ static u8 pa220_web_mmc_done_ok;
 static u8 pa220_web_mmc_set_bootcmd;
 static u8 pa220_web_mmc_bootable;
 static const char *pa220_web_bootcmd_state = "none";
-static char pa220_web_bootcmd_value[160];
+static char pa220_web_bootcmd_value[320]; /* v33: disk + raw chain */
 /* K7.5: POST /reboot arms this only after the 200 JSON response has been
  * built; the reset fires once the connection has drained (all response
  * bytes ACKed and the FIN emitted), so the browser always sees the page. */
@@ -410,6 +410,27 @@ static char pa220_web_boot_cmd[96];
  * transition).  The listener guard resets a slot that sits still. */
 static u32 pa220_web_progress_ms;
 static char pa220_web_json_buf[4096];
+
+/* v33: an armed plan's payload lives in the RAM load area.  The apply
+ * handlers no longer re-parse and re-CRC the whole payload per chunk, so
+ * every path that is about to overwrite that area must drop the armed
+ * plans (and the validated-image flag) first. */
+static void pa220_web_install_invalidate(void)
+{
+	pa220_web_install_valid = 0;
+	pa220_web_uboot_armed = 0;
+	pa220_web_mmc_armed = 0;
+	pa220_web_boot_pending = 0;
+}
+
+/* v33: an OpenWrt "*-sysupgrade.tar" (ustar, member sysupgrade-<board>/)
+ * is a sysupgrade container for the running OpenWrt, not a raw image. */
+static int pa220_web_is_sysupgrade_tar(const u8 *p, u32 len)
+{
+	if (len < 512 || memcmp(p + 257, "ustar", 5))
+		return 0;
+	return !memcmp(p, "sysupgrade-", 11);
+}
 
 static const char *pa220_web_ci_find(const char *hay, u16 hay_len,
 				     const char *needle);
@@ -1156,7 +1177,6 @@ static u8 pa220_web_uboot_verify[4096];
 static int pa220_web_build_uboot_apply(void)
 {
 	struct pa220_web_form_fields fields;
-	struct pa220_image_info image;
 	struct spi_flash *sf;
 	u64 off, voff;
 	u32 chunk, n, crc, got, t, t2;
@@ -1203,16 +1223,12 @@ static int pa220_web_build_uboot_apply(void)
 		return pa220_web_apply_fail("uboot",
 			"confirm_mismatch",
 			"type the confirm token exactly as shown");
-	if (pa220_image_parse((const uint8_t *)pa220_web_install_base,
-			      (uint64_t)pa220_web_install_bytes, &image) ||
-	    image.format != PA220_IMAGE_OCTEON_BOOTLOADER)
-		return pa220_web_apply_fail("uboot",
-			"unknown", "RAM image is not an OCTEON bootloader");
+	/* v33: no per-request parse + whole-image CRC any more (25 x 1.5 MiB
+	 * per write).  Any upload that reserves the RAM load area disarms
+	 * the plan first (pa220_web_install_invalidate), every chunk is
+	 * byte-compared against RAM after writing, and the final window
+	 * readback must match the CRC taken at arm time. */
 	base = (const u8 *)pa220_web_install_base;
-	if (pa220_web_crc32(0, base, (u32)pa220_web_uboot_total) !=
-	    pa220_web_uboot_ram_crc)
-		return pa220_web_apply_fail("uboot",
-			"unknown", "RAM image changed since arming");
 	if (!pa220_web_uboot_fits(pa220_web_uboot_total))
 		return pa220_web_apply_fail("uboot", "too_large",
 			"U-Boot image does not fit the SPI window");
@@ -1423,20 +1439,37 @@ static int pa220_web_build_mmc_plan_response(void)
 
 /* P3-3: after the region verified, point bootcmd at it.  A failure is
  * only reported (the image is written); the page shows the command. */
+/*
+ * v33: disk-first boot command.  The installed OpenWrt (pa220-install /
+ * sysupgrade: p1 ext3 with /vmlinux.oct3-mp, p2 ext4 root) is what the
+ * board finally runs; the original U-Boot's CONFIG_BOOTCOMMAND loads it.
+ * v32 only ever wrote "mmc read <slot> && bootoctlinux", so a disk system
+ * was never booted, and a non-ELF write left bootcmd unset.  Same
+ * "a || b; c" form as
+ * CONFIG_BOOTCOMMAND -- this hush skips every pipe up to the next ';'
+ * after a short-circuit, so "a || b && c" would not work; bootoctlinux
+ * refuses a non-ELF load address and returns, so the chain falls through.
+ */
+#define PA220_WEB_DISK_BOOTCMD \
+	"ext2load mmc 0:1 0x21000000 /vmlinux.oct3-mp || " \
+	"ext2load mmc 0:1 0x21000000 /vmlinux.oct3-mp.bak; " \
+	"bootoctlinux 0x21000000 numcores=4 endbootargs"
+
 static void pa220_web_mmc_point_bootcmd(void)
 {
 	const char *now;
 
-	sprintf(pa220_web_bootcmd_value,
-		"mmc read 0x21000000 0x%llx 0x%llx && bootoctlinux "
-		"0x21000000 numcores=4 endbootargs mem=0",
-		(unsigned long long)pa220_web_mmc_start_lba,
-		(unsigned long long)pa220_web_mmc_sectors);
-	if (!pa220_web_mmc_bootable) {
-		pa220_web_bootcmd_state = "skipped";
-		printf("[web] bootcmd unchanged: image is not ELF\n");
-		return;
-	}
+	/* ELF: disk system first, then the ELF just written (the RAM image /
+	 * installer).  Anything else: the disk system only. */
+	if (pa220_web_mmc_bootable)
+		sprintf(pa220_web_bootcmd_value,
+			PA220_WEB_DISK_BOOTCMD "; mmc read 0x21000000 0x%llx "
+			"0x%llx && bootoctlinux 0x21000000 numcores=4 "
+			"endbootargs mem=0",
+			(unsigned long long)pa220_web_mmc_start_lba,
+			(unsigned long long)pa220_web_mmc_sectors);
+	else
+		strcpy(pa220_web_bootcmd_value, PA220_WEB_DISK_BOOTCMD);
 	if (setenv("bootcmd", pa220_web_bootcmd_value) || saveenv()) {
 		pa220_web_bootcmd_state = "failed";
 		printf("[web] bootcmd -> save FAILED\n");
@@ -1499,7 +1532,6 @@ static u8 pa220_web_mmc_verify[65536]; /* K8 v25: 16x fewer read calls */
 static int pa220_web_build_mmc_apply(void)
 {
 	struct pa220_web_form_fields fields;
-	struct pa220_image_info image;
 	struct block_dev_desc *d;
 	u64 off, lba, voff;
 	u32 chunk, n, crc, got, take, write_ms, verify_ms, t0;
@@ -1529,17 +1561,13 @@ static int pa220_web_build_mmc_apply(void)
 		return pa220_web_apply_fail("mmc",
 			"confirm_mismatch",
 			"type the confirm token exactly as shown");
-	if (pa220_image_parse((const uint8_t *)pa220_web_install_base,
-			      (uint64_t)pa220_web_install_bytes, &image) ||
-	    image.format == PA220_IMAGE_OCTEON_BOOTLOADER)
-		return pa220_web_apply_fail("mmc",
-			"unknown", "RAM image does not match the armed plan");
+	/* v33: the per-request parse + whole-payload CRC is gone -- the v32
+	 * device log wrote a 48 MiB image as 94 requests, each re-reading
+	 * all 48 MiB.  Uploads disarm the plan when they reserve RAM
+	 * (pa220_web_install_invalidate); chunk readback compares against
+	 * RAM and the final region CRC must equal the CRC taken at arm. */
 	base = (const u8 *)pa220_web_install_base +
 	       pa220_web_mmc_payload_off;
-	if (pa220_web_crc32(0, base, pa220_web_mmc_payload_size) !=
-	    pa220_web_mmc_ram_crc)
-		return pa220_web_apply_fail("mmc",
-			"unknown", "RAM image changed since arming");
 	if (pa220_web_backup_parse_u64(fields.offset, &off) ||
 	    off % 512ULL || off >= pa220_web_mmc_payload_size)
 		return pa220_web_apply_fail("mmc",
@@ -2974,6 +3002,17 @@ static int pa220_web_build_result_response(void)
 		return pa220_web_build_fail_json("unknown",
 						 "upload type not supported");
 	}
+	/* v33: the OpenWrt disk system ships as *-sysupgrade.tar (kernel
+	 * ELF + root tar.gz); it is installed from the running initramfs
+	 * (pa220-install / sysupgrade), never written raw. */
+	if (pa220_web_is_sysupgrade_tar(
+		    (const u8 *)pa220_web_install_base,
+		    pa220_web_install_bytes)) {
+		printf("[web] result refused: OpenWrt sysupgrade tar\n");
+		return pa220_web_build_fail_json("unknown",
+			"OpenWrt sysupgrade .tar: boot the initramfs, then run "
+			"pa220-install or sysupgrade inside it");
+	}
 	if (pa220_image_parse((const uint8_t *)pa220_web_install_base,
 			      (uint64_t)pa220_web_install_bytes, &image))
 		return pa220_web_build_fail_json("unknown",
@@ -4082,10 +4121,7 @@ static int pa220_web_upload_begin(const struct http_request *q)
 			return -1;
 #endif
 		/* The segment overwrites any staged firmware image. */
-		pa220_web_install_valid = 0;
-		pa220_web_mmc_armed = 0;
-		pa220_web_uboot_armed = 0;
-		pa220_web_boot_pending = 0;
+		pa220_web_install_invalidate();
 		pa220_web_upload_active = 1;
 		pa220_web_restore_upload = 1;
 		pa220_web_upload_base = base;
@@ -4146,6 +4182,8 @@ static int pa220_web_upload_begin(const struct http_request *q)
 		if (!pa220_web_upload_boundary_len || !cl)
 			return 0; /* sink stays NULL: finish reports the framing failure */
 		pa220_web_webterm_upload = 1;
+		/* v33: the file lands on the staged firmware image. */
+		pa220_web_install_invalidate();
 #ifdef PA220_WEB_HOST_TEST
 		if (pa220_host_upload_reserve(cl, &base))
 			return -1;
@@ -4167,6 +4205,8 @@ static int pa220_web_upload_begin(const struct http_request *q)
 	pa220_web_upload_extract_boundary(q);
 	if (!pa220_web_upload_boundary_len || !cl)
 		return 0; /* sink stays NULL: finish reports the framing failure */
+	/* v33: a new image replaces the staged one; armed plans die here. */
+	pa220_web_install_invalidate();
 #ifdef PA220_WEB_HOST_TEST
 	if (pa220_host_upload_reserve(cl, &base))
 		return -1;

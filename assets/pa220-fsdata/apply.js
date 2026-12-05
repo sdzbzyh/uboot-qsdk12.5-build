@@ -191,8 +191,7 @@
             'pa220.target.p2': 'protected (PAN-OS rollback)',
             'pa220.target.hint': 'LBA {start}, {size}; image needs {need}',
             'pa220.boot': 'Boot',
-            'pa220.boot.check': 'Point bootcmd at this partition after writing',
-            'pa220.boot.noelf': 'The image is not ELF: bootoctlinux cannot boot it, bootcmd stays unchanged',
+            'pa220.boot.check': 'Set bootcmd after writing (disk system first)',
             'pa220.rp.open': 'Repartition…',
             'pa220.rp.close': 'Hide repartition',
             'pa220.rp.region': 'Area to repartition',
@@ -221,8 +220,7 @@
             'pa220.rp.done': 'Partition table written and verified. Target set to p{idx}.',
             'pa220.rp.fail': 'Failed: {msg}',
             'pa220.res.saved': 'bootcmd set to: {cmd}',
-            'pa220.res.failed': 'Setting bootcmd failed. Set it on the Env page: {cmd}',
-            'pa220.res.skipped': 'bootcmd unchanged (image is not ELF).'
+            'pa220.res.failed': 'Setting bootcmd failed. Set it on the Env page: {cmd}'
         },
         'zh-cn': {
             'pa220.target': '安装到分区',
@@ -231,8 +229,7 @@
             'pa220.target.p2': '受保护（PAN-OS 回滚）',
             'pa220.target.hint': 'LBA {start}，{size}；镜像需要 {need}',
             'pa220.boot': '开机启动',
-            'pa220.boot.check': '写入后把 bootcmd 指向该分区',
-            'pa220.boot.noelf': '镜像不是 ELF，bootoctlinux 无法启动，bootcmd 保持不变',
+            'pa220.boot.check': '写入后设置 bootcmd（优先启动硬盘系统）',
             'pa220.rp.open': '重新分区…',
             'pa220.rp.close': '收起重新分区',
             'pa220.rp.region': '重新分区的范围',
@@ -261,8 +258,7 @@
             'pa220.rp.done': '分区表已写入并校验通过，目标已设为 p{idx}。',
             'pa220.rp.fail': '失败：{msg}',
             'pa220.res.saved': 'bootcmd 已设置为：{cmd}',
-            'pa220.res.failed': 'bootcmd 设置失败，请在环境变量页手动设置：{cmd}',
-            'pa220.res.skipped': 'bootcmd 未修改（镜像不是 ELF）。'
+            'pa220.res.failed': 'bootcmd 设置失败，请在环境变量页手动设置：{cmd}'
         }
     };
     if (typeof I18N === 'object' && I18N) {
@@ -526,17 +522,17 @@
         th.textContent = p ? T('pa220.target.hint', {
             start: p.start_lba, size: human(p.sectors),
             need: human(st.image_sectors || 0) }) : '';
-        if (st && !st.image_bootable) {
-            box.checked = false;
-            box.disabled = true;
-            bh.textContent = T('pa220.boot.noelf');
-        } else {
-            box.disabled = false;
-            bh.textContent = p && box.checked ?
-                'mmc read 0x21000000 0x' + p.start_lba.toString(16) + ' 0x' +
+        /* v33: mirrors pa220_web_mmc_point_bootcmd -- the installed disk
+         * system (p1 /vmlinux.oct3-mp) first; an ELF written here is the
+         * raw fallback. */
+        bh.textContent = !box.checked ? '' :
+            'ext2load mmc 0:1 0x21000000 /vmlinux.oct3-mp || ' +
+            'ext2load mmc 0:1 0x21000000 /vmlinux.oct3-mp.bak; ' +
+            'bootoctlinux 0x21000000 numcores=4 endbootargs' +
+            (p && st && st.image_bootable ?
+                '; mmc read 0x21000000 0x' + p.start_lba.toString(16) + ' 0x' +
                 (st.image_sectors || 0).toString(16) +
-                ' && bootoctlinux 0x21000000 numcores=4 endbootargs mem=0' : '';
-        }
+                ' && bootoctlinux 0x21000000 numcores=4 endbootargs mem=0' : '');
     };
 
     Install.prototype.regionStart = function (region) {

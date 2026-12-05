@@ -616,12 +616,18 @@ int main(void)
   /* P3-3: 192 sectors from LBA 8004032 hold no whole erase group:
    * no erase at all (programming covers it). */
   MCC(fk_erase_calls == 1);
-  /* P3-3: set_bootcmd=true + ELF64 -> bootcmd points at the slot. */
+  /* P3-3 / v33: set_bootcmd=true + ELF64 -> the installed disk system
+   * (p1 /vmlinux.oct3-mp, as CONFIG_BOOTCOMMAND) first, then the ELF
+   * just written to the slot. */
   MCC(mc_contains("\"bootcmd_state\":\"saved\""));
   MCC(pa220_host_getenv("bootcmd") != NULL &&
       !strcmp(pa220_host_getenv("bootcmd"),
+              "ext2load mmc 0:1 0x21000000 /vmlinux.oct3-mp || "
+              "ext2load mmc 0:1 0x21000000 /vmlinux.oct3-mp.bak; "
+              "bootoctlinux 0x21000000 numcores=4 endbootargs; "
               "mmc read 0x21000000 0x7a21c0 0xc0 && bootoctlinux "
               "0x21000000 numcores=4 endbootargs mem=0"));
+  MCC(mc_contains("/vmlinux.oct3-mp.bak; bootoctlinux"));
  }
  /* mc-9 (v22, uBootKit one-click): /result with auto_reboot=true arms
   * the reset at verify time -- the apply response drains and the
@@ -649,6 +655,50 @@ int main(void)
    return 1;
   MCC(mc_contains("\"done\":1"));
   MCC(do_reset_stub_count == resets_before + 1);
+ }
+ /* mc-10 (v33): apply no longer re-parses / re-CRCs the payload per
+  * chunk, so starting any upload must disarm the plan.  An OpenWrt
+  * sysupgrade tar is then refused at /result with a clear message. */
+ {
+  static u8 tarball[4096];
+
+  sprintf((char *)mc_body,
+          "--7f3b9e2a\r\n"
+          "Content-Disposition: form-data; name=\"mode\"\r\n"
+          "\r\nexisting\r\n"
+          "--7f3b9e2a--\r\n");
+  sprintf(head,
+          "POST /result HTTP/1.1\r\nHost: h\r\n"
+          "Content-Type: multipart/form-data; boundary=7f3b9e2a\r\n"
+          "Content-Length: %u\r\n\r\n",
+          (u32)strlen((char *)mc_body));
+  mc_set_wire(head, mc_body, (u32)strlen((char *)mc_body));
+  if (mc_exchange("mc-result-rearm")) return 1;
+  MCC(mc_contains("\"status\":\"success\""));
+  mc_set_wire("GET /mmc/plan HTTP/1.1\r\nHost: h\r\n\r\n", NULL, 0);
+  if (mc_exchange("mc-plan-rearm")) return 1;
+  MCC(mc_take_token(token, sizeof(token)));
+
+  memset(tarball, 0, sizeof(tarball));
+  memcpy(tarball, "sysupgrade-pan_pa-220/", 22);
+  memcpy(tarball + 257, "ustar", 5);
+  if (mc_upload("mc-upload-tar", tarball, sizeof(tarball))) return 1;
+  MCC(mc_contains("\"status\":\"success\""));
+  if (mc_post_form("mc-apply-stale", "/mmc/apply", token, "0x0"))
+   return 1;
+  MCC(mc_contains("\"status\":\"fail\""));
+  MCC(mc_contains("not_armed"));
+  sprintf((char *)mc_body,
+          "--7f3b9e2a\r\n"
+          "Content-Disposition: form-data; name=\"mode\"\r\n"
+          "\r\nexisting\r\n"
+          "--7f3b9e2a--\r\n");
+  mc_set_wire(head, mc_body, (u32)strlen((char *)mc_body));
+  if (mc_exchange("mc-result-tar")) return 1;
+  MCC(mc_contains("\"status\":\"fail\""));
+  MCC(mc_contains("sysupgrade .tar"));
+  MCC(mc_contains("pa220-install"));
+  MCC(mc_json_balanced());
  }
  (void)off;
 

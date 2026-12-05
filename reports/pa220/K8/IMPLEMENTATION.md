@@ -1004,3 +1004,18 @@ v27 未单独构建，随 c82f981e 在 run 47287839435 中首次构建（固件 
 - 根因 2（U-Boot 写入的约 4 s 额外开销）：CRC32 是逐位实现（每字节 8 次移位异或），每个 apply 请求都对整个 1.5 MiB RAM 镜像算两遍（`pa220_image_parse` 一遍、“RAM image changed” 检查一遍），25 个请求。改为 256 项查表（`pa220_web_crc32`、`pa220_image.c crc32_ieee`），与 zlib 结果一致（随机 1 MB + 分段链式对比已验证）。
 - 测试：test_service_lifecycle 新增排空 / 空队列 / 预算上限用例（249 项）；8 组全部通过，gnu89 零警告；补丁 0009 对原版 main.c `git apply --check` 通过。
 - 预期（未实测）：备份和上传不再受每毫秒一帧限制；U-Boot 写入减少约 3–4 s。
+
+### v33 第二部分 —— eMMC 写入提速 + 硬盘固件 bootcmd
+- 用户 v32 串口日志：48,394,104 B 的 initramfs 写到 p3，93 个 512 KiB 请求，卡端每块写 / 校验约 0–16 ms，但每个 `/mmc/apply` 请求都先 `pa220_image_parse()` 再对**整个 48 MiB** 算一遍 CRC（93 次，每次 48 MiB）。U-Boot 写入同样每块重算 1.5 MiB 两遍。
+- 修复：apply 不再逐块解析 / 整体 CRC。整体 CRC 只在 `/result` 布置计划时算一次（令牌 `APPLY-<crc>`）。安全性改由以下保证：
+  - 任何会覆盖 RAM 加载区的上传（`/upload`、`/webterm/upload`、`/restore/segment`）在预留 RAM 时调用 `pa220_web_install_invalidate()`，撤销已布置的 U-Boot / eMMC 计划和待启动的 initramfs（原来 `/webterm/upload` 不撤销，是靠逐块 CRC 兜底）。
+  - 每块写后读回，与 RAM 逐字节比较（不变）。
+  - 最后一块读回整个区域算 CRC，必须等于布置时的 CRC（不变）。
+- 硬盘固件 bootcmd：原版作者的 OpenWrt 安装方式（`pa220-install` / sysupgrade）是 p1 ext3 放 `/vmlinux.oct3-mp`，p2 ext4 根文件系统；作者 U-Boot 的 `CONFIG_BOOTCOMMAND` 就是 `ext2load mmc 0:1 … || ext2load … .bak; bootoctlinux …`。v32 只会生成 `mmc read <槽位> && bootoctlinux … mem=0`，非 ELF 镜像直接不设 bootcmd（“skipped”），所以硬盘系统永远启动不了。v33 的 `pa220_web_mmc_point_bootcmd()`：
+  - ELF：`ext2load mmc 0:1 0x21000000 /vmlinux.oct3-mp || ext2load mmc 0:1 0x21000000 /vmlinux.oct3-mp.bak; bootoctlinux 0x21000000 numcores=4 endbootargs; mmc read 0x21000000 <lba> <扇区数> && bootoctlinux 0x21000000 numcores=4 endbootargs mem=0`（先硬盘系统，失败再启动刚写入的 ELF）。
+  - 非 ELF：只有前半段（硬盘系统）。
+  - 依据（已读源码）：本 U-Boot 的 hush 在 `&&`/`||` 短路后跳过直到下一个 `;` 的所有管道，所以必须用 `a || b; c` 的形式（`a || b && c` 在 a 成功时会连 c 一起跳过）；`bootoctlinux` 对非 ELF 返回 1，链条继续往下走。`bootcmd_value` 加大到 320。
+  - 页面：bootcmd 复选框不再因非 ELF 被禁用，提示文字显示与后端相同的命令；删除 `pa220.boot.noelf` / `pa220.res.skipped`。
+- OpenWrt `*-sysupgrade.tar`（ustar，首个成员 `sysupgrade-<board>/`）在 `/result` 被拒绝，提示“先启动 initramfs，再在里面运行 pa220-install 或 sysupgrade”（以前报 “uploaded image failed validation”）。
+- 测试：test_emmc 新增 mc-10（布置后上传 → 旧令牌 not_armed；sysupgrade tar 被拒绝并给出提示），bootcmd 期望值更新；test_uboot 新增 ub-10b（写到一半时上传 → not_armed）。8 组全部通过，gnu89 零警告。
+- 预期（未实测）：48 MiB 写入从“每块重算 48 MiB”降到只剩卡端写 / 校验 + 每块一次 TCP 连接。

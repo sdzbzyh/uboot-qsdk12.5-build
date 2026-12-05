@@ -492,6 +492,18 @@ int main(void)
  UBC(ub_contains("\"mode\":\"uboot\""));
  UBC(ub_take_token(token, sizeof(token)));
 
+ /* ub-10b (v33): apply no longer re-parses + re-CRCs the RAM image per
+  * chunk; an upload started half-way through the plan must disarm it. */
+ if (ub_post_form("ub-apply-mid-0", "/uboot/apply", token, "0x0"))
+  return 1;
+ UBC(ub_contains("\"done\":0"));
+ if (ub_upload("ub-upload-mid", image, total)) return 1;
+ UBC(ub_contains("\"status\":\"success\""));
+ if (ub_post_form("ub-apply-mid-1", "/uboot/apply", token, "0x10000"))
+  return 1;
+ UBC(ub_contains("\"status\":\"fail\""));
+ UBC(ub_contains("not_armed"));
+
  /* ub-11: single-chunk image finishes in one call. */
  {
   static u8 small[0x12F4];
