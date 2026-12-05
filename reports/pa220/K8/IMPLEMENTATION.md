@@ -971,3 +971,16 @@ v27 未单独构建，随 c82f981e 在 run 47287839435 中首次构建（固件 
 
 **v30 构建（用户 2026-12-05 同意）**：CI run 47463718481 构建 `6d58def9` 成功，发布提交 `ba7e94e5`。PRODUCT BIN sha256 `d62c55d08289a0c2f0fee57b713d01b63f2d1724e206153836d9b971439d1c68`，1,575,912 B（0x180BE8），hcrc 0xc600b52f / dcrc 0xeaf95bdf，stage2 五门全过；BIN 内含 `/restore/plan`、`RESTORE-%08x`、`too_large` 字符串。比 v29 增加 14,336 B；超过旧窗口 0x180000 共 3,048 B，新窗口 0x200000 余 521,240 B。
 烧录注意：设备上的 v28c 后端不检查窗口（按镜像长度逐个 64 KiB 擦除 / 写入，代码核对 714082f2），从 v28c 的 U-Boot 页刷 v30 会写到 0x3E0000，[0x3D0000, 0x3E0000) 在两份 SPI dump 中为 0xFF；设备上未验证。kermit 救援命令见 HANDOVER §9（`sf erase 0x250000 0x200000`）。
+
+## v31 —— 分区名、MAC、网页终端、logo/页脚、备份测速（2026-12-05，未构建）
+用户 2026-12-05 提出 6 项 + 授权改任何需要的文件。全部 8 组测试通过，gnu89 零警告，fsdata 已重新生成，模拟器 + 无头 Chromium 已验证页面。
+
+1. **网页终端无响应（根因已定位，设备上未验证）**：补丁 0009 在 `cmd_call` 里挂了 `pa220_maintenance_command_begin/end`，CLI 模式下每条命令前停掉 web 服务、命令后再启动。网页终端的命令本身就是在 web 请求处理函数里经 `run_command → cmd_call` 执行的，于是服务（连同当前连接）在请求中途被拆掉，响应永远发不出去，页面停在“执行中…”；停/启服务的串口提示又被 capture 吞掉，所以串口也没输出。修复：`pa220_web_webterm_inline` 标志，网页终端执行期间 begin/end 只计深度、不停不启服务（`test_service_lifecycle.c` 新增用例）。另外网页终端拒绝会接管网络 / 离开 U-Boot / 等待控制台输入的命令（ping、tftp*、dhcp、nfs、pa220、reset、boot*、go、run、mm、nm、loop、editenv 等，只检查“命令位置”的词，按 U-Boot 的唯一前缀规则解析，参数里的同名词不受影响），返回说明文字；串口每条命令打 `[web] webterm exec: <cmd>` 和 `rc=… output=… bytes`。
+2. **GD_FLG_CAPTURE 撞位**：补丁 0017 用的 0x02000 与 Octeon 的 `GD_FLG_DDR0_CLK_INITIALIZED` 相同（`arch/mips/include/asm/global_data.h`）；若该位在启动时被置位，putc/puts 会把全部控制台输出导进 capture（无缓冲时直接丢弃），且每次 capture 结束都会清掉 DDR0 标志。改为 0x10000000（通用 0x1–0x80、Octeon 0x1000–0x8000000 之外，已核对两份头文件）。
+3. **MAC 页不能编辑**：原版行为——输入框默认 disabled（光标是禁止符号），要先点卡片底部的“修改”；设备上 16 行 MAC 把按钮推到了很下面。更严重的是语义错误：EEPROM TLV 第 4 类元组只存“基址 + 数量”（出厂 08:30:6b:e1:be:00 / 255），原版页面把 16 行都做成可编辑，保存时后端只取第一行，其余修改静默丢弃，并且把**列表长度 16 当成数量写回，255 会被截成 16**；派生地址只加最后一个字节、不进位。修复：
+   - 后端 `/mac/info` 增加 `count`（真实值）和 `base`；派生地址按 48 位整数加（进位）；`/mac/set` 新增可选字段 `mac_count`（1–255），不带时保留现有数量；拒绝组播 / 全零基址；写入后用 `octeon_tlv_get_tuple_addr` 回读（校验和已由读取函数验证），一致才更新 `gd->arch.mac_desc`。
+   - 页面脚本 `mac-eeprom.js`：点“修改”后只有 MAC1（基址）和新增的“数量”行可编辑，MAC2 起只读并随 MAC1 实时推导；保存发送基址 + 数量；保存后提示“已写入 EEPROM 并回读校验通过”。
+4. **分区名**：新函数 `pa220_partition_label/names`（`pa220_partition.c`）读 ext2/3/4 卷标（超级块 +0x38 魔数 0xEF53，+0x78 卷标）、swap 卷标（0x41C，签名 SWAPSPACE2 在 4086）、GPT 名；只保留 `[A-Za-z0-9._-]`；无卷标、重名或形如 partN 的一律回落 `partN`。`/sysinfo` 的 MMC 行名字改成卷标并带 `index`（首页分区表、备份页下拉、备份文件名 `MMC_<卷标>` 随之变化）；`/backup` 的 `mmc:partN` 仍可用（别名）。`/api/storage`、`/repart/plan` 和 `/restore/plan` 的 current 表、写回完成后的表都带 `label`，安装 / 重分区 / 写回页面显示 “p5 · pancfg”。`HTTP_HANDLER_PART_NAME_MAX` 12 → 20。快照缓存修复：SPI 仍每次开机探测一次，MMC 表在 eMMC 安装 / 重分区 / 整盘写回后由 `http_handler_storage_invalidate()` 作废并重扫（以前整次开机只扫一次，重分区后首页仍显示旧表）。按用户 `block info` 预期：p1 maint、p2 sysroot0、p3 part3（现为 initramfs 原始镜像）、p5 pancfg、p6 panrepo、p7 part7（swap 无卷标）、p8 panlogs。
+5. **logo / 页脚**：见 AGENTS.md main.js 条目。
+6. **备份速度**：MMC 备份以前每 8 KiB 发 16 次单扇区读；改为 32 KiB 缓冲 + 一次多块读（非对齐头尾仍走 512 B 弹跳）。串口在全部数据进入 TCP 发送环后打印 `[web] backup sent: N bytes in T ms (X KiB/s; storage read R ms)`，用于区分存储读和网络发送。TX 侧（8 段 × 1460 在途）尚未调，等用户的抓包 / curl 数据再定。
+- 测试增量：WEBTERM-MAC 89 → 137 项；EMMC 77 → 90（卷标）；BACKUP 40 → 42（卷标别名）；服务生命周期新增 inline 用例；RESTORE/UPLOAD 断言更新为带 label 的 JSON。模拟器磁盘写入了与设备相同的卷标。

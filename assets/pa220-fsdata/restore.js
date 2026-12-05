@@ -250,7 +250,7 @@
         var h = '<tr><td class="info-label" colspan="4">' + esc(title) + '</td></tr>';
 
         (parts || []).forEach(function (p) {
-            h += '<tr><td class="info-value">p' + p.index + '</td><td class="info-value">' +
+            h += '<tr><td class="info-value">p' + p.index + (p.label && p.label !== 'part' + p.index ? ' · ' + esc(p.label) : '') + '</td><td class="info-value">' +
                 esc(p.type) + (p.kind === 'LOGICAL' ? ' L' : '') + '</td><td class="info-value">' +
                 p.start_lba + '</td><td class="info-value">' + human(p.sectors * 512) + '</td></tr>';
         });

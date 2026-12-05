@@ -3,9 +3,10 @@
  * host harnesses; they provide their own http_handler_storage_fill()).
  * SPDX-License-Identifier: GPL-2.0+
  *
- * One-shot fill: the SPI/MMC probes and the MBR scan run once per boot and
- * the result is reused for every /sysinfo request (mmc_init inside a served
- * request would stall the single-peer service loop).  The live inventory
+ * Cached fill: the SPI probe runs once per boot; the MMC scan (and the
+ * v31 filesystem-label reads) once per boot and again after
+ * http_handler_storage_invalidate() (an eMMC write).  mmc_init itself
+ * runs once.  The live inventory
  * used for install planning keeps its own per-request scan in
  * cmd_pa220_web.c, so nothing here widens what the planner sees.
  */
@@ -34,16 +35,15 @@
  * correction-3 flash work).  These are region facts measured on the
  * device, not a table the flash carries; the "custom" row is this
  * project's erase window (D-035) and "env" the OEM redundant environment
- * pair.  Names are <= 11 chars so they stay NUL-terminated inside
- * HTTP_HANDLER_PART_NAME_MAX.
+ * pair.  Names stay NUL-terminated inside HTTP_HANDLER_PART_NAME_MAX.
  */
 static const struct http_handler_partition pa220_spi_layout[] = {
-	{ "stage1",    0x000000ULL, 0x001d80ULL },
-	{ "stage1.5",  0x001d80ULL, 0x00e280ULL },
-	{ "stage2",    0x010000ULL, 0x05f428ULL },
-	{ "uboot-oem", 0x100000ULL, 0x1400c8ULL },
-	{ "custom",    0x250000ULL, 0x200000ULL }, /* v29b window */
-	{ "env",       0xe00000ULL, 0x002000ULL },
+	{ "stage1",    0x000000ULL, 0x001d80ULL, 0 },
+	{ "stage1.5",  0x001d80ULL, 0x00e280ULL, 0 },
+	{ "stage2",    0x010000ULL, 0x05f428ULL, 0 },
+	{ "uboot-oem", 0x100000ULL, 0x1400c8ULL, 0 },
+	{ "custom",    0x250000ULL, 0x200000ULL, 0 }, /* v29b window */
+	{ "env",       0xe00000ULL, 0x002000ULL, 0 },
 };
 #define PA220_SPI_LAYOUT_ROWS \
 	(sizeof(pa220_spi_layout) / sizeof(pa220_spi_layout[0]))
@@ -67,36 +67,48 @@ static int pa220_snapshot_mmc_read_sector(void *ctx, uint64_t lba,
 
 static struct http_handler_storage pa220_snapshot;
 static u8 pa220_snapshot_filled;
+/* v31: the MMC rows are re-read after an eMMC write (repartition,
+ * install, full restore) so the names and sizes follow the disk. */
+static u8 pa220_snapshot_mmc_valid;
 
-static void pa220_snapshot_fill(struct http_handler_storage *st)
+static void pa220_snapshot_fill_spi(struct http_handler_storage *st)
 {
 	static struct spi_flash *sf;
-	static block_dev_desc_t *mmc_desc;
-	struct pa220_snapshot_mmc_reader reader;
-	struct pa220_partition_table table;
-	struct mmc *mmc;
 	u32 i;
 
 	sf = spi_flash_probe(CONFIG_SF_DEFAULT_BUS, CONFIG_SF_DEFAULT_CS,
 			     CONFIG_SF_DEFAULT_SPEED, CONFIG_SF_DEFAULT_MODE);
-	if (sf) {
-		st->spi_present = 1;
-		st->spi_size = (u64)sf->size;
-		st->spi_page_size = sf->page_size;
-		st->spi_sector_size = sf->sector_size;
-		st->spi_erase_size = sf->sector_size;
-		st->spi_block_size = 64 * 1024;
-		st->spi_parts = (u8)(PA220_SPI_LAYOUT_ROWS <
-				     HTTP_HANDLER_PART_MAX ?
-				     PA220_SPI_LAYOUT_ROWS :
-				     HTTP_HANDLER_PART_MAX);
-		for (i = 0; i < st->spi_parts; i++)
-			st->spi_part[i] = pa220_spi_layout[i];
-	}
+	if (!sf)
+		return;
+	st->spi_present = 1;
+	st->spi_size = (u64)sf->size;
+	st->spi_page_size = sf->page_size;
+	st->spi_sector_size = sf->sector_size;
+	st->spi_erase_size = sf->sector_size;
+	st->spi_block_size = 64 * 1024;
+	st->spi_parts = (u8)(PA220_SPI_LAYOUT_ROWS < HTTP_HANDLER_PART_MAX ?
+			     PA220_SPI_LAYOUT_ROWS : HTTP_HANDLER_PART_MAX);
+	for (i = 0; i < st->spi_parts; i++)
+		st->spi_part[i] = pa220_spi_layout[i];
+}
 
-	mmc = find_mmc_device(0);
-	if (mmc && !mmc_init(mmc))
-		mmc_desc = mmc_get_dev(0);
+static void pa220_snapshot_fill_mmc(struct http_handler_storage *st)
+{
+	static block_dev_desc_t *mmc_desc;
+	static struct pa220_partition_table table;
+	static char names[HTTP_HANDLER_PART_MAX][PA220_PART_LABEL_MAX];
+	struct pa220_snapshot_mmc_reader reader;
+	struct mmc *mmc;
+	u32 i;
+
+	st->mmc_present = 0;
+	st->mmc_parts = 0;
+	memset(st->mmc_part, 0, sizeof(st->mmc_part));
+	if (!mmc_desc) {
+		mmc = find_mmc_device(0);
+		if (mmc && !mmc_init(mmc))
+			mmc_desc = mmc_get_dev(0);
+	}
 	if (!mmc_desc || mmc_desc->type == DEV_TYPE_UNKNOWN ||
 	    mmc_desc->blksz != 512)
 		return;
@@ -112,31 +124,40 @@ static void pa220_snapshot_fill(struct http_handler_storage *st)
 		return;
 	if (table.status != PA220_PT_OK)
 		return;
-	st->mmc_parts = 0;
+	pa220_partition_names(pa220_snapshot_mmc_read_sector, &reader, &table,
+			      names, HTTP_HANDLER_PART_MAX);
 	for (i = 0; i < table.count && i < HTTP_HANDLER_PART_MAX; i++) {
 		struct http_handler_partition *out =
 			&st->mmc_part[st->mmc_parts];
 		const struct pa220_partition *p = &table.parts[i];
 
-		memset(out, 0, sizeof(*out));
-		snprintf(out->name, HTTP_HANDLER_PART_NAME_MAX, "part%u",
-			 (unsigned)p->index);
+		memcpy(out->name, names[i], HTTP_HANDLER_PART_NAME_MAX);
+		out->name[HTTP_HANDLER_PART_NAME_MAX - 1] = '\0';
 		out->start = p->start_lba * 512ULL;
 		out->size = p->sectors * 512ULL;
+		out->index = p->index;
 		st->mmc_parts++;
 	}
 }
 
+void http_handler_storage_invalidate(void)
+{
+	pa220_snapshot_mmc_valid = 0;
+}
+
 void http_handler_storage_fill(struct http_handler_storage *storage)
 {
-	/* Fill once per boot; every call gets the cached snapshot copied
-	 * back.  Guarding the copy as well as the probe would leave the
-	 * second /sysinfo request with zeroed storage on the device. */
+	/* SPI once per boot; MMC once per boot and again after every
+	 * invalidation.  Every call gets the cached snapshot copied back. */
 	if (!storage)
 		return;
 	if (!pa220_snapshot_filled) {
 		pa220_snapshot_filled = 1;
-		pa220_snapshot_fill(&pa220_snapshot);
+		pa220_snapshot_fill_spi(&pa220_snapshot);
+	}
+	if (!pa220_snapshot_mmc_valid) {
+		pa220_snapshot_mmc_valid = 1;
+		pa220_snapshot_fill_mmc(&pa220_snapshot);
 	}
 	memcpy(storage, &pa220_snapshot, sizeof(*storage));
 }

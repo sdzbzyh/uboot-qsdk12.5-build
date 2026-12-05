@@ -517,6 +517,10 @@ static void build_sysinfo(struct http_writer *w,
     writer_u64(w,info->storage.mmc_part[p].start);
     writer_cstr(w,",\"size\":");
     writer_u64(w,info->storage.mmc_part[p].size);
+    if (info->storage.mmc_part[p].index) {
+     writer_cstr(w,",\"index\":");
+     writer_u64(w,info->storage.mmc_part[p].index);
+    }
     writer_cstr(w,"}");
    }
    writer_cstr(w,"]}");

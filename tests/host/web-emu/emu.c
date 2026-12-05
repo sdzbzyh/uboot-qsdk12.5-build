@@ -232,6 +232,27 @@ static void emu_factory_table(void)
 		b[511] = 0xaa;
 		emu_sector(chain[i].ebr, b);
 	}
+	/* v31: filesystem labels from the device's "block info"
+	 * (2026-12-05): ext superblock magic + s_volume_name; p3 holds a
+	 * raw initramfs (no label); p7 is swap without a label. */
+	{
+		static const struct { u32 start; const char *label; } fs[] = {
+			{ 16, "maint" }, { 3968, "sysroot0" },
+			{ 16004112, "pancfg" }, { 40004176, "panrepo" },
+			{ 48008208, "panlogs" },
+		};
+
+		for (i = 0; i < sizeof(fs) / sizeof(fs[0]); i++) {
+			memset(b, 0, sizeof(b));
+			b[0x38] = 0x53;
+			b[0x39] = 0xef;
+			memcpy(b + 0x78, fs[i].label, strlen(fs[i].label));
+			emu_sector(fs[i].start + 2, b);
+		}
+		memset(b, 0, sizeof(b));
+		memcpy(b + 502, "SWAPSPACE2", 10);
+		emu_sector(48004240 + 7, b);
+	}
 }
 static int emu_scan_read(void *ctx, uint64_t lba, uint8_t sector[512])
 {
@@ -246,12 +267,12 @@ int pa220_host_storage_scan(struct pa220_partition_table *out)
 void http_handler_storage_fill(struct http_handler_storage *st)
 {
 	static const struct http_handler_partition spi[] = {
-		{ "stage1", 0x000000ULL, 0x001d80ULL },
-		{ "stage1.5", 0x001d80ULL, 0x00e280ULL },
-		{ "stage2", 0x010000ULL, 0x05f428ULL },
-		{ "uboot-oem", 0x100000ULL, 0x1400c8ULL },
-		{ "custom", 0x250000ULL, 0x200000ULL },
-		{ "env", 0xe00000ULL, 0x002000ULL },
+		{ "stage1", 0x000000ULL, 0x001d80ULL, 0 },
+		{ "stage1.5", 0x001d80ULL, 0x00e280ULL, 0 },
+		{ "stage2", 0x010000ULL, 0x05f428ULL, 0 },
+		{ "uboot-oem", 0x100000ULL, 0x1400c8ULL, 0 },
+		{ "custom", 0x250000ULL, 0x200000ULL, 0 },
+		{ "env", 0xe00000ULL, 0x002000ULL, 0 },
 	};
 	u32 i;
 
@@ -271,18 +292,24 @@ void http_handler_storage_fill(struct http_handler_storage *st)
 	memcpy(st->mmc_version, "Octeon MMC/SD0: 0", 18);
 	{
 		static struct pa220_partition_table t;
+		static char names[HTTP_HANDLER_PART_MAX][PA220_PART_LABEL_MAX];
 		u32 n = 0;
 
-		if (!pa220_host_storage_scan(&t))
-			for (i = 0; i < t.count && n < 4; i++, n++) {
-				snprintf(st->mmc_part[n].name,
-					 HTTP_HANDLER_PART_NAME_MAX, "part%u",
-					 (unsigned)t.parts[i].index);
+		/* v31: same naming as the device (label, else partN). */
+		if (!pa220_host_storage_scan(&t)) {
+			pa220_partition_names(emu_scan_read, NULL, &t, names,
+					      HTTP_HANDLER_PART_MAX);
+			for (i = 0; i < t.count && n < HTTP_HANDLER_PART_MAX;
+			     i++, n++) {
+				memcpy(st->mmc_part[n].name, names[i],
+				       HTTP_HANDLER_PART_NAME_MAX);
+				st->mmc_part[n].index = t.parts[i].index;
 				st->mmc_part[n].start =
 					t.parts[i].start_lba * 512ULL;
 				st->mmc_part[n].size =
 					t.parts[i].sectors * 512ULL;
 			}
+		}
 		st->mmc_parts = n;
 	}
 }
@@ -455,6 +482,7 @@ int main(int argc, char **argv)
 	service_argv[2] = NULL;
 	memset(emu_flash, 0xFF, sizeof(emu_flash));
 	emu_factory_table();
+	pa220_host_label_read = emu_scan_read; /* v31: real labels */
 
 	if (emu_sock_listen(port)) {
 		perror("listen");

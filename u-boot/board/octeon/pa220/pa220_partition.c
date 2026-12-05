@@ -142,3 +142,75 @@ int pa220_partition_scan(pa220_sector_read_fn fn,void *ctx,uint64_t capacity,str
  else { out->format=PA220_PT_DOS_MBR; st=scan_mbr(fn,ctx,out,m); }
  out->status=st; if(st!=PA220_PT_OK){out->count=0;return -1;} return 0;
 }
+
+/* v31: partition display names.  The label lives in the filesystem, not
+ * the MBR: ext2/3/4 s_volume_name (superblock at byte 1024: magic 0xEF53
+ * at +0x38, label at +0x78), Linux swap v1 label (byte 0x41C, signature
+ * "SWAPSPACE2" in the last 10 bytes of the first 4 KiB page), or the GPT
+ * partition name.  Only [A-Za-z0-9._-] survive (others become '_') so a
+ * name is safe in JSON, a backup target id and a file name.  No label ->
+ * "partN".  Read-only: two sector reads per partition at most. */
+static void put_partn(char *out, uint32_t cap, uint32_t index)
+{
+ char d[12]; uint32_t n=0, k=0;
+ if (cap < 6) { if (cap) out[0]=0; return; }
+ do { d[n++]=(char)('0'+index%10); index/=10; } while (index && n<sizeof(d));
+ memcpy(out,"part",4); k=4;
+ while (n && k+1<cap) out[k++]=d[--n];
+ out[k]=0;
+}
+static char label_char(uint8_t c)
+{
+ if ((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='-'||c=='_') return (char)c;
+ return '_';
+}
+int pa220_partition_label(pa220_sector_read_fn fn, void *ctx, const struct pa220_partition *p, char *out, uint32_t cap)
+{
+ uint8_t s[512], t[512]; const uint8_t *lab=0; uint32_t i, n=0, step=1, max=16;
+ if (!out || cap<2) return -1;
+ out[0]=0;
+ if (!fn || !p) return -1;
+ if (p->kind==PA220_PART_GPT) { lab=p->name_utf16le; step=2; max=36; }
+ else {
+  if (p->sectors<8) return 1;
+  if (fn(ctx,p->start_lba+2,s)) return -1;
+  if (s[0x38]==0x53 && s[0x39]==0xef) lab=s+0x78;
+  else {
+   if (fn(ctx,p->start_lba+7,t)) return -1;
+   if (!memcmp(t+502,"SWAPSPACE2",10)) lab=s+0x1c;
+  }
+ }
+ if (!lab) return 1;
+ for (i=0; i<max && n+1<cap; i++) {
+  uint8_t c=lab[i*step];
+  if (!c && (step==1 || !lab[i*step+1])) break;
+  out[n++]=(step==2 && lab[i*step+1]) ? '_' : label_char(c);
+ }
+ out[n]=0;
+ return n ? 0 : 1;
+}
+static int is_partn(const char *s)
+{
+ if (memcmp(s,"part",4) || !s[4]) return 0;
+ for (s+=4; *s; s++) if (*s<'0'||*s>'9') return 0;
+ return 1;
+}
+void pa220_partition_names(pa220_sector_read_fn fn, void *ctx, const struct pa220_partition_table *t, char (*names)[PA220_PART_LABEL_MAX], uint32_t n)
+{
+ uint32_t i, j, dup=0;
+ if (!t || !names) return;
+ if (n > 32) n = 32;
+ for (i=0; i<n && i<t->count; i++)
+  if (pa220_partition_label(fn,ctx,&t->parts[i],names[i],PA220_PART_LABEL_MAX))
+   put_partn(names[i],PA220_PART_LABEL_MAX,t->parts[i].index);
+ /* a label must name one partition only, and must not look like
+  * another partition's fallback id */
+ for (i=0; i<n && i<t->count; i++) {
+  int d=is_partn(names[i]);
+  for (j=0; !d && j<n && j<t->count; j++)
+   if (j!=i && !strcmp(names[i],names[j])) d=1;
+  if (d) dup|=1U<<i;
+ }
+ for (i=0; i<n && i<t->count; i++)
+  if (dup & (1U<<i)) put_partn(names[i],PA220_PART_LABEL_MAX,t->parts[i].index);
+}

@@ -30,6 +30,13 @@ DECLARE_GLOBAL_DATA_PTR;
  * cmd_octeon_tlveeprom.c).  No header declares it; the symbol is
  * non-static and linked into the Octeon command build. */
 extern int write_tlv_tuple(octeon_eeprom_header_t *tlv_hdr_ptr);
+/* v31: TLV reader used for the post-write readback (lib_octeon_shared.c,
+ * same prototype as asm/arch-octeon/lib_octeon_shared.h; write_tlv_tuple
+ * already links it).  Copies the checksum-validated tuple into buf and
+ * returns its EEPROM address, or a value with bit 31 set if absent. */
+extern int octeon_tlv_get_tuple_addr(uint8_t dev_addr, uint16_t type,
+				     uint8_t major_version, uint8_t *eeprom_buf,
+				     uint32_t buf_len);
 
 #define PA220_WEB_TCP_PORT             80
 #define PA220_WEB_CLOSE_RETRY_MS       1000U
@@ -269,13 +276,19 @@ int do_reset(cmd_tbl_t *cmdtp, int flag, int argc, char * const argv[]);
 #define PA220_WEB_RESULT_CAPTURE_MAX 4096
 static u8 pa220_web_result_capture[PA220_WEB_RESULT_CAPTURE_MAX];
 
-#define PA220_WEB_BACKUP_CHUNK 8192u
-static u8 pa220_web_backup_buf[PA220_WEB_BACKUP_CHUNK];
+/* v31: 32 KiB refill (was 8 KiB) read with one multi-block MMC read
+ * instead of 16 single-sector reads per 8 KiB. */
+#define PA220_WEB_BACKUP_CHUNK 32768u
+static u8 pa220_web_backup_buf[PA220_WEB_BACKUP_CHUNK]
+	__attribute__((aligned(128)));
 static u8 pa220_web_backup_streaming;
 static u8 pa220_web_backup_source; /* 0 = SPI flash, 1 = MMC block dev */
 static u64 pa220_web_backup_base;  /* absolute byte offset of the window */
 static u64 pa220_web_backup_total; /* window bytes, capped at 4 GiB - 1 */
 static u64 pa220_web_backup_done;  /* bytes already handed to the stream */
+/* v31: serial speed report for the backup stream. */
+static u32 pa220_web_backup_t0;
+static u32 pa220_web_backup_read_ms;
 /* K7.5(C): armed U-Boot upgrade window (SPI custom window).  Armed by the
  * POST /result U-Boot plan; consumed by the chunked POST /uboot/apply
  * walk; cleared by a new upload or by successful completion. */
@@ -425,6 +438,8 @@ struct pa220_web_form_fields {
 	/* K8 v27: /mac/set field (frozen main.js macManager).  MACs are
 	 * ';'-separated "XX:XX:XX:XX:XX:XX" strings. */
 	char mac_data[512];
+	/* v31: optional MAC count for /mac/set (1..255, decimal). */
+	char mac_count[8];
 	/* K8 v27: /webterm/exec field (frozen main.js webTerminalManager). */
 	char cmd[256];
 };
@@ -477,6 +492,18 @@ static int pa220_web_storage_scan(struct pa220_partition_table *out)
 	return pa220_partition_scan(pa220_web_mmc_read_sector, &reader,
 				    (uint64_t)desc->lba, out);
 }
+
+/* v31: filesystem label (or "partN") per row of a table just scanned
+ * from the live eMMC. */
+static void pa220_web_storage_names(const struct pa220_partition_table *t,
+				    char (*names)[PA220_PART_LABEL_MAX])
+{
+	struct pa220_web_mmc_reader reader;
+
+	reader.desc = mmc_get_dev(0);
+	pa220_partition_names(pa220_web_mmc_read_sector, &reader, t, names,
+			      PA220_PART_MAX);
+}
 #else
 extern int pa220_host_storage_scan(struct pa220_partition_table *out);
 
@@ -484,7 +511,28 @@ static int pa220_web_storage_scan(struct pa220_partition_table *out)
 {
 	return pa220_host_storage_scan(out);
 }
+
+/* Host: a harness with a disk image (the web emulator) points this at
+ * its sector reader; otherwise every row falls back to "partN". */
+int (*pa220_host_label_read)(void *ctx, uint64_t lba, uint8_t s[512]);
+
+static int pa220_web_host_no_read(void *ctx, uint64_t lba, uint8_t s[512])
+{
+	(void)ctx;
+	(void)lba;
+	(void)s;
+	return -1;
+}
+
+static void pa220_web_storage_names(const struct pa220_partition_table *t,
+				    char (*names)[PA220_PART_LABEL_MAX])
+{
+	pa220_partition_names(pa220_host_label_read ? pa220_host_label_read :
+			      pa220_web_host_no_read, NULL, t, names,
+			      PA220_PART_MAX);
+}
 #endif
+static char pa220_web_part_names[PA220_PART_MAX][PA220_PART_LABEL_MAX];
 
 /* Reviewed install manifest v1 (see reports/pa220/K5).  APPROVED is only
  * asserted after the canonical policy string matches the digest pinned
@@ -713,6 +761,9 @@ static void pa220_web_parse_form_fields(const u8 *body, u32 len,
 		} else if (!memcmp(fn, "mac_data", 8) && fn[8] == '"') {
 			dest = f->mac_data;
 			dest_cap = sizeof(f->mac_data);
+		} else if (!memcmp(fn, "mac_count", 9) && fn[9] == '"') {
+			dest = f->mac_count;
+			dest_cap = sizeof(f->mac_count);
 		} else if (!memcmp(fn, "cmd", 3) && fn[3] == '"') {
 			dest = f->cmd;
 			dest_cap = sizeof(f->cmd);
@@ -816,6 +867,7 @@ static int pa220_web_build_storage_response(void)
 		return pa220_web_build_fail_json("storage_unavailable",
 						 "partition inventory unreadable");
 	}
+	pa220_web_storage_names(&table, pa220_web_part_names);
 	if (pa220_web_install_valid && pa220_web_install_base &&
 	    !pa220_image_parse((const uint8_t *)pa220_web_install_base,
 			       (uint64_t)pa220_web_install_bytes, &image)) {
@@ -848,7 +900,8 @@ static int pa220_web_build_storage_response(void)
 					  sizeof(pa220_web_json_buf), n,
 					  "{\"index\":%u,\"kind\":\"%s\","
 					  "\"type\":\"0x%02x\",\"start_lba\":%llu,"
-					  "\"sectors\":%llu,\"mb\":%llu}",
+					  "\"sectors\":%llu,\"mb\":%llu,"
+					  "\"label\":\"%s\"}",
 					  p->index,
 					  p->kind == PA220_PART_PRIMARY ?
 					  "PRIMARY" :
@@ -858,7 +911,8 @@ static int pa220_web_build_storage_response(void)
 					  (unsigned long long)p->start_lba,
 					  (unsigned long long)p->sectors,
 					  (unsigned long long)
-					  (p->sectors / 2048ULL));
+					  (p->sectors / 2048ULL),
+					  pa220_web_part_names[i]);
 	}
 	/* v28c: closes partitions[], info{}, root{} -- was "]}]" (invalid
 	 * JSON since K5; no page parsed it until the P3 target picker). */
@@ -1420,6 +1474,7 @@ static int pa220_web_build_mmc_apply(void)
 	write_ms = 0;
 	verify_ms = 0;
 	d = pa220_web_mmc_dev();
+	http_handler_storage_invalidate(); /* v31: labels/table may change */
 	if (!d || !d->block_write || !d->block_read || d->blksz != 512)
 		return pa220_web_apply_fail("mmc",
 			"flash_unavailable", "eMMC device not available");
@@ -2126,7 +2181,12 @@ static u32 pa220_web_repart_json_table(u32 n, const char *key,
 				       const struct pa220_partition_table *t)
 {
 	u32 i;
+	/* v31: tables read from the disk carry each row's filesystem
+	 * label; a proposed (not yet written) table has none. */
+	int labels = strcmp(key, "proposed") && t != &pa220_web_repart.proposed;
 
+	if (labels)
+		pa220_web_storage_names(t, pa220_web_part_names);
 	n = pa220_web_json_append(pa220_web_json_buf,
 				  sizeof(pa220_web_json_buf), n,
 				  ",\"%s\":[", key);
@@ -2137,12 +2197,15 @@ static u32 pa220_web_repart_json_table(u32 n, const char *key,
 		n = pa220_web_json_append(pa220_web_json_buf,
 			sizeof(pa220_web_json_buf), n,
 			"%s{\"index\":%u,\"kind\":\"%s\",\"type\":\"0x%02x\","
-			"\"start_lba\":%llu,\"sectors\":%llu}",
+			"\"start_lba\":%llu,\"sectors\":%llu%s%s%s}",
 			i ? "," : "", p->index,
 			p->kind == PA220_PART_PRIMARY ? "PRIMARY" :
 			p->kind == PA220_PART_LOGICAL ? "LOGICAL" : "GPT",
 			p->type, (unsigned long long)p->start_lba,
-			(unsigned long long)p->sectors);
+			(unsigned long long)p->sectors,
+			labels ? ",\"label\":\"" : "",
+			labels ? pa220_web_part_names[i] : "",
+			labels ? "\"" : "");
 	}
 	return pa220_web_json_append(pa220_web_json_buf,
 				     sizeof(pa220_web_json_buf), n, "]");
@@ -2310,6 +2373,7 @@ static int pa220_web_build_repart_apply(void)
 	printf("[web] repart apply: recv confirm=%s\n",
 	       fields.confirm[0] ? fields.confirm : "<empty>");
 	d = pa220_web_mmc_dev();
+	http_handler_storage_invalidate(); /* v31: the table changes */
 	if (!d || d->blksz != 512 || !d->block_read || !d->block_write)
 		return pa220_web_apply_fail("repart", "storage_unavailable",
 					    "eMMC not available");
@@ -2682,6 +2746,7 @@ static int pa220_web_build_restore_segment(const char *uri, int zero)
 		src = pa220_web_upload_base;
 	}
 	d = pa220_web_mmc_dev();
+	http_handler_storage_invalidate(); /* v31: the whole disk changes */
 	if (!d || d->blksz != 512 || !d->block_read || !d->block_write ||
 	    (u64)d->lba != pa220_web_restore.capacity)
 		return pa220_web_apply_fail("restore", "storage_unavailable",
@@ -3172,10 +3237,11 @@ static int pa220_web_backup_fill(u8 *dst, u32 len)
 			return -1;
 		return 0;
 	}
-	/* MMC: byte-granular export through 512-byte bounce sectors so
-	 * unaligned range windows stay correct. */
+	/* MMC: byte-granular export.  v31: whole sectors in the window go
+	 * straight into dst with one multi-block read; only an unaligned
+	 * head or tail uses the 512-byte bounce sector. */
 	{
-		static u8 sector[512];
+		static u8 sector[512] __attribute__((aligned(128)));
 		u32 got = 0;
 
 		while (got < len) {
@@ -3184,11 +3250,24 @@ static int pa220_web_backup_fill(u8 *dst, u32 len)
 			u32 take = 512u - into;
 			block_dev_desc_t *d = pa220_web_backup_desc;
 
-			if (take > len - got)
-				take = len - got;
 			if (!d || !d->block_read || d->blksz != 512 ||
 			    lba >= (u64)d->lba)
 				return -1;
+			if (!into && len - got >= 512u &&
+			    !(((unsigned long)(dst + got)) & 127UL)) {
+				u32 n = (len - got) / 512u;
+
+				if ((u64)n > (u64)d->lba - lba)
+					n = (u32)((u64)d->lba - lba);
+				if (d->block_read(d->dev, (lbaint_t)lba, n,
+						  dst + got) != n)
+					return -1;
+				off += (u64)n * 512ULL;
+				got += n * 512u;
+				continue;
+			}
+			if (take > len - got)
+				take = len - got;
 			if (d->block_read(d->dev, (lbaint_t)lba, 1, sector) != 1)
 				return -1;
 			memcpy(dst + got, sector + into, take);
@@ -3294,8 +3373,15 @@ static int pa220_web_backup_resolve(struct http_handler_storage *st,
 		u8 i;
 
 		for (i = 0; i < st->mmc_parts; i++) {
+			char alias[16];
+
+			/* v31: the row name is the filesystem label when
+			 * there is one; "partN" keeps working as an alias. */
+			snprintf(alias, sizeof(alias), "part%u",
+				 (unsigned)st->mmc_part[i].index);
 			if (!strncmp(st->mmc_part[i].name, name,
-				     HTTP_HANDLER_PART_NAME_MAX)) {
+				     HTTP_HANDLER_PART_NAME_MAX) ||
+			    (st->mmc_part[i].index && !strcmp(alias, name))) {
 				*source = 1;
 				*base = st->mmc_part[i].start;
 				*total = st->mmc_part[i].size;
@@ -3423,6 +3509,8 @@ static int pa220_web_build_backup_response(void)
 	pa220_web_backup_total = size;
 	pa220_web_backup_done = 0;
 	pa220_web_backup_streaming = 1;
+	pa220_web_backup_t0 = (u32)get_timer(0);
+	pa220_web_backup_read_ms = 0;
 	pa220_web_response_len = 0;
 	pa220_web_response_off = 0;
 	pa220_web_body_data = NULL;
@@ -4523,6 +4611,23 @@ static int pa220_web_build_network_reset(void)
 #define PA220_MAC_COUNT       16
 #define PA220_MAC_TYPE_RAW    1
 
+/* v31: derived MAC i = base + i as one 48-bit number (carry into the
+ * upper octets).  The old code added i to the last octet only, so a base
+ * ending in 0xF8 showed ...:F8, ...:00 instead of ...:F9:00. */
+static void pa220_web_mac_add(const unsigned char *base, unsigned int add,
+			      unsigned char *out)
+{
+	int k;
+	unsigned int carry = add;
+
+	for (k = 5; k >= 0; k--) {
+		unsigned int v = (unsigned int)base[k] + (carry & 0xffU);
+
+		carry = (carry >> 8) + (v >> 8);
+		out[k] = (unsigned char)v;
+	}
+}
+
 /* Parse one hex byte "XX" (case-insensitive) at *sp; advance on success. */
 static int pa220_web_mac_hex_byte(const char **sp, unsigned char *out)
 {
@@ -4576,23 +4681,26 @@ static int pa220_web_build_mac_info(void)
 	u32 n = 0;
 	unsigned int i;
 
-	/* Always surface at least the base MAC so the page has data. */
-	if (!count)
-		count = 1;
-	if (count > PA220_MAC_COUNT)
-		count = PA220_MAC_COUNT;
+	unsigned int shown;
+
+	/* Always surface at least the base MAC so the page has data.  v31:
+	 * "count" is the real EEPROM count (the list is capped at
+	 * PA220_MAC_COUNT rows); "base" is the only stored address. */
+	shown = count ? count : 1;
+	if (shown > PA220_MAC_COUNT)
+		shown = PA220_MAC_COUNT;
 
 	n = pa220_web_json_append(pa220_web_json_buf,
 				  sizeof(pa220_web_json_buf), n,
-				  "{\"part_name\":\"%s\",\"macs\":[",
-				  PA220_MAC_PART_NAME);
-	for (i = 0; i < count; i++) {
+				  "{\"part_name\":\"%s\",\"count\":%u,"
+				  "\"base\":\"%02X:%02X:%02X:%02X:%02X:%02X\","
+				  "\"macs\":[", PA220_MAC_PART_NAME, count,
+				  base[0], base[1], base[2], base[3], base[4],
+				  base[5]);
+	for (i = 0; i < shown; i++) {
 		unsigned char mac[6];
 
-		memcpy(mac, base, 6);
-		/* Subsequent MACs increment the last octet (Octeon base+index
-		 * convention, kept simple for the bounded web list). */
-		mac[5] = (unsigned char)(base[5] + i);
+		pa220_web_mac_add(base, i, mac);
 		n = pa220_web_json_append(pa220_web_json_buf,
 					  sizeof(pa220_web_json_buf), n,
 					  "%s\"%02X:%02X:%02X:%02X:%02X:%02X\"",
@@ -4648,6 +4756,28 @@ static int pa220_web_build_mac_set(void)
 	if (!count || count > PA220_MAC_COUNT)
 		return pa220_web_build_fail_json("invalid_mac_count",
 					       "MAC count out of range");
+	/* v31: only base + count are stored.  The list the page sends is
+	 * base, base+1, ... (derived), so its length is NOT the count: the
+	 * page shows at most PA220_MAC_COUNT rows and the factory count is
+	 * 255.  Use the explicit mac_count field, else keep the current
+	 * count; the list length is only a fallback for an empty tuple. */
+	if (fields.mac_count[0]) {
+		const char *c = fields.mac_count;
+		unsigned int v = 0;
+
+		while (*c >= '0' && *c <= '9' && v < 1000)
+			v = v * 10U + (unsigned int)(*c++ - '0');
+		if (*c || !v || v > 255)
+			return pa220_web_build_fail_json("invalid_mac_count",
+					"mac_count must be 1..255");
+		count = v;
+	} else if (gd->arch.mac_desc.count) {
+		count = gd->arch.mac_desc.count;
+	}
+	if ((first[0] & 1) || !(first[0] | first[1] | first[2] | first[3] |
+				first[4] | first[5]))
+		return pa220_web_build_fail_json("invalid_mac",
+				"base MAC must be a non-zero unicast address");
 
 	mac.header.type = EEPROM_MAC_ADDR_TYPE;
 	mac.header.length = sizeof(octeon_eeprom_mac_addr_t);
@@ -4662,10 +4792,33 @@ static int pa220_web_build_mac_set(void)
 		return pa220_web_build_fail_json("eeprom_write_failed",
 					       "EEPROM write rejected");
 	}
-	/* Refresh the in-RAM descriptor so the running system adopts it. */
+	/* v31: read the tuple back (checksum-validated by the reader) and
+	 * only then adopt it in RAM. */
+	{
+		static uint8_t rb[OCTEON_EEPROM_MAX_TUPLE_LENGTH];
+		const octeon_eeprom_mac_addr_t *r = (const void *)rb;
+		int addr;
+
+		memset(rb, 0, sizeof(rb));
+		addr = octeon_tlv_get_tuple_addr(CONFIG_SYS_DEF_EEPROM_ADDR,
+				EEPROM_MAC_ADDR_TYPE,
+				OCTEON_EEPROM_MAC_ADDR_MAJOR_VER, rb,
+				sizeof(rb));
+		if (addr < 0 || memcmp(r->mac_addr_base, first, 6) ||
+		    r->count != (uint8_t)count) {
+			printf("[web] mac set: readback mismatch (addr 0x%x)\n",
+			       (unsigned)addr);
+			return pa220_web_build_fail_json("eeprom_readback_failed",
+				"EEPROM readback does not match; check "
+				"'tlv_eeprom display' on the serial console");
+		}
+	}
+	/* Refresh the in-RAM descriptor so the running system adopts it.
+	 * Interfaces already initialised keep their address until reboot. */
 	memcpy(gd->arch.mac_desc.mac_addr_base, first, 6);
 	gd->arch.mac_desc.count = (uint8_t)count;
-	printf("[web] mac set base=%02X:%02X:%02X:%02X:%02X:%02X count=%u saved\n",
+	printf("[web] mac set base=%02X:%02X:%02X:%02X:%02X:%02X count=%u "
+	       "saved and verified\n",
 	       first[0], first[1], first[2], first[3], first[4], first[5],
 	       count);
 	return pa220_web_build_buffered_response(&pa220_web_parser.request,
@@ -4729,9 +4882,149 @@ static int pa220_web_build_webterm_cmdlist(void)
 static char pa220_web_webterm_out[PA220_WEB_WEBTERM_OUT_MAX];
 static char pa220_web_webterm_last[256];
 
+/* v31: set while a web-terminal command runs inside the web service.
+ * The cooperative CLI hooks (cmd_call -> pa220_maintenance_command_begin)
+ * used to stop the web service around every command -- including the one
+ * the web terminal itself was running from inside a request handler.  The
+ * connection was torn down mid-request, the reply never left, the page
+ * sat at "running" forever and the stop/start messages vanished into the
+ * capture buffer.  With this flag set the hooks only count depth. */
+static u8 pa220_web_webterm_inline;
+
 static int pa220_web_webterm_run_command(void *arg)
 {
-	return run_command((const char *)arg, 0);
+	int rc;
+
+	pa220_web_webterm_inline = 1;
+	rc = run_command((const char *)arg, 0);
+	pa220_web_webterm_inline = 0;
+	return rc;
+}
+
+/* Commands the web terminal refuses: they take over the network the web
+ * service is using (ping/tftp/dhcp/...), stop or restart the service
+ * itself (pa220), leave U-Boot (boot*, go, reset) or run scripts that may
+ * do any of that (run), or wait for console input (mm/nm/editenv/loop). */
+static const char *const pa220_web_webterm_blocked[] = {
+	"ping", "ping6", "tftp", "tftpboot", "tftpput", "tftpsrv", "dhcp", "bootp",
+	"rarpboot", "nfs", "sntp", "dns", "cdp", "pxe", "link_local",
+	"pa220", "reset", "boot", "bootd", "bootm", "bootelf", "bootoctlinux",
+	"bootoctelf", "bootoct", "bootvx", "go", "run", "loop", "mm", "nm",
+	"editenv", "ubootenter",
+};
+
+/* Resolve a command word like U-Boot does (exact name, else a unique
+ * prefix; ".b/.w/.l" suffixes ignored) and test it against the list. */
+static int pa220_web_webterm_word_blocked(const char *word)
+{
+	cmd_tbl_t *tbl = ll_entry_start(cmd_tbl_t, cmd);
+	const int items = ll_entry_count(cmd_tbl_t, cmd);
+	char base[40];
+	const char *name = base;
+	u32 len = 0, i;
+	int k, hits = 0;
+
+	if (strchr(word, '$'))
+		return 1; /* the command name comes from a variable */
+	while (word[len] && word[len] != '.' && len < sizeof(base) - 1) {
+		base[len] = word[len];
+		len++;
+	}
+	base[len] = '\0';
+	if (!len)
+		return 0;
+	for (k = 0; tbl && k < items; k++) {
+		if (!tbl[k].name || strncmp(tbl[k].name, base, len))
+			continue;
+		if (strlen(tbl[k].name) == len) {
+			name = tbl[k].name;
+			hits = 1;
+			break;
+		}
+		if (!hits++)
+			name = tbl[k].name;
+	}
+	if (hits != 1)
+		name = base;
+	for (i = 0; i < sizeof(pa220_web_webterm_blocked) /
+		    sizeof(pa220_web_webterm_blocked[0]); i++)
+		if (!strcmp(name, pa220_web_webterm_blocked[i]))
+			return 1;
+	return 0;
+}
+
+/* Scan a hush command line and test every word in command position
+ * (line start, after ; newline && ||, after if/then/else/elif/do/while/
+ * until/!).  Quoted text is one word; arguments are never tested, so
+ * "setenv bootcmd 'mmc read ...; bootoctlinux ...'" is allowed.
+ * Returns 1 and copies the offending word into bad when blocked. */
+static int pa220_web_webterm_check(const char *line, char *bad, u32 badsz)
+{
+	const char *p = line;
+	int cmdpos = 1;
+
+	while (*p) {
+		char word[40];
+		u32 n = 0;
+		char q = 0;
+
+		while (*p == ' ' || *p == '\t' || *p == '\r')
+			p++;
+		if (!*p)
+			break;
+		if (*p == ';' || *p == '\n') {
+			cmdpos = 1;
+			p++;
+			continue;
+		}
+		if ((p[0] == '&' && p[1] == '&') || (p[0] == '|' && p[1] == '|')) {
+			cmdpos = 1;
+			p += 2;
+			continue;
+		}
+		while (*p && (q || (*p != ' ' && *p != '\t' && *p != '\r' &&
+				    *p != ';' && *p != '\n' &&
+				    !(p[0] == '&' && p[1] == '&') &&
+				    !(p[0] == '|' && p[1] == '|')))) {
+			if (q) {
+				if (*p == q)
+					q = 0;
+				else if (n < sizeof(word) - 1)
+					word[n++] = *p;
+			} else if (*p == '\'' || *p == '"') {
+				q = *p;
+			} else if (*p == '\\' && p[1]) {
+				p++;
+				if (n < sizeof(word) - 1)
+					word[n++] = *p;
+			} else if (n < sizeof(word) - 1) {
+				word[n++] = *p;
+			}
+			p++;
+		}
+		word[n] = '\0';
+		if (!cmdpos)
+			continue;
+		if (!strcmp(word, "if") || !strcmp(word, "then") ||
+		    !strcmp(word, "else") || !strcmp(word, "elif") ||
+		    !strcmp(word, "do") || !strcmp(word, "while") ||
+		    !strcmp(word, "until") || !strcmp(word, "!"))
+			continue; /* the next word is a command */
+		cmdpos = 0;
+		if (!strcmp(word, "fi") || !strcmp(word, "done") ||
+		    !strcmp(word, "for"))
+			continue;
+		if (strchr(word, '=') && word[0] != '=' && !strchr(word, '$')) {
+			cmdpos = 1; /* hush variable assignment */
+			continue;
+		}
+		if (pa220_web_webterm_word_blocked(word)) {
+			if (badsz)
+				snprintf(bad, badsz, "%s", word);
+			return 1;
+		}
+	}
+	return 0;
 }
 
 static int pa220_web_build_webterm_exec(void)
@@ -4767,11 +5060,29 @@ static int pa220_web_build_webterm_exec(void)
 		pa220_web_webterm_last[sizeof(pa220_web_webterm_last) - 1] = '\0';
 	}
 
+	{
+		char bad[40];
+
+		if (pa220_web_webterm_check(fields.cmd, bad, sizeof(bad))) {
+			int n = snprintf(pa220_web_webterm_out,
+				sizeof(pa220_web_webterm_out),
+				"%s: not available in the web terminal (it would "
+				"take over the network, leave U-Boot or wait for "
+				"console input); use the serial console\n", bad);
+
+			printf("[web] webterm exec: blocked '%s'\n", bad);
+			pa220_web_webterm_last[0] = '\0';
+			return pa220_web_build_buffered_response(
+				&pa220_web_parser.request, 200, "text/plain",
+				pa220_web_webterm_out, (u32)n);
+		}
+	}
+	printf("[web] webterm exec: %s\n", fields.cmd);
 	ret = call_func_capture(pa220_web_webterm_run_command, fields.cmd,
 				pa220_web_webterm_out,
 				sizeof(pa220_web_webterm_out), &out_len);
-	if (ret < 0)
-		printf("[web] webterm exec: run_command failed (%d)\n", ret);
+	printf("[web] webterm exec: rc=%d output=%u bytes\n", ret,
+	       (unsigned)out_len);
 	return pa220_web_build_buffered_response(&pa220_web_parser.request,
 						  200, "text/plain",
 						  pa220_web_webterm_out,
@@ -5391,8 +5702,22 @@ static void pa220_web_service_tx(u32 now)
 	    (!pa220_web_body_data ||
 	     pa220_web_body_off >= pa220_web_body_len) &&
 	    !(pa220_web_backup_streaming &&
-	      pa220_web_backup_done < pa220_web_backup_total))
+	      pa220_web_backup_done < pa220_web_backup_total)) {
+		if (pa220_web_backup_streaming) {
+			/* v31: every byte is in the TCP ring (at most
+			 * TCP_CORE_INFLIGHT_MAX segments still un-ACKed). */
+			u32 ms = (u32)get_timer(0) - pa220_web_backup_t0;
+			u64 kib = pa220_web_backup_total / 1024ULL;
+
+			printf("[web] backup sent: %llu bytes in %u ms "
+			       "(%u KiB/s; storage read %u ms)\n",
+			       (unsigned long long)pa220_web_backup_total, ms,
+			       ms ? (u32)(kib * 1000ULL / ms) : 0U,
+			       pa220_web_backup_read_ms);
+			pa220_web_backup_streaming = 0;
+		}
 		pa220_web_response_ready = 0;
+	}
 
 	if (pa220_web_response_ready &&
 	    pa220_web_response_off < pa220_web_response_len) {
@@ -5448,10 +5773,14 @@ static void pa220_web_service_tx(u32 now)
 	    pa220_web_backup_done < pa220_web_backup_total) {
 		u32 chunk = (u32)(pa220_web_backup_total -
 				  pa220_web_backup_done);
+		u32 t_read = (u32)get_timer(0);
+		int fill_rc;
 
 		if (chunk > PA220_WEB_BACKUP_CHUNK)
 			chunk = PA220_WEB_BACKUP_CHUNK;
-		if (pa220_web_backup_fill(pa220_web_backup_buf, chunk)) {
+		fill_rc = pa220_web_backup_fill(pa220_web_backup_buf, chunk);
+		pa220_web_backup_read_ms += (u32)get_timer(0) - t_read;
+		if (fill_rc) {
 			pa220_web_backup_streaming = 0;
 			pa220_web_body_len = (u32)pa220_web_body_off;
 			http_handler_syslog_event("backup read error", 17);
@@ -6341,6 +6670,12 @@ int pa220_maintenance_command_begin(void)
 		pa220_maintenance.failed = 1;
 		return CMD_RET_FAILURE;
 	}
+	if (pa220_web_webterm_inline) {
+		/* The web terminal runs this command from inside a request
+		 * handler: keep the service (and that connection) alive. */
+		pa220_maintenance.command_depth++;
+		return CMD_RET_SUCCESS;
+	}
 	if (pa220_maintenance.running) {
 		pa220_maintenance.running = 0;
 		if (pa220_web_stop()) {
@@ -6362,6 +6697,8 @@ int pa220_maintenance_command_end(void)
 		return CMD_RET_FAILURE;
 	}
 	pa220_maintenance.command_depth--;
+	if (pa220_web_webterm_inline)
+		return CMD_RET_SUCCESS; /* service never stopped */
 	if (pa220_maintenance.failed)
 		return pa220_maintenance.unsafe_cleanup ?
 			CMD_RET_FAILURE : CMD_RET_SUCCESS;
@@ -6506,6 +6843,10 @@ __attribute__((weak)) int call_func_capture(int (*func)(void *), void *arg,
 	return ret;
 }
 
+__attribute__((weak)) void http_handler_storage_invalidate(void)
+{
+}
+
 __attribute__((weak)) int run_command(const char *cmd, int flag)
 {
 	(void)cmd;
@@ -6524,9 +6865,30 @@ __attribute__((weak)) void md5(unsigned char *input, int len,
 	(void)len;
 }
 
+static uint8_t pa220_host_tlv[64];
+
 __attribute__((weak)) int write_tlv_tuple(octeon_eeprom_header_t *tlv_hdr_ptr)
 {
-	(void)tlv_hdr_ptr;
+	u32 len = tlv_hdr_ptr->length;
+
+	if (len > sizeof(pa220_host_tlv))
+		len = sizeof(pa220_host_tlv);
+	memcpy(pa220_host_tlv, tlv_hdr_ptr, len);
 	return 0;
+}
+
+__attribute__((weak)) int octeon_tlv_get_tuple_addr(uint8_t dev_addr,
+		uint16_t type, uint8_t major_version, uint8_t *eeprom_buf,
+		uint32_t buf_len)
+{
+	const octeon_eeprom_header_t *h = (const void *)pa220_host_tlv;
+
+	(void)dev_addr;
+	(void)major_version;
+	if (h->type != type)
+		return (int)(1U << 31);
+	memcpy(eeprom_buf, pa220_host_tlv, buf_len < sizeof(pa220_host_tlv) ?
+	       buf_len : sizeof(pa220_host_tlv));
+	return 0x24;
 }
 #endif /* PA220_WEB_HOST_TEST */

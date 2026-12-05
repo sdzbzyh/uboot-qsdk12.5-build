@@ -93,16 +93,17 @@ void http_handler_storage_fill(struct http_handler_storage *st)
  st->spi_block_size = 64 * 1024;
  st->spi_erase_size = 4096;
  st->spi_parts = 3;
- st->spi_part[0] = (struct http_handler_partition){"stage1", 0x0000ULL, 0x0800ULL};
- st->spi_part[1] = (struct http_handler_partition){"stage2", 0x1000ULL, 0x2000ULL};
- st->spi_part[2] = (struct http_handler_partition){"uboot-oem", 0x4000ULL, 0x8000ULL};
+ st->spi_part[0] = (struct http_handler_partition){"stage1", 0x0000ULL, 0x0800ULL, 0};
+ st->spi_part[1] = (struct http_handler_partition){"stage2", 0x1000ULL, 0x2000ULL, 0};
+ st->spi_part[2] = (struct http_handler_partition){"uboot-oem", 0x4000ULL, 0x8000ULL, 0};
  st->mmc_present = 1;
  st->mmc_size = 0x6C0000000ULL;
  st->mmc_block_size = 512;
  strcpy(st->mmc_version, "Host MMC 0");
  st->mmc_parts = 2;
- st->mmc_part[0] = (struct http_handler_partition){"part1", 0x200000ULL, 0x100000ULL};
- st->mmc_part[1] = (struct http_handler_partition){"part2", 0x1200000ULL, 0x20000ULL};
+ st->mmc_part[0] = (struct http_handler_partition){"part1", 0x200000ULL, 0x100000ULL, 1};
+ /* v31: rows carry the filesystem label; "partN" stays an alias. */
+ st->mmc_part[1] = (struct http_handler_partition){"sysroot0", 0x1200000ULL, 0x20000ULL, 2};
 }
 
 /* Exchange script state (same pacing scheme as test_upload). */
@@ -324,6 +325,12 @@ int main(void)
  off = bk_body_offset();
  BKC(response_capture[off] == bk_expected(0x1200000 + 512));
  BKC(response_capture[off + 4095] == bk_expected(0x1200000 + 512 + 4095));
+
+ /* bk-7b (v31): the same partition by its label. */
+ if (bk_post("bk-range-mmc-label", "range", "mmc:sysroot0", "512", "4096")) return 1;
+ BKC(bk_contains("Content-Length: 4096"));
+ off = bk_body_offset();
+ BKC(response_capture[off] == bk_expected(0x1200000 + 512));
 
  /* bk-8: a whole-device MMC export exceeds the u32 Content-Length
   * contract and is rejected before any header is sent. */

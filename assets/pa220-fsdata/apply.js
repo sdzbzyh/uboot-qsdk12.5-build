@@ -337,7 +337,7 @@
             var td = '<td class="info-value"' +
                 (mark && mark.indexOf(p.index) >= 0 ? ' style="color:var(--danger)"' : '') + '>';
 
-            h += '<tr>' + td + 'p' + p.index + '</td>' + td + esc(p.type) +
+            h += '<tr>' + td + 'p' + p.index + (p.label && p.label !== 'part' + p.index ? ' · ' + esc(p.label) : '') + '</td>' + td + esc(p.type) +
                 (p.kind === 'LOGICAL' ? ' L' : '') + '</td>' +
                 td + p.start_lba + '</td>' + td + human(p.sectors) + '</td></tr>';
         });
@@ -502,7 +502,7 @@
                      p.start_lba + p.sectors > P2_START)
                 why = T('pa220.target.p2');
             html += '<option value="' + p.index + '"' + (why ? ' disabled' : '') + '>p' +
-                p.index + ' · ' + human(p.sectors) + (why ? ' · ' + esc(why) : '') + '</option>';
+                p.index + (p.label && p.label !== 'part' + p.index ? ' · ' + esc(p.label) : '') + ' · ' + human(p.sectors) + (why ? ' · ' + esc(why) : '') + '</option>';
             if (!why) {
                 if (!first)
                     first = p.index;

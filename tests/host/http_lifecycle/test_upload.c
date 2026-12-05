@@ -278,7 +278,7 @@ int main(void)
  UPC(up_contains("\"start_lba\":3968"));
  /* v28c: well-formed close (was "]}]"); p8 is the last entry. */
  UPC(up_contains("\"index\":8,\"kind\":\"LOGICAL\""));
- UPC(up_contains("\"mb\":4782}]}}"));
+ UPC(up_contains("\"mb\":4782,\"label\":\"part8\"}]}}")); /* v31 */
  UPC(!up_contains("}]}]"));
 
  /* K5-2: POST /result without a validated upload fails honestly. */

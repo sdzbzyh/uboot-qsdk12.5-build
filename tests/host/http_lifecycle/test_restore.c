@@ -353,7 +353,8 @@ int main(void)
  if (segment(0, token, 0)) return 1;
  RSC(has("\"complete\":1") && has("\"done\":3"));
  RSC(has("\"table\":[{\"index\":1,\"kind\":\"PRIMARY\",\"type\":\"0x83\","
-         "\"start_lba\":2048,\"sectors\":30720}"));
+         "\"start_lba\":2048,\"sectors\":30720,"
+         "\"label\":\"part1\"}")); /* v31 label (host: no fs) */
  RSC(has("\"start_lba\":32768,\"sectors\":49152"));
  RSC(last_write_lba == 0);
  RSC(min_erase_lba >= 1024);

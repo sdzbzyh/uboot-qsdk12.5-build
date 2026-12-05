@@ -193,7 +193,7 @@ int main(void)
 	wm_connect(60001, 2000);
 	off = 0;
 	off = wm_form_field(form, sizeof(form), off, "mac_data",
-	                      "11:22:33:44:55:66;11:22:33:44:55:67");
+	                      "12:22:33:44:55:66;12:22:33:44:55:67");
 	off += (u32)snprintf(form + off, sizeof(form) - off,
 	                     "--7f3b9e2a--\r\n");
 	blen = off;
@@ -201,8 +201,76 @@ int main(void)
 	wm_request(60001, 2000, head, form, body, sizeof(body));
 	WMC(!strcmp(body, "ok"));
 	WMC(global_data_storage.arch.mac_desc.count == 2);
-	WMC(global_data_storage.arch.mac_desc.mac_addr_base[0] == 0x11);
+	WMC(global_data_storage.arch.mac_desc.mac_addr_base[0] == 0x12);
 	WMC(global_data_storage.arch.mac_desc.mac_addr_base[5] == 0x66);
+
+	/* wm-2b (v31): the list length is not the count -- a 255 count is
+	 * preserved when mac_count is absent, set when present, and the
+	 * derived list carries into the upper octets. */
+	global_data_storage.arch.mac_desc.count = 255;
+	wm_connect(60020, 2100);
+	off = 0;
+	off = wm_form_field(form, sizeof(form), off, "mac_data",
+	                    "08:30:6B:E1:BE:FE;08:30:6B:E1:BE:FF");
+	off += (u32)snprintf(form + off, sizeof(form) - off, "--7f3b9e2a--\r\n");
+	blen = off;
+	wm_head(head, sizeof(head), "POST", "/mac/set", blen);
+	wm_request(60020, 2100, head, form, body, sizeof(body));
+	WMC(!strcmp(body, "ok"));
+	WMC(global_data_storage.arch.mac_desc.count == 255);
+	wm_connect(60021, 2200);
+	wm_head(head, sizeof(head), "GET", "/mac/info", 0);
+	wm_request(60021, 2200, head, NULL, body, sizeof(body));
+	WMC(strstr(body, "\"count\":255") != NULL);
+	WMC(strstr(body, "\"base\":\"08:30:6B:E1:BE:FE\"") != NULL);
+	WMC(strstr(body, "\"08:30:6B:E1:BF:00\"") != NULL); /* carry */
+	WMC(strstr(body, "\"08:30:6B:E1:BF:0D\"") != NULL); /* row 16 */
+	WMC(strstr(body, "\"08:30:6B:E1:BF:0E\"") == NULL); /* capped */
+	wm_connect(60022, 2300);
+	off = 0;
+	off = wm_form_field(form, sizeof(form), off, "mac_data", "08:30:6B:E1:BE:00");
+	off = wm_form_field(form, sizeof(form), off, "mac_count", "32");
+	off += (u32)snprintf(form + off, sizeof(form) - off, "--7f3b9e2a--\r\n");
+	blen = off;
+	wm_head(head, sizeof(head), "POST", "/mac/set", blen);
+	wm_request(60022, 2300, head, form, body, sizeof(body));
+	WMC(!strcmp(body, "ok"));
+	WMC(global_data_storage.arch.mac_desc.count == 32);
+	WMC(global_data_storage.arch.mac_desc.mac_addr_base[5] == 0x00);
+	{
+		static const char *const badc[] = { "0", "256", "1x" };
+		static const char *const badm[] = { "01:00:5E:00:00:01",
+						    "00:00:00:00:00:00" };
+		int k;
+
+		for (k = 0; k < 3; k++) {
+			wm_connect((u16)(60023 + k), (u32)(2400 + k * 10));
+			off = 0;
+			off = wm_form_field(form, sizeof(form), off, "mac_data",
+					    "08:30:6B:E1:BE:00");
+			off = wm_form_field(form, sizeof(form), off, "mac_count", badc[k]);
+			off += (u32)snprintf(form + off, sizeof(form) - off,
+					     "--7f3b9e2a--\r\n");
+			blen = off;
+			wm_head(head, sizeof(head), "POST", "/mac/set", blen);
+			wm_request((u16)(60023 + k), (u32)(2400 + k * 10), head,
+				   form, body, sizeof(body));
+			WMC(strstr(body, "invalid_mac_count") != NULL);
+		}
+		for (k = 0; k < 2; k++) {
+			wm_connect((u16)(60030 + k), (u32)(2500 + k * 10));
+			off = 0;
+			off = wm_form_field(form, sizeof(form), off, "mac_data", badm[k]);
+			off += (u32)snprintf(form + off, sizeof(form) - off,
+					     "--7f3b9e2a--\r\n");
+			blen = off;
+			wm_head(head, sizeof(head), "POST", "/mac/set", blen);
+			wm_request((u16)(60030 + k), (u32)(2500 + k * 10), head,
+				   form, body, sizeof(body));
+			WMC(strstr(body, "invalid_mac") != NULL);
+		}
+		WMC(global_data_storage.arch.mac_desc.count == 32);
+	}
 
 	/* wm-3 (v27): invalid MAC is refused with honest text. */
 	wm_connect(60002, 3000);
@@ -214,7 +282,7 @@ int main(void)
 	wm_head(head, sizeof(head), "POST", "/mac/set", blen);
 	wm_request(60002, 3000, head, form, body, sizeof(body));
 	WMC(strstr(body, "invalid_mac") != NULL);
-	WMC(global_data_storage.arch.mac_desc.mac_addr_base[0] == 0x11); /* unchanged */
+	WMC(global_data_storage.arch.mac_desc.mac_addr_base[0] == 0x08); /* unchanged */
 
 	/* wm-4 (v27): GET /webterm/cmdlist returns a cmdlist array. */
 	wm_connect(60003, 4000);
@@ -267,6 +335,52 @@ int main(void)
 	wm_head(head, sizeof(head), "POST", "/webterm/exec", blen);
 	wm_request(60004, 5000, head, form, body, sizeof(body));
 	WMC(strstr((const char *)pa220_web_response, "200") != NULL);
+
+	/* wm-5b (v31): commands that would take over the network / leave
+	 * U-Boot / wait for console input are refused in command position
+	 * only (unique-prefix resolution like U-Boot's find_cmd). */
+	{
+		static cmd_tbl_t t[7];
+		char bad[40];
+
+		t[0].name = "ping"; t[1].name = "printenv"; t[2].name = "tftpboot";
+		t[3].name = "setenv"; t[4].name = "reset"; t[5].name = "mmc";
+		t[6].name = "mm";
+		wm_cmd_table = (struct cmd_tbl_s *)t;
+		wm_cmd_count = 7;
+		WMC(pa220_web_webterm_check("ping 192.168.1.2", bad, sizeof(bad)) &&
+		    !strcmp(bad, "ping"));
+		WMC(pa220_web_webterm_check("tftp 0x21000000 x", bad, sizeof(bad)));
+		WMC(pa220_web_webterm_check("tftpb 0x21000000 x", bad, sizeof(bad)));
+		WMC(pa220_web_webterm_check("version; reset", bad, sizeof(bad)) &&
+		    !strcmp(bad, "reset"));
+		WMC(pa220_web_webterm_check("if true; then 'ping' x; fi", bad, sizeof(bad)));
+		WMC(pa220_web_webterm_check("a=1 run x", bad, sizeof(bad)));
+		WMC(pa220_web_webterm_check("$cmd", bad, sizeof(bad)));
+		WMC(pa220_web_webterm_check("mmc info && bootoctlinux 0", bad, sizeof(bad)));
+		WMC(pa220_web_webterm_check("mm.l 0", bad, sizeof(bad)));
+		WMC(!pa220_web_webterm_check("printenv", bad, sizeof(bad)));
+		WMC(!pa220_web_webterm_check("p", bad, sizeof(bad))); /* ambiguous */
+		WMC(!pa220_web_webterm_check("mmc part", bad, sizeof(bad)));
+		WMC(!pa220_web_webterm_check(
+			"setenv bootcmd 'mmc read 0x21000000 0 1; bootoctlinux 0x21000000'",
+			bad, sizeof(bad)));
+		WMC(!pa220_web_webterm_check("setenv x ping", bad, sizeof(bad)));
+		WMC(!pa220_web_webterm_check("echo reset; version", bad, sizeof(bad)));
+		wm_cmd_count = 0;
+
+		wm_connect(60009, 5500);
+		off = 0;
+		off = wm_form_field(form, sizeof(form), off, "cmd", "ping 1.2.3.4");
+		off += (u32)snprintf(form + off, sizeof(form) - off,
+		                     "--7f3b9e2a--\r\n");
+		blen = off;
+		wm_head(head, sizeof(head), "POST", "/webterm/exec", blen);
+		wm_request(60009, 5500, head, form, body, sizeof(body));
+		WMC(strstr((const char *)pa220_web_response, "200") != NULL);
+		WMC(strstr(body, "not available in the web terminal") != NULL);
+		WMC(!pa220_web_webterm_inline);
+	}
 
 	/* wm-6 (v27): method gates. */
 	wm_connect(60005, 6000);

@@ -30,11 +30,15 @@
  * and fixtures that leave this struct zeroed see the pre-K7.5 schema.
  */
 #define HTTP_HANDLER_PART_MAX 12
-#define HTTP_HANDLER_PART_NAME_MAX 12
+/* v31: MMC rows carry the filesystem label (ext/swap/GPT, <= 16 chars
+ * here, see pa220_partition_names()) or "partN"; index is the MBR/EBR
+ * partition number (0 for SPI rows). */
+#define HTTP_HANDLER_PART_NAME_MAX 20
 struct http_handler_partition {
 	char name[HTTP_HANDLER_PART_NAME_MAX];
 	u64 start;
 	u64 size;
+	u32 index;
 };
 struct http_handler_storage {
 	u8 spi_present;
@@ -91,6 +95,9 @@ int http_handler_build(const struct http_request *request,
  * device is present).
  */
 void http_handler_storage_fill(struct http_handler_storage *storage);
+/* v31: forget the cached MMC partition rows (after any eMMC write that
+ * may change the table or a filesystem label); the next fill rescans. */
+void http_handler_storage_invalidate(void);
 /*
  * K7.5(B): emit ONLY the /sysinfo JSON body (no HTTP header).  Device
  * callers stream this from a dedicated buffer because the extended

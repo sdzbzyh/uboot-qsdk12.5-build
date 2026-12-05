@@ -72,6 +72,29 @@ int pa220_host_storage_scan(struct pa220_partition_table *out)
  return 0;
 }
 
+/* v31: label fixture -- superblock / swap-header sectors for the factory
+ * table; every other sector reads as zero. */
+static u8 lb_sb[8][512], lb_swap[512];
+static u64 lb_sb_lba[8];
+static u64 lb_swap_lba;
+static int lb_read(void *ctx, uint64_t lba, uint8_t sector[512])
+{
+ u32 i;
+ (void)ctx;
+ memset(sector, 0, 512);
+ for (i = 0; i < 8; i++)
+  if (lb_sb_lba[i] && lba == lb_sb_lba[i]) memcpy(sector, lb_sb[i], 512);
+ if (lb_swap_lba && lba == lb_swap_lba) memcpy(sector, lb_swap, 512);
+ return 0;
+}
+static void lb_ext(u32 slot, u64 start, const char *label)
+{
+ lb_sb_lba[slot] = start + 2;
+ memset(lb_sb[slot], 0, 512);
+ lb_sb[slot][0x38] = 0x53; lb_sb[slot][0x39] = 0xef;
+ memcpy(lb_sb[slot] + 0x78, label, strlen(label) > 16 ? 16 : strlen(label));
+}
+
 /* Fake eMMC: 32 MiB ramdisk behind block_write/block_read.  Seeded with
  * 0x5A so unwritten regions are detectable. */
 /* K8 v26: the window extends one full erase group below part3 so the
@@ -628,6 +651,47 @@ int main(void)
   MCC(do_reset_stub_count == resets_before + 1);
  }
  (void)off;
+
+ /* v31: partition display names from ext/swap labels. */
+ {
+  static struct pa220_partition_table t;
+  static char names[12][PA220_PART_LABEL_MAX];
+
+  pa220_host_storage_scan(&t);
+  lb_ext(0, 16, "maint");
+  lb_ext(1, 3968, "sysroot0");
+  /* p3: raw initramfs, no superblock */
+  lb_ext(2, 16004112, "pancfg");
+  lb_ext(3, 40004176, "panrepo");
+  lb_swap_lba = 48004240 + 7;               /* p7 swap, no label */
+  memcpy(lb_swap + 502, "SWAPSPACE2", 10);
+  lb_ext(4, 48008208, "panlogs");
+  pa220_partition_names(lb_read, NULL, &t, names, 12);
+  MCC(!strcmp(names[0], "maint"));
+  MCC(!strcmp(names[1], "sysroot0"));
+  MCC(!strcmp(names[2], "part3"));
+  MCC(!strcmp(names[3], "pancfg"));
+  MCC(!strcmp(names[4], "panrepo"));
+  MCC(!strcmp(names[5], "part7"));
+  MCC(!strcmp(names[6], "panlogs"));
+  /* labelled swap */
+  lb_sb_lba[5] = 48004240 + 2;
+  memset(lb_sb[5], 0, 512);
+  memcpy(lb_sb[5] + 0x1c, "swap0", 5);
+  pa220_partition_names(lb_read, NULL, &t, names, 12);
+  MCC(!strcmp(names[5], "swap0"));
+  /* unsafe characters, 16-char cap, duplicates, partN look-alikes */
+  lb_ext(0, 16, "my disk/1\"x");
+  lb_ext(2, 16004112, "abcdefghijklmnopqrst");
+  lb_ext(3, 40004176, "panlogs");
+  lb_ext(1, 3968, "part3");
+  pa220_partition_names(lb_read, NULL, &t, names, 12);
+  MCC(!strcmp(names[0], "my_disk_1_x"));
+  MCC(!strcmp(names[3], "abcdefghijklmnop"));
+  MCC(!strcmp(names[4], "part6"));
+  MCC(!strcmp(names[6], "part8"));
+  MCC(!strcmp(names[1], "part2"));
+ }
 
  fprintf(stderr, "EMMC HOST: checks=%u failures=%u\n", mc_checks,
          mc_failures);

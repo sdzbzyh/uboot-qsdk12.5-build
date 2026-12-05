@@ -245,6 +245,31 @@ body.ready .sidebar::before {
     line-height: 1.2;
 }
 
+/* PA-220 v31: official logo + right-aligned model name (front panel) */
+.sidebar-brand .pa220-brand {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    width: 172px;
+    max-width: 100%;
+    margin: 4px 0.5rem 0;
+    gap: 2px;
+}
+
+.sidebar-brand .pa220-logo-svg {
+    display: block;
+    width: 100%;
+    height: auto;
+}
+
+.sidebar-brand .pa220-model {
+    font-weight: 800;
+    font-size: 1.05rem;
+    letter-spacing: 1px;
+    line-height: 1;
+    padding-right: 2px;
+}
+
 .sidebar.collapsed {
     width: 0;
     min-width: 0;

@@ -48,6 +48,8 @@ ASSET_MAP = {
     "apply.js": ("/apply.js", "application/javascript", True),
     # R stage: full-image restore card on the backup page.
     "restore.js": ("/restore.js", "application/javascript", True),
+    # v31: MAC page adapter (EEPROM TLV base + count model).
+    "mac-eeprom.js": ("/mac-eeprom.js", "application/javascript", True),
 }
 HEADER_SENTINEL = "PA220_FSDATA_GENERATED_V1"
 

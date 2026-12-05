@@ -52,6 +52,6 @@ index 0de0bea..8083a98 100644
  #define GD_FLG_LOGINIT		0x00020	/* Log Buffer has been initialized */
  #define GD_FLG_DISABLE_CONSOLE	0x00040	/* Disable console (in & out)	   */
  #define GD_FLG_ENV_READY	0x00080	/* Env. imported into hash table   */
-+#define GD_FLG_CAPTURE		0x02000	/* Capture output */
++#define GD_FLG_CAPTURE		0x10000000	/* Capture output (MIPS Octeon uses 0x1000-0x8000000) */
  
  #endif /* __ASM_GENERIC_GBL_DATA_H */

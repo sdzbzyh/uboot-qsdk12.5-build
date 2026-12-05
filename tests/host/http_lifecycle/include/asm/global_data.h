@@ -26,6 +26,10 @@ typedef struct octeon_eeprom_mac_addr_v1 octeon_eeprom_mac_addr_t;
 #define EEPROM_MAC_ADDR_TYPE          4
 #define OCTEON_EEPROM_MAC_ADDR_MAJOR_VER   1
 #define OCTEON_EEPROM_MAC_ADDR_MINOR_VER   0
+#define OCTEON_EEPROM_MAX_TUPLE_LENGTH   256
+#ifndef CONFIG_SYS_DEF_EEPROM_ADDR
+#define CONFIG_SYS_DEF_EEPROM_ADDR       0x57
+#endif
 
 struct arch_globals {
 	octeon_eeprom_mac_addr_t mac_desc;

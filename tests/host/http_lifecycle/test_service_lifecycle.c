@@ -257,6 +257,24 @@ static void test_maintenance_controller(void)
  CHECK(pa220_maintenance_command_end()==CMD_RET_SUCCESS && init_calls==old_init+1);
  CHECK(pa220_maintenance_disable()==CMD_RET_SUCCESS);
 
+ /* v31: a command run by the web terminal from inside a request handler
+  * must not stop/restart the service (that killed the reply). */
+ CHECK(pa220_maintenance_enable()==CMD_RET_SUCCESS);
+ old_init=init_calls;
+ pa220_web_webterm_inline=1;
+ CHECK(pa220_maintenance_command_begin()==CMD_RET_SUCCESS);
+ CHECK(pa220_maintenance_status()==PA220_MAINTENANCE_RUNNING);
+ CHECK(tcp_handler!=NULL);
+ CHECK(pa220_maintenance_command_begin()==CMD_RET_SUCCESS);
+ CHECK(pa220_maintenance_command_end()==CMD_RET_SUCCESS);
+ CHECK(pa220_maintenance_command_end()==CMD_RET_SUCCESS && init_calls==old_init);
+ CHECK(pa220_maintenance_status()==PA220_MAINTENANCE_RUNNING);
+ CHECK(pa220_maintenance.command_depth==0);
+ pa220_web_webterm_inline=0;
+ before=rx_calls; pa220_maintenance_poll();
+ CHECK(rx_calls==before+1);
+ CHECK(pa220_maintenance_disable()==CMD_RET_SUCCESS);
+
  /* Cleanup failure latches fault; nested exit cannot restart the service. */
  maintenance_fixture_reset();
  CHECK(pa220_maintenance_enable()==CMD_RET_SUCCESS);
