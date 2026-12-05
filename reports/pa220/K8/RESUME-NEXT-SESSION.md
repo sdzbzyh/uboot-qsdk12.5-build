@@ -28,7 +28,7 @@
 | 上一版（v28c） | `artifacts/pa220/builds/latest/u-boot-octeon_pa220.bin`：sha256 `55178e5301618d94a40711a6cc08de4bb58ab9c464561e53d995a3cc4006479f`，1,545,672 B，crc32 `01b7df6c`，离 SPI 窗口上限 0x180000 还有 27,192 B | CI run **47356050909**（构建 `714082f2`，发布提交 `23e53002`）；本机复算 sha256；与 CI 主 annotation（较大的 PRODUCT 构建）一致 |
 | 上一版可烧录固件 | sha256 `ef321026dafeb1fb…`（v27 + 网页终端 + MAC，run 47287839435） | Actions API |
 | 设备上实际运行的 U-Boot | v30（页脚 “U-Boot 2013.07 (Build time: Dec 05 2026 - 01:50:43)”） | 用户报告 2026-12-05 |
-| **v31（未构建）** | 网页终端修复、GD 标志撞位、MAC 基址+数量、分区卷标、logo/页脚、MMC 备份多块读 + 串口测速，详见 IMPLEMENTATION.md v31。下一步：用户同意后构建；收集备份测速数据（curl + Wireshark）后再调 TX | 本会话 |
+| **v31（已构建，未烧录）** | 网页终端修复、GD 标志撞位、MAC 基址+数量、分区卷标、logo/页脚、MMC 备份多块读 + 串口测速，详见 IMPLEMENTATION.md v31。CI 47475581438 → sha256 98894465…，头 hcrc/dcrc/board 20021/itype 3 已核对。下一步：烧录验证；收集备份测速数据（curl + Wireshark）后再调 TX | 本会话 |
 | 设备 eMMC 状态 | 未重新分区（出厂 8 分区，见 HANDOVER §1）；OpenWrt initramfs-kernel 原始镜像在 p3 | 用户报告 |
 | 设备 bootcmd | `mmc read 0x21000000 0x7A21c0 0x17138 && bootoctlinux 0x21000000 numcores=4 endbootargs mem=0` | 用户报告 |
 | 进度 | P1 ✅；P2 ✅（v28b）；页面重做 + 全页面审查 ✅（v28c，已构建）；P3-0 ✅（并入 v28c）；**P3-1 ~ P3-5 ✅（代码 + host 测试 + 模拟器浏览器流程；未构建、未上设备）**；v29 已构建（用户同意）；**v29b（未构建）**：SPI U-Boot 窗口扩大到 0x250000 + 0x200000，后端在 `/result` 和 apply 检查镜像不越窗；**R 阶段（未构建）**：R-a TCP 32 KiB 接收窗口 + `inflight_len` u8 截断修复 + 布局表 custom 行 0x200000（c6a010da）；R-b 备份页整盘镜像写回（`/restore/*` + `restore.js`，见 K9 §8）。**v30 已构建（CI 47463718481）。下一步：设备测试 v30（K9 §9，含第 7 项整盘写回）** | git log |
@@ -77,7 +77,7 @@
 | v29b | 1ff65613 | SPI 窗口 0x200000 + 越窗检查 | 未构建 | — |
 | R-a | c6a010da | TCP 32 KiB 接收窗口、inflight_len 修复、布局表 0x200000 | 未构建 | — |
 | **v30** = R-b | 6d58def9 | 备份页整盘镜像写回（含 v29b、R-a） | **47463718481 / d62c55d0**（发布提交 ba7e94e5） | 未验证 |
-| v31 | 本次提交 | 网页终端 / MAC / 分区卷标 / logo 页脚 / 备份测速 | 未构建 | — |
+| **v31** | 8c60cdc2 | 网页终端 / MAC / 分区卷标 / logo 页脚 / 备份多块读 + 测速 | **47475581438 / 98894465**（发布提交 35a09866，1,587,432 B，窗口余量 509,720 B） | 未验证 |
 | **v28c** | dc1a1705 + 714082f2 | 刷写显示按原版；审查修复；part2 保护；删除死代码 | **47356050909 / 55178e53**（发布提交 23e53002） | 未验证 |
 
 ## 5. 已知的坑（都已发生过）
@@ -89,3 +89,7 @@
 - `tests/host/http_handler/`（不在 8 组之内）在 HEAD 上就有 30 个失败，已过时，不要被它误导。
 - cli-hooks 组编译时有 6 条 missing-initializer 警告，来自它自己生成的测试代码，原来就有。
 - 一个会话只能推送自己的 `arena/<id>` 分支；CI 构建成功后会往该分支推一个发布提交，本地继续工作前要先 `git fetch` 再 `git merge --ff-only`。
+
+## 6. 备份测速基线（v30，用户 2026-12-05 实测）
+- curl 64 MiB raw:mmc：49.5 s，1,355,600 B/s；PC Realtek PCIe GbE 千兆，Win10 专业工作站版。
+- 抓包（以太网 = dumpcap 接口 8）：设备数据包 49,154 个，间隔 >2 ms 的停顿 8,218 次 ≈ 64 MiB / 8 KiB（每读一块停一次，平均约 6 ms）；PC ACK 平均 0.1 ms；仅 1 次 zero window。结论：瓶颈是 v30 每 8 KiB 16 次单扇区读，不是网络。v31 已改 32 KiB 多块读；v31 实测后若仍是“发完再读”的串行停顿，下一步做读盘与发送重叠（双缓冲）或加大 INFLIGHT。
