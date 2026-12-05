@@ -312,6 +312,7 @@ static u32 pa220_web_uboot_payload_size;   /* dlen from the header */
 static u32 pa220_web_uboot_payload_crc;    /* dcrc from the header */
 /* v32: per-plan timing, printed once the final readback verifies. */
 static u32 pa220_web_uboot_t0;
+static u32 pa220_web_mmc_t0; /* v34: first-chunk timestamp (level-0 summary) */
 static u32 pa220_web_uboot_erase_ms;
 static u32 pa220_web_uboot_write_ms;
 static u32 pa220_web_uboot_verify_ms;
@@ -1333,14 +1334,14 @@ static int pa220_web_build_uboot_apply(void)
 		pa220_web_uboot_done_ok = 1;
 		pa220_web_uboot_final_crc = crc;
 		pa220_web_uboot_armed = 0; /* one armed plan, one window */
-		pa220_web_logf(1, "[web] uboot window verified crc=%08x\n", total_crc);
 		t2 = (u32)get_timer(0);
 		pa220_web_uboot_verify_ms += t2 - t;
 		printf("[web] uboot written: %u bytes in %u ms "
-		       "(erase %u ms, write %u ms, verify %u ms)\n",
+		       "(erase %u ms, write %u ms, verify %u ms), "
+		       "verified crc=%08x\n",
 		       (u32)pa220_web_uboot_total, t2 - pa220_web_uboot_t0,
 		       pa220_web_uboot_erase_ms, pa220_web_uboot_write_ms,
-		       pa220_web_uboot_verify_ms);
+		       pa220_web_uboot_verify_ms, total_crc);
 		if (pa220_web_apply_reboot) {
 			pa220_web_apply_reboot = 0;
 			pa220_web_reboot_pending = 1;
@@ -2282,6 +2283,8 @@ static int pa220_web_build_mmc_apply(void)
 		return pa220_web_apply_fail("mmc",
 			"bad_offset",
 			"offset must be 512-aligned inside the payload");
+	if (!off)
+		pa220_web_mmc_t0 = (u32)get_timer(0);
 	chunk = pa220_web_mmc_payload_size - (u32)off;
 	if (chunk > PA220_WEB_MMC_CHUNK_SECTORS * 512u)
 		chunk = PA220_WEB_MMC_CHUNK_SECTORS * 512u;
@@ -2417,7 +2420,10 @@ static int pa220_web_build_mmc_apply(void)
 		pa220_web_mmc_done_ok = 1;
 		pa220_web_mmc_final_crc = crc;
 		pa220_web_mmc_armed = 0; /* one armed plan, one region */
-		pa220_web_logf(1, "[web] mmc region verified crc=%08x\n", total_crc);
+		printf("[web] mmc written: %u bytes at lba %llu in %u ms, "
+		       "verified crc=%08x\n", pa220_web_mmc_payload_size,
+		       (unsigned long long)pa220_web_mmc_start_lba,
+		       (u32)get_timer(0) - pa220_web_mmc_t0, total_crc);
 		if (pa220_web_mmc_set_bootcmd)
 			pa220_web_mmc_point_bootcmd();
 		if (pa220_web_apply_reboot) {
