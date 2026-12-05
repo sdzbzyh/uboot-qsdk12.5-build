@@ -1,0 +1,3 @@
+kernel 1f7971f490c94cba06f1303be49a41ed5844704043546cb5c09e6c27c09e0fc4: known release, offset 5155
+patched kernel: root=/dev/mmcblk0p3, sha256 72f44c0b3df99beb48d0fe5eb9eb4ee8928b55654e8a1f89addb11d2f207d528
+SELFTEST OK: 13123448 bytes, nothing written
