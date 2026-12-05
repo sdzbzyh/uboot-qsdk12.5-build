@@ -1,12 +1,12 @@
 # PA-220 v34 实机测试清单（收尾 D 项）
 
-> **注意（2026-12-05）**：下面这个 v34 固件（`150b9aad…`）的启动管理页扫描有 bug（T4 “Failed to fetch”，`pa220boot` 也受影响），已在 v34b 修复，等待构建。v34b 构建后这里的固件信息会更新，测试步骤不变。
+> **v34b（2026-12-05）**：第一版 v34（`150b9aad…`）的启动管理页扫描会越界写内存（T4 “Failed to fetch”，之后环境变量页空白，`pa220boot` 也受影响），**不要再刷**。下面已经换成修复后的 v34b，测试步骤不变。
 
 - 固件：`artifacts/pa220/builds/latest/u-boot-octeon_pa220.bin`
-  - sha256 `150b9aad49f2ff9f4421277d69a097f579540dd7fe835eb2c66bd7c26ee27618`
-  - 1,602,856 B（0x187528），crc32 `185bc3dd`，SPI 窗口余量 494,296 B
-  - CI run 47502737190（构建提交 15191605，发布提交 ec0753d0），stage2 五项头校验全过
-  - 页脚 / 启动横幅：`U-Boot 2013.07 (Build time: Dec 05 2026 - 09:11:36)`
+  - sha256 `64579c7d5add2832ce60869253664d6b2eca7db7abab08b5f27da3f1f5be2bb0`
+  - 1,603,080 B（0x187608），crc32 `a1423af7`，SPI 窗口余量 494,072 B
+  - CI run 47506607320（构建提交 5679ad0e，发布提交 a1c6e156），stage2 五项头校验全过
+  - 页脚 / 启动横幅：`U-Boot 2013.07 (Build time: Dec 05 2026 - 09:57:15)`
 - 前提：设备运行 v33，出厂分区表，p3 是能启动的 OpenWrt（ext4）。
 - 顺序：先做不破坏数据的 T0–T8，再做会覆盖 p3 的 T9–T10，T11 可选。每项后面写了“回传”，请把对应内容发给我。
 - 全程开着串口日志（终端软件记录到文件，115200 8N1），最后把整份日志发我。
@@ -56,14 +56,14 @@ $D = "192.168.1.1"; $B = ".bin"; $J = ".json"
 ## T1 刷 v34（在 v33 的网页上）
 
 1. 浏览器 Ctrl+F5 → U-Boot 更新页 → 选 BIN → 上传 → 点 **“更新”**（不是“更新并重启”）。
-2. 期望：卡片内圆形进度走完 →“更新完成”。串口（v33 格式）有 `[web] uboot written: 1602856 bytes in … ms (erase …, write …, verify …)` 和 `uboot window verified crc=185bc3dd`。
+2. 期望：卡片内圆形进度走完 →“更新完成”。串口（v33 格式）有 `[web] uboot written: 1603080 bytes in … ms (erase …, write …, verify …)` 和 `uboot window verified crc=a1423af7`。
 3. 命令行核对：
    ```
    sf probe; sf read 0x23000000 0x250000 0x187528; crc32 0x23000000 0x187528
    ```
-   必须是 `185bc3dd`。不一致就**不要重启**，把输出发我（救砖通道见 HANDOVER §9）。
+   必须是 `a1423af7`。不一致就**不要重启**，把输出发我（救砖通道见 HANDOVER §9）。
 4. `reset`，在 5 秒倒计时内按键停住。
-5. 期望：启动横幅为 `Build time: Dec 05 2026 - 09:11:36`，网页页脚相同。
+5. 期望：启动横幅为 `Build time: Dec 05 2026 - 09:57:15`，网页页脚相同。
 
 回传：第 2 步的串口行和用时、第 3 步的 crc。
 
@@ -99,6 +99,9 @@ $D = "192.168.1.1"; $B = ".bin"; $J = ".json"
    - p3：内容为 ext4（卷标是什么就显示什么），内核 `/boot/vmlinux.oct3-mp`，`root=` 列为 `/dev/mmcblk0p3`，没有警告。
    - p1 / p2 / p5 / p6 / p8：ext2/ext3，显示“没有 OpenWrt 内核”。
    - 没有分区显示“无法读取（ext4 64bit）”，因为 p3 安装时已关掉 64bit。
+   - 扫描几秒内完成，串口**没有** `Failed to mount ext2 filesystem...`。
+   - 扫描后打开“环境变量”页，内容正常（第一版 v34 这里是空白）。
+   - 可选：命令行 `setenv pa220_web_log 1`，再刷新启动管理页，串口应有 `[web] systems scan: 8 partitions in … ms`，把耗时发我；测完 `setenv pa220_web_log`（不 saveenv）。
 3. 保存原始数据：
    ```powershell
    curl.exe -s -o "systems$J" "http://$D/api/systems"
@@ -201,7 +204,7 @@ run bootcmd
 2. **拒绝 sysupgrade 包**：固件更新页上传 v1.0.2-beta 的 `…-sysupgrade` tar → 勾选确认 → 点“更新”。期望报错，提示“先启动 initramfs，再在里面运行 pa220-install 或 sysupgrade”。期望不写盘：串口没有 `mmc plan armed`。
 3. **加载 Initramfs**：上传同一个 initramfs → 显示“启动成功”。串口出现 `[web] initramfs armed: …` 和 `[web] response drained, booting initramfs: bootoctlinux …`。期望进入 OpenWrt initramfs（只在内存里）。之后 `reboot`，倒计时内按键回 U-Boot。
 4. **U-Boot“更新并重启”**：U-Boot 更新页再刷一次同一个 BIN，点“更新并重启”。期望：
-   - 串口出现 `[web] uboot written: 1602856 bytes in … ms (erase …, write …, verify …), verified crc=185bc3dd` 和 `[web] auto_reboot: …`。
+   - 串口出现 `[web] uboot written: 1603080 bytes in … ms (erase …, write …, verify …), verified crc=a1423af7` 和 `[web] auto_reboot: …`。
    - 页面显示完成后设备自动复位。
 5. **环境变量页**：添加和删除已在 T3 做过。另加 `env` 页“重置单项” `bootdelay`，期望变回 5。
 6. **网页终端**：执行 `help`，命令列表完整；再执行 `printenv bootcmd`。

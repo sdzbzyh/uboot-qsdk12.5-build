@@ -1034,7 +1034,7 @@ v27 未单独构建，随 c82f981e 在 run 47287839435 中首次构建（固件 
 - 测试：test_emmc v34 段（systems / boot plan / apply / fs_present / 擦除对齐，148 项）、test_fsdata 启动页（77 项）、test_webenv we-15（`pa220_web_log` 可编辑 + 级别解析，122 项）。8 组全部通过，gnu89 零警告。
 - 未上机：全部 v34 内容（见清单 D）。
 
-### v34b 修复 —— 启动管理页 “Failed to fetch” / “Failed to mount ext2 filesystem...”（2026-12-05，未构建）
+### v34b 修复 —— 启动管理页 “Failed to fetch” / “Failed to mount ext2 filesystem...”（2026-12-05，CI 47506607320，sha256 64579c7d…）
 - 现象（v34 实机，T4）：`/boot.html` 显示 “Scanning partitions…” 之后变成 “失败：TypeError: Failed to fetch”，串口打出 `Failed to mount ext2 filesystem...`。
 - 原因 1（主因，读源码确认，未上机验证）：ext4 驱动按 `dev_desc->log2blksz` 换算扇区（`fs/ext4/dev.c` `ext4_read_superblock`：`sect = 1024 >> log2blksz`），这个字段只由 `get_device_and_partition()`（即命令行 `ext*load`/`ext*ls`）设置，Octeon MMC 驱动从不设置。网页会话里没先跑过 ext 命令时它是 0：超级块从分区第 1024 扇区读（挂载失败），`ext4fs_devread` 按字节数当扇区数读，1024 字节的缓冲区被写入 1024 个扇区（越界，破坏内存，HTTP 连接随之断掉）。`pa220boot` 走同一条读路径，开机时一样会失败。
 - 原因 2：Octeon `mmc_init()` 没有“已初始化”短路，每次调用都完整重新初始化卡片，`mmc_get_dev()` 里还会再调一次。v34 每读一次扇区都要做两次，扫描很慢。

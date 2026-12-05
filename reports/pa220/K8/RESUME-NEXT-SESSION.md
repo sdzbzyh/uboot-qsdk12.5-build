@@ -28,8 +28,8 @@
 | 设备 bootcmd | `ext4load mmc 0:3 0x21000000 /boot/vmlinux.oct3-mp && bootoctlinux 0x21000000 numcores=4 endbootargs`（按 K10/P3-INSTALL.md 手动设置；未逐字核对） | 未验证 |
 | **v34（已构建，未上机）** CI 47502737190，sha256 `150b9aad49f2ff9f4421277d69a097f579540dd7fe835eb2c66bd7c26ee27618`，1,602,856 B，crc32 `185bc3dd`，余量 494,296 B（发布提交 ec0753d0）；实机测试清单 `reports/pa220/V34-DEVICE-TEST.md` | B1 擦除不越界；A1–A6 系统扫描 / 启动管理页（`/boot.html` + `bootmgr.js`）/ `pa220boot` / 默认 bootcmd 回退 p3（补丁 0019）/ 安装页文件系统保护；C 串口分级 `pa220_web_log`；logo 原件移到 `assets/brand/panw/`。详见 IMPLEMENTATION.md v34、`doc/PA220.md`“当前状态” | git log；8 组测试 |
 | 收尾清单 | `reports/pa220/WRAPUP-CHECKLIST.md`：A7 暂不做；**D 上机验证放最后** | — |
-| v34 实机问题 | T4 启动管理页 “Failed to fetch” + 串口 `Failed to mount ext2 filesystem...`：块设备 `log2blksz` 未设置（ext4 驱动越界读）+ 每次读扇区都完整重新初始化 eMMC。已在 v34b 修复（见 IMPLEMENTATION.md “v34b 修复”），**待构建 v34b（需用户批准）** | 用户 2026-12-05 |
-| 下一步 | 0）构建 v34b 并更新 `V34-DEVICE-TEST.md` 的固件信息；1）~~构建 v34~~（已完成）；2）用户按 `V34-DEVICE-TEST.md` 上机验证（T0–T11），根据回传修复；3）U-Boot 完成后进入 OpenWrt 定制；4）仓库整理：私有构建仓库（不含工作痕迹）+ 公开发布仓库（只有截图和用法） | 用户 2026-12-05 |
+| v34 实机问题 | T4 启动管理页 “Failed to fetch” + 串口 `Failed to mount ext2 filesystem...`：块设备 `log2blksz` 未设置（ext4 驱动越界读）+ 每次读扇区都完整重新初始化 eMMC。已在 v34b 修复（见 IMPLEMENTATION.md “v34b 修复”）。**v34b 已构建**：CI 47506607320，sha256 `64579c7d5add2832ce60869253664d6b2eca7db7abab08b5f27da3f1f5be2bb0`，1,603,080 B，crc32 `a1423af7`，余量 494,072 B（构建提交 5679ad0e，发布提交 a1c6e156）。用户已退回 v33，无日志；症状补充：出问题后环境变量页空白（与内存被冲坏一致） | 用户 2026-12-05 |
+| 下一步 | 0）~~构建 v34b、更新 `V34-DEVICE-TEST.md`~~（已完成）；1）~~构建 v34~~（已完成）；2）用户按 `V34-DEVICE-TEST.md` 上机验证（T0–T11），根据回传修复；3）U-Boot 完成后进入 OpenWrt 定制；4）仓库整理：私有构建仓库（不含工作痕迹）+ 公开发布仓库（只有截图和用法） | 用户 2026-12-05 |
 
 v30 及更早的固件 sha256 / 窗口数据见 §4 版本谱系和 IMPLEMENTATION.md 对应小节。
 
