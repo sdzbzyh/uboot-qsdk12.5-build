@@ -113,6 +113,16 @@ static u32 bk_len;
 static u32 bk_pos;
 static u32 bk_chunk_size = 500;
 static u8 bk_body[8192];
+/* v32 sliding window: when set, the peer ACKs only the oldest 1460
+ * outstanding bytes per tick (deliberately not segment aligned), so data
+ * is always in flight.  bk_sliding_seen counts ticks where the device sent
+ * new data although the previous partial ACK left bytes outstanding --
+ * impossible with the v31 stop-and-wait gate. */
+static int bk_partial_ack;
+static u32 bk_partial_nxt;
+static int bk_partial_armed;
+static unsigned bk_sliding_seen;
+static unsigned bk_partial_ticks;
 
 void eth_rx(void)
 {
@@ -151,6 +161,20 @@ void eth_rx(void)
   service_complete = 1;
   rx_events++;
   return;
+ }
+ if (bk_partial_ack) {
+  u32 una = pa220_web_connection.snd_una;
+  u32 nxt = pa220_web_connection.snd_nxt;
+
+  if (bk_partial_armed && nxt != bk_partial_nxt)
+   bk_sliding_seen++;
+  bk_partial_armed = 0;
+  if (nxt - una > 1460) {
+   ack = una + 1460;
+   bk_partial_nxt = nxt;
+   bk_partial_armed = 1;
+   bk_partial_ticks++;
+  }
  }
  inject(bk_seq, ack, TCP_FLAG_ACK, NULL, 0);
  rx_events++;
@@ -386,6 +410,32 @@ int main(void)
  off = bk_body_offset();
  BKC(response_capture[off] == bk_expected(0x4000));
  BKC(response_capture[off + 32767] == bk_expected(0x4000 + 32767));
+
+ /* bk-14 (v32): sliding window.  With only partial ACKs the device
+  * must keep sending while bytes are outstanding, the body must stay
+  * intact across the non-aligned ring head trims, and FIN still waits
+  * for the final ACK (bk_exchange checks FIN + completion). */
+ bk_partial_ack = 1;
+ bk_partial_armed = 0;
+ bk_sliding_seen = 0;
+ bk_partial_ticks = 0;
+ if (bk_post("bk-sliding", "full", "raw:spi", NULL, NULL)) return 1;
+ bk_partial_ack = 0;
+ BKC(bk_partial_ticks > 8);
+ BKC(bk_sliding_seen > 8);
+ BKC(bk_contains("Content-Length: 65536"));
+ off = bk_body_offset();
+ BKC(off);
+ {
+  u32 i, bad = 0;
+
+  for (i = 0; i < 65536; i++)
+   if (response_capture[off + i] != bk_expected(i))
+    bad++;
+  BKC(bad == 0);
+  BKC(response_capture_len == off + 65536);
+ }
+ BKC(!pa220_web_connection.pending || pa220_web_connection.state != TCP_CORE_ESTABLISHED);
 
  fprintf(stderr, "BACKUP HOST: checks=%u failures=%u\n", bk_checks,
          bk_failures);

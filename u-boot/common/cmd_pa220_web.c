@@ -5670,17 +5670,39 @@ static void pa220_web_service_request_timeout(u32 now)
 		(void)pa220_web_build_error_response();
 }
 
+/* v32: bytes the response still has to hand to the TCP core. */
+static int pa220_web_tx_has_data(void)
+{
+	if (pa220_web_response_ready &&
+	    pa220_web_response_off < pa220_web_response_len)
+		return 1;
+	if (pa220_web_body_data && pa220_web_body_off < pa220_web_body_len)
+		return 1;
+	return pa220_web_backup_streaming &&
+	       pa220_web_backup_done < pa220_web_backup_total;
+}
+
 /*
- * Submit exactly one segment at a time.  tcp_core_write() owns the pending
- * segment until its complete ACK arrives.  The response offset advances only
- * by the positive byte count actually accepted by the TCP core.
+ * Hand response bytes to the TCP core.  The response offset advances only by
+ * the positive byte count actually accepted.
+ *
+ * v32 sliding window: v31 device capture (64 MiB backup, 914 KiB/s) showed
+ * the old "return while anything is pending" gate turned the 8-slot ring
+ * into stop-and-wait bursts -- 8 segments, then idle until the last one was
+ * ACKed.  A 32 KiB chunk ends in an odd 7-segment burst, so every chunk also
+ * waited for the Windows delayed ACK (ack RTT 0.1 ms -> 3.4 ms).  New data
+ * now goes out as soon as a ring slot frees.  Once everything is written the
+ * gate still holds until the last byte is ACKed, so the completion and FIN
+ * logic below keep their "all ACKed" precondition.
  */
 static void pa220_web_service_tx(u32 now)
 {
 	u16 remaining, limit;
 	int accepted;
 
-	if (pa220_web_connection.pending)
+	if (pa220_web_connection.pending &&
+	    (pa220_web_connection.inflight_count >= TCP_CORE_INFLIGHT_MAX ||
+	     !pa220_web_tx_has_data()))
 		return;
 	if (pa220_web_connection.state != TCP_CORE_ESTABLISHED &&
 	    pa220_web_connection.state != TCP_CORE_CLOSE_WAIT)
@@ -5704,8 +5726,7 @@ static void pa220_web_service_tx(u32 now)
 	    !(pa220_web_backup_streaming &&
 	      pa220_web_backup_done < pa220_web_backup_total)) {
 		if (pa220_web_backup_streaming) {
-			/* v31: every byte is in the TCP ring (at most
-			 * TCP_CORE_INFLIGHT_MAX segments still un-ACKed). */
+			/* v32: reached only once every byte is ACKed. */
 			u32 ms = (u32)get_timer(0) - pa220_web_backup_t0;
 			u64 kib = pa220_web_backup_total / 1024ULL;
 
@@ -5764,8 +5785,8 @@ static void pa220_web_service_tx(u32 now)
 	}
 
 	/* K7.5(A) backup refill: the previous flash window chunk drained,
-	 * so pull the next slice.  Buffer reuse is safe because a new
-	 * write only starts once the prior segment is fully ACKed.  A
+	 * so pull the next slice.  Buffer reuse is safe because
+	 * tcp_core_write() copies every accepted segment into the ring.  A
 	 * read error truncates the stream and lets the normal close path
 	 * FIN the connection (the browser sees a short download). */
 	if (pa220_web_backup_streaming &&

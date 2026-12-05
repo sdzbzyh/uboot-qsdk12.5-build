@@ -984,3 +984,10 @@ v27 未单独构建，随 c82f981e 在 run 47287839435 中首次构建（固件 
 5. **logo / 页脚**：见 AGENTS.md main.js 条目。
 6. **备份速度**：MMC 备份以前每 8 KiB 发 16 次单扇区读；改为 32 KiB 缓冲 + 一次多块读（非对齐头尾仍走 512 B 弹跳）。串口在全部数据进入 TCP 发送环后打印 `[web] backup sent: N bytes in T ms (X KiB/s; storage read R ms)`，用于区分存储读和网络发送。TX 侧（8 段 × 1460 在途）尚未调，等用户的抓包 / curl 数据再定。
 - 测试增量：WEBTERM-MAC 89 → 137 项；EMMC 77 → 90（卷标）；BACKUP 40 → 42（卷标别名）；服务生命周期新增 inline 用例；RESTORE/UPLOAD 断言更新为带 label 的 JSON。模拟器磁盘写入了与设备相同的卷标。
+
+## v32 —— 备份发送改滑动窗口（2026-12-05，未构建）
+- v31 实测（64 MiB raw:mmc）：72.3 s，928,801 B/s，**比 v30 的 1,355,600 B/s 更慢**；串口 `backup sent: 67108864 bytes in 71686 ms (914 KiB/s; storage read 2202 ms)`。读盘只占 3%，瓶颈已转到发送。抓包：PC ACK RTT 平均 0.1 ms → 3.4 ms，>2 ms 停顿 4,543 次。
+- 根因：`pa220_web_service_tx()` 开头 `if (pending) return;`，而 `pending` 在环里**任一**段未确认时都为 1 → 8 槽环退化成“发 8 段、等全部确认、再发 8 段”。v30 的 8 KiB 块 = 6 段（偶数），Windows 立即 ACK；v31 的 32 KiB 块尾部是 7 段（奇数）一组，最后一段要等 Windows 延迟 ACK，所以更慢。
+- 修复：有待写数据且环有空槽时，即使有未确认段也继续发送（`pa220_web_tx_has_data()`）；数据全部写完后仍等全部确认，完成 / 串口测速 / FIN / 复位逻辑的“全部已确认”前提不变（测速行现在是全部确认后才打印）。TCP 核心未改，INFLIGHT_MAX 仍为 8。
+- 测试：`test_backup.c` bk-14 —— 对端每次只确认最老的 1460 字节（故意不按段对齐），断言设备在有未确认数据时继续发送（`bk_sliding_seen > 8`）、64 KiB 正文逐字节一致、FIN 正常。把旧的门控放回去时 bk-14 失败，修复后通过；8 组全部通过，gnu89 零警告。
+- 若 v32 实测仍不够快，下一步候选：INFLIGHT_MAX 8 → 16/32（需同步 test_http_lifecycle）；读盘与发送重叠。
