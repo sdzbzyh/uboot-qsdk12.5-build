@@ -135,7 +135,7 @@ def main():
     L.append("root: %s  size %d  sha256 %s  magic %s" %
              (rname[0], len(r), sha(r), r[:2].hex()))
     rt = tarfile.open(fileobj=io.BytesIO(r), mode="r:gz")
-    refs = []
+    refs, dumps = [], []
     for m in rt:
         if not m.isfile() or m.size > 4 * 1024 * 1024:
             continue
@@ -144,9 +144,16 @@ def main():
                     b"PA220_ROOTDEV", b"PA220_BOOTDEV"):
             if pat in d:
                 refs.append((m.name, pat.decode(), len(find_all(d, pat))))
+        if (b"mmcblk0p" in d and len(d) <= 32768 and
+                b"\0" not in d and m.name not in [x[0] for x in dumps]):
+            dumps.append((m.name, d.decode("utf-8", "replace")))
     L.append("root files naming the eMMC partitions: %d" % len(refs))
     for n, pat, c in refs:
         L.append("  %s: %s x%d" % (n, pat, c))
+    for n, text in dumps:
+        L.append("")
+        L.append("===== %s =====" % n)
+        L.extend(text.rstrip("\n").split("\n"))
     open(rpt, "w").write("\n".join(L) + "\n")
     if envp and patched is not None:
         open(envp, "w").write(
