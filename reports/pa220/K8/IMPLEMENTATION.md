@@ -991,3 +991,9 @@ v27 未单独构建，随 c82f981e 在 run 47287839435 中首次构建（固件 
 - 修复：有待写数据且环有空槽时，即使有未确认段也继续发送（`pa220_web_tx_has_data()`）；数据全部写完后仍等全部确认，完成 / 串口测速 / FIN / 复位逻辑的“全部已确认”前提不变（测速行现在是全部确认后才打印）。TCP 核心未改，INFLIGHT_MAX 仍为 8。
 - 测试：`test_backup.c` bk-14 —— 对端每次只确认最老的 1460 字节（故意不按段对齐），断言设备在有未确认数据时继续发送（`bk_sliding_seen > 8`）、64 KiB 正文逐字节一致、FIN 正常。把旧的门控放回去时 bk-14 失败，修复后通过；8 组全部通过，gnu89 零警告。
 - 若 v32 实测仍不够快，下一步候选：INFLIGHT_MAX 8 → 16/32（需同步 test_http_lifecycle）；读盘与发送重叠。
+- **U-Boot 写入（用户 2026-12-05 同意并入 v32）**：
+  - 原作者驱动把 W25Q128BV 标为 SECT_4K（`sf_probe.c`），`sf->erase()` 每 64 KiB 发 16 次 4 KiB 扇区擦除（0x20）。新 `pa220_web_spi_erase_block()` 在“64 KiB 扇区 + 驱动为 0x20/4096 + 块对齐”时临时改成一次 64 KiB 块擦除（0xD8），之后恢复驱动字段；擦除超时 5 s（`SPI_FLASH_PAGE_ERASE_TIMEOUT`）覆盖块擦除最大值。按手册典型值估算 25 块从约 18–23 s 降到约 9 s（未实测）。
+  - `spi_flash_probe()` 每次调用都 malloc 新 slave + flash 结构且不释放，并打印 “SF: Detected …”；v31 每块调用一次。现在设备端只探测一次并缓存（`pa220_web_spi_handle`），备份导出共用同一句柄。
+  - 新串口汇总：`[web] uboot written: N bytes in T ms (erase E ms, write W ms, verify V ms)`（最终整窗校验通过后打印）。
+  - 测试：host 假 flash 改为模拟真实驱动（sector 64 KiB、erase 0x20/4096，按 erase_size 校验对齐）；ub-8a 断言每块一次 0xD8/64 KiB 擦除且驱动字段恢复（UBOOT 106 项）。host 的 `spi_flash.h` 垫片加了 `erase_cmd`。
+- 串口输出精简：用户同意放到功能定型后统一做（默认只留关键事件 + 环境变量 `pa220_web_log` 0/1/2 开关），尚未实施。

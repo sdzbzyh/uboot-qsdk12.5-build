@@ -310,6 +310,11 @@ static char pa220_web_uboot_token[24]; /* literal confirm token */
 static u32 pa220_web_uboot_payload_offset; /* OCTEON header size */
 static u32 pa220_web_uboot_payload_size;   /* dlen from the header */
 static u32 pa220_web_uboot_payload_crc;    /* dcrc from the header */
+/* v32: per-plan timing, printed once the final readback verifies. */
+static u32 pa220_web_uboot_t0;
+static u32 pa220_web_uboot_erase_ms;
+static u32 pa220_web_uboot_write_ms;
+static u32 pa220_web_uboot_verify_ms;
 /* K8: eMMC install writer state.  Armed silently by the frozen POST
  * /result dry-run (the JSON contract is untouched); the page discovers
  * the armed plan via GET /mmc/plan and drives the per-chunk, token-
@@ -956,12 +961,53 @@ static struct spi_flash *pa220_web_uboot_flash(void)
 	return pa220_host_flash_probe();
 }
 #else
+/* v32: probe once per boot.  spi_flash_probe() allocates a new slave and
+ * flash struct on every call (never freed) and prints "SF: Detected ..."
+ * each time -- the v31 U-Boot write leaked and printed once per 64 KiB
+ * chunk.  The handle stays valid for the life of U-Boot. */
+static struct spi_flash *pa220_web_spi_handle;
+
 static struct spi_flash *pa220_web_uboot_flash(void)
 {
-	return spi_flash_probe(CONFIG_SF_DEFAULT_BUS, CONFIG_SF_DEFAULT_CS,
-			       CONFIG_SF_DEFAULT_SPEED, CONFIG_SF_DEFAULT_MODE);
+	if (!pa220_web_spi_handle)
+		pa220_web_spi_handle =
+			spi_flash_probe(CONFIG_SF_DEFAULT_BUS,
+					CONFIG_SF_DEFAULT_CS,
+					CONFIG_SF_DEFAULT_SPEED,
+					CONFIG_SF_DEFAULT_MODE);
+	return pa220_web_spi_handle;
 }
 #endif
+
+/*
+ * v32: erase one 64 KiB block with a single block-erase command (0xD8).
+ * The board driver lists the W25Q128BV as SECT_4K, so sf->erase() would
+ * issue sixteen 4 KiB sector erases (0x20) per chunk: datasheet typical
+ * ~16 x 30-45 ms versus ~150 ms for one block erase.  Only taken when the
+ * driver reports the standard 4 KiB command on a 64 KiB-sector part and the
+ * offset is block aligned; the driver fields are restored afterwards, and
+ * the erase timeout (SPI_FLASH_PAGE_ERASE_TIMEOUT, 5 s) covers the block
+ * erase maximum.  Otherwise the driver's own erase runs unchanged.
+ */
+#define PA220_WEB_SF_CMD_ERASE_4K  0x20
+#define PA220_WEB_SF_CMD_ERASE_64K 0xd8
+static int pa220_web_spi_erase_block(struct spi_flash *sf, u32 off)
+{
+	u8 cmd = sf->erase_cmd;
+	u32 size = sf->erase_size;
+	int rc;
+
+	if (sf->sector_size == PA220_WEB_UBOOT_CHUNK &&
+	    cmd == PA220_WEB_SF_CMD_ERASE_4K && size == 4096 &&
+	    !(off % PA220_WEB_UBOOT_CHUNK)) {
+		sf->erase_cmd = PA220_WEB_SF_CMD_ERASE_64K;
+		sf->erase_size = PA220_WEB_UBOOT_CHUNK;
+	}
+	rc = sf->erase(sf, off, PA220_WEB_UBOOT_CHUNK);
+	sf->erase_cmd = cmd;
+	sf->erase_size = size;
+	return rc;
+}
 
 static void pa220_web_uboot_arm(const struct pa220_image_info *image)
 {
@@ -969,6 +1015,10 @@ static void pa220_web_uboot_arm(const struct pa220_image_info *image)
 	pa220_web_uboot_total = image->total_size;
 	pa220_web_uboot_off = 0;
 	pa220_web_uboot_done_ok = 0;
+	pa220_web_uboot_t0 = 0;
+	pa220_web_uboot_erase_ms = 0;
+	pa220_web_uboot_write_ms = 0;
+	pa220_web_uboot_verify_ms = 0;
 	pa220_web_uboot_ram_crc =
 		pa220_web_crc32(0, (const u8 *)pa220_web_install_base,
 				(u32)pa220_web_uboot_total);
@@ -1097,7 +1147,7 @@ static int pa220_web_build_uboot_apply(void)
 	struct pa220_image_info image;
 	struct spi_flash *sf;
 	u64 off, voff;
-	u32 chunk, n, crc, got;
+	u32 chunk, n, crc, got, t, t2;
 	const u8 *base;
 	int final;
 
@@ -1169,14 +1219,20 @@ static int pa220_web_build_uboot_apply(void)
 			"flash_unavailable", "SPI flash probe failed");
 	printf("[web] uboot apply off=%u chunk=%u%s\n", (unsigned)off,
 	       chunk, final ? " final" : "");
-	if (sf->erase(sf, (u32)(PA220_WEB_UBOOT_BASE + off),
-		      PA220_WEB_UBOOT_CHUNK))
+	t = (u32)get_timer(0);
+	if (!off)
+		pa220_web_uboot_t0 = t;
+	if (pa220_web_spi_erase_block(sf, (u32)(PA220_WEB_UBOOT_BASE + off)))
 		return pa220_web_apply_fail("uboot",
 			"erase_failed", "block erase failed");
+	t2 = (u32)get_timer(0);
+	pa220_web_uboot_erase_ms += t2 - t;
 	if (sf->write(sf, (u32)(PA220_WEB_UBOOT_BASE + off), chunk,
 		      base + off))
 		return pa220_web_apply_fail("uboot",
 			"write_failed", "chunk write failed");
+	t = (u32)get_timer(0);
+	pa220_web_uboot_write_ms += t - t2;
 	/* Chunk readback: byte-compare against the RAM source. */
 	for (voff = 0; voff < chunk; voff += sizeof(pa220_web_uboot_verify)) {
 		got = chunk - (u32)voff > sizeof(pa220_web_uboot_verify) ?
@@ -1216,6 +1272,13 @@ static int pa220_web_build_uboot_apply(void)
 		pa220_web_uboot_final_crc = crc;
 		pa220_web_uboot_armed = 0; /* one armed plan, one window */
 		printf("[web] uboot window verified crc=%08x\n", total_crc);
+		t2 = (u32)get_timer(0);
+		pa220_web_uboot_verify_ms += t2 - t;
+		printf("[web] uboot written: %u bytes in %u ms "
+		       "(erase %u ms, write %u ms, verify %u ms)\n",
+		       (u32)pa220_web_uboot_total, t2 - pa220_web_uboot_t0,
+		       pa220_web_uboot_erase_ms, pa220_web_uboot_write_ms,
+		       pa220_web_uboot_verify_ms);
 		if (pa220_web_apply_reboot) {
 			pa220_web_apply_reboot = 0;
 			pa220_web_reboot_pending = 1;
@@ -1223,6 +1286,8 @@ static int pa220_web_build_uboot_apply(void)
 			puts("[web] auto_reboot: reset follows once the "
 			     "apply response drains\n");
 		}
+	} else {
+		pa220_web_uboot_verify_ms += (u32)get_timer(0) - t;
 	}
 	pa220_web_uboot_off = off + chunk;
 	n = pa220_web_json_append(pa220_web_json_buf,
@@ -3488,11 +3553,7 @@ static int pa220_web_build_backup_response(void)
 	 * cheap and the fill path must not lazily touch hardware between
 	 * service-loop segments. */
 	if (source == 0 && !pa220_web_backup_flash)
-		pa220_web_backup_flash =
-			spi_flash_probe(CONFIG_SF_DEFAULT_BUS,
-					CONFIG_SF_DEFAULT_CS,
-					CONFIG_SF_DEFAULT_SPEED,
-					CONFIG_SF_DEFAULT_MODE);
+		pa220_web_backup_flash = pa220_web_uboot_flash(); /* v32 */
 	if (source == 1 && !pa220_web_backup_desc) {
 		struct mmc *mmc = find_mmc_device(0);
 

@@ -87,18 +87,30 @@ static int fk_write(struct spi_flash *f, u32 off, size_t len, const void *buf)
  memcpy(flash_image + off, buf, len);
  return 0;
 }
+/* v32: models the board driver for the W25Q128BV (SECT_4K): 64 KiB
+ * sectors, erase command 0x20 with 4 KiB granularity.  Each erase call
+ * records the command/size in effect, like spi_flash_cmd_erase_ops(). */
+static unsigned fk_erase_calls, fk_erase_64k_calls;
+static u8 fk_last_cmd;
+static u32 fk_last_size;
 static int fk_erase(struct spi_flash *f, u32 off, size_t len)
 {
- (void)f;
  if (off + len > sizeof(flash_image)) return -1;
+ if (off % f->erase_size || len % f->erase_size) return -1;
+ fk_erase_calls++;
+ fk_last_cmd = f->erase_cmd;
+ fk_last_size = f->erase_size;
+ if (f->erase_cmd == 0xd8 && f->erase_size == 65536 && len == 65536)
+  fk_erase_64k_calls++;
  memset(flash_image + off, 0xFF, len);
  return 0;
 }
 static struct spi_flash fake_flash = {
  .size = sizeof(flash_image),
  .page_size = 256,
- .sector_size = 4096,
- .erase_size = 64 * 1024,
+ .sector_size = 64 * 1024,
+ .erase_size = 4096,
+ .erase_cmd = 0x20,
  .read = fk_read,
  .write = fk_write,
  .erase = fk_erase,
@@ -435,6 +447,11 @@ int main(void)
  UBC(ub_contains("\"next_offset\":65536"));
  UBC(ub_contains("\"done\":0"));
  UBC(memcmp(flash_image + 0x250000, image, 65536) == 0);
+ /* ub-8a (v32): one 64 KiB block erase (0xD8) per chunk, and the
+  * driver's own erase command/size are restored afterwards. */
+ UBC(fk_erase_calls == 1 && fk_erase_64k_calls == 1);
+ UBC(fk_last_cmd == 0xd8 && fk_last_size == 65536);
+ UBC(fake_flash.erase_cmd == 0x20 && fake_flash.erase_size == 4096);
  if (ub_post_form("ub-apply-chunk1", "/uboot/apply", token, "0x10000"))
   return 1;
  UBC(ub_contains("\"status\":\"success\""));
@@ -449,6 +466,8 @@ int main(void)
    if (flash_image[0x250000 + i] != 0xFF) break;
   UBC(i == (u32)131072); /* window tail erased */
  }
+ UBC(fk_erase_calls == 2 && fk_erase_64k_calls == 2);
+ UBC(fake_flash.erase_cmd == 0x20 && fake_flash.erase_size == 4096);
 
  /* ub-9: completion disarms; a further apply is refused. */
  /* ub-9b (v25): after completion, an apply carrying the completed
