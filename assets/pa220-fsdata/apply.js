@@ -28,6 +28,10 @@
  * optional repartition panel (/repart/plan -> old/new tables -> user
  * confirms -> /repart/apply with the plan token).  The original Update
  * buttons then post target + set_bootcmd along with auto_reboot.
+ * v34 (A6): a target holding an ext filesystem (e.g. the OpenWrt root
+ * that pa220-install-p3 put on p3) shows its label and the kernel found
+ * on it (/api/systems) and needs an extra "overwrite" tick; the server
+ * refuses the raw write without overwrite_fs=true.
  * SPDX-License-Identifier: GPL-2.0+
  */
 (function () {
@@ -220,7 +224,12 @@
             'pa220.rp.done': 'Partition table written and verified. Target set to p{idx}.',
             'pa220.rp.fail': 'Failed: {msg}',
             'pa220.res.saved': 'bootcmd set to: {cmd}',
-            'pa220.res.failed': 'Setting bootcmd failed. Set it on the Env page: {cmd}'
+            'pa220.res.failed': 'Setting bootcmd failed. Set it on the Env page: {cmd}',
+            'pa220.fs.warn': 'p{idx} holds an {fs} filesystem{label}{kernel}. Writing the image here destroys it.',
+            'pa220.fs.label': ' (label {label})',
+            'pa220.fs.kernel': ' with an OpenWrt kernel ({path}, root={root})',
+            'pa220.fs.ack': 'Overwrite it',
+            'pa220.fs.need': 'The target partition holds a filesystem: tick "Overwrite it" or pick another partition.'
         },
         'zh-cn': {
             'pa220.target': '安装到分区',
@@ -258,7 +267,12 @@
             'pa220.rp.done': '分区表已写入并校验通过，目标已设为 p{idx}。',
             'pa220.rp.fail': '失败：{msg}',
             'pa220.res.saved': 'bootcmd 已设置为：{cmd}',
-            'pa220.res.failed': 'bootcmd 设置失败，请在环境变量页手动设置：{cmd}'
+            'pa220.res.failed': 'bootcmd 设置失败，请在环境变量页手动设置：{cmd}',
+            'pa220.fs.warn': 'p{idx} 上有 {fs} 文件系统{label}{kernel}。写入镜像会把它覆盖。',
+            'pa220.fs.label': '（卷标 {label}）',
+            'pa220.fs.kernel': '，内含 OpenWrt 内核（{path}，root={root}）',
+            'pa220.fs.ack': '确认覆盖',
+            'pa220.fs.need': '目标分区上有文件系统：请勾选“确认覆盖”，或换一个分区。'
         }
     };
     if (typeof I18N === 'object' && I18N) {
@@ -368,6 +382,11 @@
             '   <span>' + esc(T('pa220.boot.check')) + '</span></label>' +
             '  <span class="field-hint" id="pa220BootHint" style="word-break:break-all"></span></div>' +
             '</div>' +
+            '<div class="form-row" id="pa220FsRow" style="display:none">' +
+            ' <p class="field-hint" id="pa220FsText" style="color:var(--danger)"></p>' +
+            ' <label style="display:flex;gap:0.5rem;align-items:center;color:var(--danger)">' +
+            '  <input type="checkbox" id="pa220FsAck" class="backup-item-checkbox">' +
+            '  <span>' + esc(T('pa220.fs.ack')) + '</span></label></div>' +
             '<div class="form-row"><button type="button" class="button button-sm" id="pa220RpToggle">' +
             esc(T('pa220.rp.open')) + '</button></div>' +
             '<div id="pa220Rp" style="display:none">' +
@@ -405,7 +424,10 @@
     Install.prototype.bind = function () {
         var self = this;
 
-        this.$('pa220Target').addEventListener('change', function () { self.updateHints(); });
+        this.$('pa220Target').addEventListener('change', function () {
+            self.$('pa220FsAck').checked = false;
+            self.updateHints();
+        });
         this.$('pa220Bootcmd').addEventListener('change', function () { self.updateHints(); });
         this.$('pa220RpToggle').addEventListener('click', function () {
             var rp = self.$('pa220Rp'), open = rp.style.display === 'none';
@@ -460,6 +482,13 @@
             self.storage = st && st.status === 'success' ? st.info : null;
             self.fillTargets(want);
             self.updateFree();
+            /* v34: what the filesystems hold (label / kernel / root=). */
+            return fetch('/api/systems', { cache: 'no-store' }).then(function (r) {
+                return r.json();
+            }).then(function (sy) {
+                self.systems = sy && sy.status === 'success' ? sy.info.systems : null;
+                self.updateHints();
+            }, function () {});
         }, function () {
             self.storage = null;
             self.fillTargets(want);
@@ -498,7 +527,8 @@
                      p.start_lba + p.sectors > P2_START)
                 why = T('pa220.target.p2');
             html += '<option value="' + p.index + '"' + (why ? ' disabled' : '') + '>p' +
-                p.index + (p.label && p.label !== 'part' + p.index ? ' · ' + esc(p.label) : '') + ' · ' + human(p.sectors) + (why ? ' · ' + esc(why) : '') + '</option>';
+                p.index + (p.label && p.label !== 'part' + p.index ? ' · ' + esc(p.label) : '') +
+                (p.fs ? ' · ' + esc(p.fs) : '') + ' · ' + human(p.sectors) + (why ? ' · ' + esc(why) : '') + '</option>';
             if (!why) {
                 if (!first)
                     first = p.index;
@@ -519,6 +549,7 @@
 
         if (!th)
             return;
+        this.updateFs(p);
         th.textContent = p ? T('pa220.target.hint', {
             start: p.start_lba, size: human(p.sectors),
             need: human(st.image_sectors || 0) }) : '';
@@ -533,6 +564,39 @@
                 '; mmc read 0x21000000 0x' + p.start_lba.toString(16) + ' 0x' +
                 (st.image_sectors || 0).toString(16) +
                 ' && bootoctlinux 0x21000000 numcores=4 endbootargs mem=0' : '');
+    };
+
+    /* v34 (A6): the overwrite tick for a target holding a filesystem. */
+    Install.prototype.fsNeeded = function (p) {
+        return !!(p && /^ext[234]$/.test(p.fs || ''));
+    };
+
+    Install.prototype.updateFs = function (p) {
+        var row = this.$('pa220FsRow'), sys = null, i, label = '', kernel = '';
+
+        if (!row)
+            return;
+        if (!this.fsNeeded(p)) {
+            row.style.display = 'none';
+            return;
+        }
+        for (i = 0; this.systems && i < this.systems.length; i++)
+            if (this.systems[i].index === p.index)
+                sys = this.systems[i];
+        if (p.label && p.label !== 'part' + p.index)
+            label = T('pa220.fs.label', { label: p.label });
+        if (sys && sys.kernel)
+            kernel = T('pa220.fs.kernel', { path: sys.kernel, root: sys.root || '?' });
+        this.$('pa220FsText').textContent = T('pa220.fs.warn', {
+            idx: p.index, fs: p.fs, label: label, kernel: kernel });
+        row.style.display = 'block';
+    };
+
+    Install.prototype.fsOk = function () {
+        var sel = this.$('pa220Target'),
+            p = this.storage && sel && sel.value ? this.part(Number(sel.value)) : null;
+
+        return !this.fsNeeded(p) || this.$('pa220FsAck').checked;
     };
 
     Install.prototype.regionStart = function (region) {
@@ -657,15 +721,20 @@
     };
 
     Install.prototype.fields = function () {
-        var sel = this.$('pa220Target'), box = this.$('pa220Bootcmd');
+        var sel = this.$('pa220Target'), box = this.$('pa220Bootcmd'), ack = this.$('pa220FsAck');
 
         return {
             target: sel && sel.value ? sel.value : '',
-            set_bootcmd: box && box.checked && !box.disabled ? 'true' : 'false'
+            set_bootcmd: box && box.checked && !box.disabled ? 'true' : 'false',
+            overwrite_fs: ack && ack.checked ? 'true' : 'false'
         };
     };
 
     proto.continue = function (autoRebootAfterSuccess) {
+        if (this.pa220Install && !this.pa220Install.fsOk()) {
+            window.alert(T('pa220.fs.need'));
+            return;
+        }
         this.pa220AutoReboot = !!autoRebootAfterSuccess;
         pendingResult = this.pa220Install ? this.pa220Install.fields() : null;
         return origContinue.apply(this, arguments);

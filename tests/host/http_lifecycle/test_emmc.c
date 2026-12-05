@@ -106,10 +106,15 @@ static void lb_ext(u32 slot, u64 start, const char *label)
 #define EMMC_WINDOW_SECTORS 95040u
 #define EMMC_PART3_OFF ((size_t)(EMMC_PART3_BASE - EMMC_WINDOW_BASE) * 512)
 static u8 ramdisk[EMMC_WINDOW_SECTORS * 512];
+/* v34: nothing below part3 (part2's tail) may ever be written. */
+static unsigned fk_writes_below_p3;
+static u64 fk_erase_start, fk_erase_count;
 static unsigned long fk_block_write(int dev, unsigned long start,
 				    lbaint_t blkcnt, const void *buffer)
 {
  (void)dev;
+ if (start < EMMC_PART3_BASE)
+  fk_writes_below_p3++;
  if (start < EMMC_WINDOW_BASE ||
      start + blkcnt > EMMC_WINDOW_BASE + EMMC_WINDOW_SECTORS)
   return 0;
@@ -140,6 +145,8 @@ static unsigned long fk_block_erase(int dev, unsigned long start,
 {
  u64 s, e;
  (void)dev;
+ fk_erase_start = start;
+ fk_erase_count = blkcnt;
  s = start & ~(EMMC_ERASE_GROUP - 1);
  e = ((start + (u64)blkcnt + EMMC_ERASE_GROUP - 1) &
       ~(EMMC_ERASE_GROUP - 1));
@@ -155,7 +162,9 @@ static struct block_dev_desc fake_desc = {
  .dev = 0,
  .type = 0,
  .blksz = 512,
- .lba = EMMC_WINDOW_SECTORS,
+ /* v34: the real capacity (reads outside the window still fail in
+  * fk_block_read); the system scan bounds reads by it. */
+ .lba = 57802752ULL,
  .block_read = fk_block_read,
  .block_write = fk_block_write,
  .block_erase = fk_block_erase,
@@ -385,6 +394,76 @@ static int mc_upload(const char *label, const u8 *file, u32 file_len)
  return mc_exchange(label);
 }
 
+/* v34: POST a small multipart form of name/value pairs (NULL-ended). */
+static int mc_post_pairs(const char *label, const char *uri,
+                         const char *const *kv)
+{
+ char head[512];
+ u32 n = 0;
+
+ for (; kv[0]; kv += 2)
+  n += (u32)sprintf((char *)mc_body + n,
+                    "--7f3b9e2a\r\n"
+                    "Content-Disposition: form-data; name=\"%s\"\r\n"
+                    "\r\n%s\r\n", kv[0], kv[1]);
+ n += (u32)sprintf((char *)mc_body + n, "--7f3b9e2a--\r\n");
+ sprintf(head,
+         "POST %s HTTP/1.1\r\nHost: h\r\n"
+         "Content-Type: multipart/form-data; boundary=7f3b9e2a\r\n"
+         "Content-Length: %u\r\n\r\n", uri, n);
+ mc_set_wire(head, mc_body, n);
+ return mc_exchange(label);
+}
+
+/* v34: fake ext filesystem behind pa220_web_ext_read.  Partition 3 holds
+ * /boot/vmlinux.oct3-mp: an ELF head with the OpenWrt built-in command
+ * line at the real kernel's offset (0x141b), built for p2. */
+extern int (*pa220_host_ext_read)(u32 part, const char *path, u8 *buf,
+                                  u32 cap);
+extern int pa220_host_boot_load(u32 part, const char *file, u8 *buf, u32 cap);
+static u8 fx_kernel[8192];
+static u8 fx_has_bak;
+static int fx_ext_read(u32 part, const char *path, u8 *buf, u32 cap)
+{
+ u32 n = sizeof(fx_kernel);
+
+ if (part != 3)
+  return -1;
+ if (strcmp(path, "/boot/vmlinux.oct3-mp") &&
+     (!fx_has_bak || strcmp(path, "/boot/vmlinux.oct3-mp.bak")))
+  return -1;
+ if (!cap)
+  return (int)n;
+ if (n > cap)
+  n = cap;
+ memcpy(buf, fx_kernel, n);
+ return (int)n;
+}
+static void fx_build_kernel(int twice)
+{
+ static const char cl[] = "CMDLINE:-root=/dev/mmcblk0p2 rootfstype=ext4 "
+                          "rootwait console=ttyS0,115200";
+
+ emmc_build_elf64(fx_kernel, sizeof(fx_kernel));
+ memset(fx_kernel + 0x1400, 0, 0x400);
+ memcpy(fx_kernel + 0x141b, cl, sizeof(cl));
+ if (twice)
+  memcpy(fx_kernel + 0x1a00, cl, sizeof(cl));
+}
+/* ext4 superblock (no 64bit) at part3 + 1024, label "openwrt". */
+static void fx_seed_p3_ext4(int on)
+{
+ u8 *sb = ramdisk + EMMC_PART3_OFF + 1024;
+
+ memset(sb, 0, 512);
+ if (!on)
+  return;
+ sb[0x38] = 0x53; sb[0x39] = 0xef;
+ sb[0x5c] = 0x3c;                  /* compat: has_journal, ... */
+ sb[0x60] = 0x46; sb[0x61] = 0x02; /* filetype|recover|extents|flex_bg */
+ memcpy(sb + 0x78, "openwrt", 7);
+}
+
 /* Copy the confirm token out of the last response. */
 static int mc_take_token(char *out, u32 cap)
 {
@@ -533,10 +612,14 @@ int main(void)
  MCC(mc_contains("\"done\":1"));
  MCC(mc_contains("\"verified\":1"));
  MCC(memcmp(ramdisk + EMMC_PART3_OFF, image, total) == 0);
- /* K8 v26: the snap-erased group prefix below the span (448 sectors
-  * of part2's tail on the real card) was wiped by the fixture erase
-  * and MUST have been restored from the RAM save at verify time:
-  * every byte back to the seeded pattern, none left erased. */
+ /* v34: the erase covers only whole groups INSIDE the payload: start
+  * 8004032 rounds up to 8004608, end 8006592 rounds down to 8005632.
+  * The card therefore never snaps into part2's tail (v26-v33 erased
+  * those 448 sectors and wrote them back from RAM); nothing below
+  * part3 is erased or written. */
+ MCC(fk_erase_start == 8004608ULL);
+ MCC(fk_erase_count == 1024ULL);
+ MCC(fk_writes_below_p3 == 0);
  MCC(ramdisk[0] == 0x5A);
  MCC(ramdisk[229375] == 0x5A);
  {
@@ -741,6 +824,135 @@ int main(void)
   MCC(!strcmp(names[4], "part6"));
   MCC(!strcmp(names[6], "part8"));
   MCC(!strcmp(names[1], "part2"));
+ }
+
+ /* v34 (A6/A1/A2/A3/A4): installed-system guard, scan and boot
+  * selection. */
+ {
+  static u8 elf96[96 * 1024];
+  static u8 kbuf[16384];
+  char tok[24];
+  const char *const res_default[] = { "auto_reboot", "false",
+                                      "mode", "existing", NULL };
+  const char *const res_over[] = { "auto_reboot", "false",
+                                   "mode", "existing",
+                                   "overwrite_fs", "true", NULL };
+  const char *const plan_fix[] = { "target", "3", "fix_root", "1", NULL };
+  const char *const plan_plain[] = { "target", "3", "fix_root", "0", NULL };
+  const char *const plan_p1[] = { "target", "1", NULL };
+  const char *apply_kv[] = { "confirm", NULL, NULL };
+
+  fx_build_kernel(0);
+  pa220_host_ext_read = fx_ext_read;
+  fx_seed_p3_ext4(1);
+
+  /* A6: the default target (p3) now holds the OpenWrt ext4 root: the
+   * raw write is refused until overwrite_fs is ticked. */
+  emmc_build_elf64(elf96, sizeof(elf96));
+  if (mc_upload("v34-upload", elf96, sizeof(elf96))) return 1;
+  MCC(mc_contains("\"status\":\"success\""));
+  if (mc_post_pairs("v34-result-guard", "/result", res_default)) return 1;
+  MCC(mc_contains("\"status\":\"fail\""));
+  MCC(mc_contains("fs_present"));
+  MCC(mc_contains("p3 holds an ext4 filesystem (label openwrt)"));
+  MCC(mc_json_balanced());
+  mc_set_wire("GET /mmc/plan HTTP/1.1\r\nHost: h\r\n\r\n", NULL, 0);
+  if (mc_exchange("v34-plan-not-armed")) return 1;
+  MCC(mc_contains("not_armed"));
+  if (mc_post_pairs("v34-result-over", "/result", res_over)) return 1;
+  MCC(mc_contains("\"status\":\"success\""));
+  MCC(mc_contains("\"target_partition\":3"));
+
+  /* /api/storage carries the fs column. */
+  mc_set_wire("GET /api/storage HTTP/1.1\r\nHost: h\r\n\r\n", NULL, 0);
+  if (mc_exchange("v34-storage")) return 1;
+  MCC(mc_contains("\"label\":\"part3\",\"fs\":\"ext4\""));
+  MCC(mc_json_balanced());
+
+  /* A1/A3: the scan finds the kernel and its built-in root=. */
+  mc_set_wire("GET /api/systems HTTP/1.1\r\nHost: h\r\n\r\n", NULL, 0);
+  if (mc_exchange("v34-systems")) return 1;
+  MCC(mc_json_balanced());
+  MCC(mc_contains("\"index\":3,\"label\":\"part3\""));
+  MCC(mc_contains("\"fs\":\"ext4\",\"readable\":1,"
+                  "\"kernel\":\"/boot/vmlinux.oct3-mp\",\"bak\":0"));
+  MCC(mc_contains("\"root\":\"/dev/mmcblk0p2\",\"root_part\":2,"
+                  "\"patchable\":1"));
+  MCC(mc_contains("\"bootcmd\":\"ext4load mmc 0:3 0x21000000 "
+                  "/boot/vmlinux.oct3-mp && bootoctlinux 0x21000000 "
+                  "numcores=4 endbootargs\""));
+  MCC(mc_contains("\"bootcmd_fix\":\"pa220boot mmc 0:3 "
+                  "/boot/vmlinux.oct3-mp\""));
+  mc_set_wire("POST /api/systems HTTP/1.1\r\nHost: h\r\n\r\n", NULL, 0);
+  if (mc_exchange("v34-systems-405")) return 1;
+  MCC(mc_contains("HTTP/1.1 405 Method Not Allowed"));
+
+  /* .bak present -> the "a || b; c" chain. */
+  fx_has_bak = 1;
+  mc_set_wire("GET /api/systems HTTP/1.1\r\nHost: h\r\n\r\n", NULL, 0);
+  if (mc_exchange("v34-systems-bak")) return 1;
+  MCC(mc_contains("\"bak\":1"));
+  MCC(mc_contains("\"bootcmd\":\"ext4load mmc 0:3 0x21000000 "
+                  "/boot/vmlinux.oct3-mp || ext4load mmc 0:3 0x21000000 "
+                  "/boot/vmlinux.oct3-mp.bak; bootoctlinux 0x21000000 "
+                  "numcores=4 endbootargs\""));
+
+  /* A2: plan -> token -> apply -> read-back. */
+  if (mc_post_pairs("v34-boot-p1", "/boot/plan", plan_p1)) return 1;
+  MCC(mc_contains("no_system"));
+  apply_kv[1] = "BOOT-00000000";
+  if (mc_post_pairs("v34-apply-unplanned", "/boot/apply", apply_kv))
+   return 1;
+  MCC(mc_contains("not_planned"));
+  if (mc_post_pairs("v34-boot-plan", "/boot/plan", plan_fix)) return 1;
+  MCC(mc_json_balanced());
+  MCC(mc_contains("\"index\":3,\"bootcmd\":\"pa220boot mmc 0:3 "
+                  "/boot/vmlinux.oct3-mp\""));
+  MCC(mc_take_token(tok, sizeof(tok)));
+  MCC(!strncmp(tok, "BOOT-", 5) && strlen(tok) == 13);
+  if (mc_post_pairs("v34-apply-wrong", "/boot/apply", apply_kv)) return 1;
+  MCC(mc_contains("confirm_mismatch"));
+  apply_kv[1] = tok;
+  if (mc_post_pairs("v34-apply", "/boot/apply", apply_kv)) return 1;
+  MCC(mc_contains("\"verified\":1"));
+  MCC(pa220_host_getenv("bootcmd") != NULL &&
+      !strcmp(pa220_host_getenv("bootcmd"),
+              "pa220boot mmc 0:3 /boot/vmlinux.oct3-mp"));
+  if (mc_post_pairs("v34-apply-again", "/boot/apply", apply_kv)) return 1;
+  MCC(mc_contains("not_planned"));
+  if (mc_post_pairs("v34-boot-plain", "/boot/plan", plan_plain)) return 1;
+  MCC(mc_contains("\"bootcmd\":\"ext4load mmc 0:3 "));
+  MCC(mc_contains("\"current\":\"pa220boot mmc 0:3 "));
+  mc_set_wire("GET /boot/plan HTTP/1.1\r\nHost: h\r\n\r\n", NULL, 0);
+  if (mc_exchange("v34-boot-405")) return 1;
+  MCC(mc_contains("HTTP/1.1 405 Method Not Allowed"));
+  fx_has_bak = 0;
+
+  /* A4: pa220boot fixes a single CMDLINE root= in RAM only. */
+  MCC(pa220_host_boot_load(3, NULL, kbuf, sizeof(kbuf)) == 8192);
+  MCC(!memcmp(kbuf + 0x141b, "CMDLINE:-root=/dev/mmcblk0p3 rootfstype", 39));
+  MCC(fx_kernel[0x141b + 27] == '2');           /* the "file" is untouched */
+  MCC(pa220_host_boot_load(3, "/boot/vmlinux.oct3-mp", kbuf,
+                           sizeof(kbuf)) == 8192);
+  MCC(kbuf[0x141b + 27] == '3');
+  MCC(pa220_host_boot_load(2, NULL, kbuf, sizeof(kbuf)) == -1);
+  MCC(pa220_host_boot_load(3, "/vmlinux.oct3-mp", kbuf, sizeof(kbuf)) == -1);
+  fx_build_kernel(1);                            /* ambiguous: no patch */
+  MCC(pa220_host_boot_load(3, NULL, kbuf, sizeof(kbuf)) == 8192);
+  MCC(kbuf[0x141b + 27] == '2' && kbuf[0x1a00 + 27] == '2');
+
+  /* A1: with the superblock gone p3 shows the raw 96 KiB ELF the
+   * overwrite plan would write (written by the earlier single-chunk
+   * apply): mmc read of exactly its 192 sectors. */
+  fx_seed_p3_ext4(0);
+  mc_set_wire("GET /api/systems HTTP/1.1\r\nHost: h\r\n\r\n", NULL, 0);
+  if (mc_exchange("v34-systems-elf")) return 1;
+  MCC(mc_contains("\"fs\":\"elf\",\"readable\":0,\"kernel\":\"\""));
+  MCC(mc_contains("\"elf_sectors\":192"));
+  MCC(mc_contains("\"bootcmd\":\"mmc read 0x21000000 0x7a21c0 0xc0 && "
+                  "bootoctlinux 0x21000000 numcores=4 endbootargs mem=0\""));
+  MCC(mc_contains("\"bootcmd_fix\":\"\""));
+  pa220_host_ext_read = NULL;
  }
 
  fprintf(stderr, "EMMC HOST: checks=%u failures=%u\n", mc_checks,

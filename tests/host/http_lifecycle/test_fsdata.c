@@ -84,6 +84,13 @@ static void test_fsdata_table(void)
  a = find_str("/webterm.html");
  CHECK(a && (a->flags & PA220_FSDATA_FLAG_GZIP));
  CHECK(a && a->data[0] == 0x1f && a->data[1] == 0x8b);
+ /* v34: boot manager page + script (/api/systems, /boot/plan|apply). */
+ a = find_str("/boot.html");
+ CHECK(a && (a->flags & PA220_FSDATA_FLAG_GZIP));
+ CHECK(a && a->data[0] == 0x1f && a->data[1] == 0x8b);
+ a = find_str("/bootmgr.js");
+ CHECK(a && (a->flags & PA220_FSDATA_FLAG_GZIP));
+ CHECK(a && a->length > 32);
  /* exact-match semantics: no prefix, suffix, or case tolerance */
  CHECK(find_str("/style") == NULL);
  CHECK(find_str("/style.cs") == NULL);

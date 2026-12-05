@@ -327,9 +327,12 @@ static u32 pa220_web_uboot_verify_ms;
 #define PA220_WEB_MMC_CHUNK_SECTORS 1024u
 /* K8 v26: erase group of the PA-220 eMMC, straight from the v25
  * device session ("Caution! Your device's erase group is 0x400").
- * mmc_berase snaps the erase range to whole groups, so the group
- * prefix below the planned span belongs to the PREVIOUS partition
- * and must be saved and restored around the erase. */
+ * mmc_berase snaps an unaligned range OUT to whole groups.  v34: the
+ * erase therefore covers only the whole groups inside the payload
+ * (start rounded up, end rounded down); the partial groups at both
+ * ends are simply programmed over.  Nothing outside the target is
+ * erased or rewritten (v26-v33 snap-erased 448 sectors of part2's tail
+ * and wrote them back from RAM), and mmc_berase prints no "Caution!". */
 #define PA220_WEB_MMC_ERASE_GROUP_SECTORS 1024u
 /* Factory eMMC part2 (PAN-OS sysroot0, rollback slot): LBA 3968,
  * 8000064 sectors.  /result refuses any target overlapping it. */
@@ -342,15 +345,9 @@ static u64 pa220_web_mmc_off_bytes;    /* next payload byte to write */
 static u32 pa220_web_mmc_ram_crc;      /* CRC over the written bytes */
 /* K8 v25/v26: bulk-erase the planned span once per armed plan before
  * the first chunk programs it (programming over live NAND cells costs
- * an internal read-erase-program cycle per block).  The card erases
- * WHOLE groups: the group prefix below the span is snap-erased with
- * it, so it is saved to RAM first and restored once the plan
- * verifies. */
+ * an internal read-erase-program cycle per block). */
 static u8 pa220_web_mmc_region_erased;
-static u8 pa220_web_mmc_erase_skip;    /* save failed: erase unsafe */
-static u32 pa220_web_mmc_head_lba;     /* snap-saved group prefix */
-static u32 pa220_web_mmc_head_sectors;
-static u8 pa220_web_mmc_head_saved;
+static u8 pa220_web_mmc_erase_skip;    /* no whole group inside */
 /* K8 v26: aligned staging buffer for chunk writes.  The Octeon
  * driver's block writer falls back to ONE full round trip PER SECTOR
  * when the source address is not 8-byte aligned (device evidence: a
@@ -362,11 +359,6 @@ static union {
 	u8 b[PA220_WEB_MMC_CHUNK_SECTORS * 512u];
 	u64 pad[PA220_WEB_MMC_CHUNK_SECTORS * 512u / 8u];
 } pa220_web_mmc_stage;
-/* K8 v26: snap-saved group prefix (<= one erase group). */
-static union {
-	u8 b[PA220_WEB_MMC_ERASE_GROUP_SECTORS * 512u];
-	u64 pad[PA220_WEB_MMC_ERASE_GROUP_SECTORS * 512u / 8u];
-} pa220_web_mmc_head_save;
 /* Final chunk CRC, kept after the plan disarms so a duplicate or
  * retried last apply can be answered idempotently (v24: the done=1
  * response was lost once and the retry surfaced a bogus failure). */
@@ -409,7 +401,7 @@ static char pa220_web_boot_cmd[96];
 /* K8: last forward progress instant (bytes moved or a TCP state
  * transition).  The listener guard resets a slot that sits still. */
 static u32 pa220_web_progress_ms;
-static char pa220_web_json_buf[4096];
+static char pa220_web_json_buf[8192]; /* v34: /api/systems */
 
 /* v33: an armed plan's payload lives in the RAM load area.  The apply
  * handlers no longer re-parse and re-CRC the whole payload per chunk, so
@@ -451,6 +443,9 @@ struct pa220_web_form_fields {
 	char types[64];
 	char allow_p2[8];
 	char set_bootcmd[8];
+	/* v34: /result raw write over a filesystem; /boot/plan root fix. */
+	char overwrite_fs[8];
+	char fix_root[8];
 	/* R stage: /restore/plan write length (bytes from LBA 0). */
 	char length[24];
 	/* K8.5: /env/set|unset|reset fields. */
@@ -472,6 +467,8 @@ struct pa220_web_form_fields {
 
 #include <mmc.h> /* host: shim in tests/host/http_lifecycle/include */
 #ifndef PA220_WEB_HOST_TEST
+#include <part.h>
+#include <ext4fs.h> /* v34: read-only kernel probe / pa220boot */
 /* Same probe defaults as net/pa220_storage_uboot.c. */
 #ifndef CONFIG_SF_DEFAULT_BUS
 #define CONFIG_SF_DEFAULT_BUS 0
@@ -751,6 +748,13 @@ static void pa220_web_parse_form_fields(const u8 *body, u32 len,
 		} else if (!memcmp(fn, "set_bootcmd", 11) && fn[11] == '"') {
 			dest = f->set_bootcmd;
 			dest_cap = sizeof(f->set_bootcmd);
+		} else if (!memcmp(fn, "overwrite_fs", 12) &&
+			   fn[12] == '"') {
+			dest = f->overwrite_fs;
+			dest_cap = sizeof(f->overwrite_fs);
+		} else if (!memcmp(fn, "fix_root", 8) && fn[8] == '"') {
+			dest = f->fix_root;
+			dest_cap = sizeof(f->fix_root);
 		} else if (!memcmp(fn, "length", 6) && fn[6] == '"') {
 			dest = f->length;
 			dest_cap = sizeof(f->length);
@@ -878,6 +882,7 @@ static int pa220_web_apply_fail(const char *kind, const char *code,
 }
 
 static int pa220_web_factory_p2_present(void);
+static const char *pa220_web_part_fs_name(u64 start, u64 sectors);
 
 /* GET /api/storage: live read-only partition inventory for the install
  * options UI.  P3: plus the part2 guard state and the uploaded image
@@ -927,7 +932,7 @@ static int pa220_web_build_storage_response(void)
 					  "{\"index\":%u,\"kind\":\"%s\","
 					  "\"type\":\"0x%02x\",\"start_lba\":%llu,"
 					  "\"sectors\":%llu,\"mb\":%llu,"
-					  "\"label\":\"%s\"}",
+					  "\"label\":\"%s\",\"fs\":\"%s\"}",
 					  p->index,
 					  p->kind == PA220_PART_PRIMARY ?
 					  "PRIMARY" :
@@ -938,7 +943,9 @@ static int pa220_web_build_storage_response(void)
 					  (unsigned long long)p->sectors,
 					  (unsigned long long)
 					  (p->sectors / 2048ULL),
-					  pa220_web_part_names[i]);
+					  pa220_web_part_names[i],
+					  pa220_web_part_fs_name(p->start_lba,
+								 p->sectors));
 	}
 	/* v28c: closes partitions[], info{}, root{} -- was "]}]" (invalid
 	 * JSON since K5; no page parsed it until the P3 target picker). */
@@ -1360,6 +1367,683 @@ static struct block_dev_desc *pa220_web_mmc_dev(void)
 }
 #endif
 
+/* ================= v34: installed systems and boot selection ============
+ * A1: read-only scan of every partition for something bootoctlinux can
+ * start: an ext2/3/4 filesystem carrying the OpenWrt kernel
+ * (/boot/vmlinux.oct3-mp for a p3 install, /vmlinux.oct3-mp for the
+ * original p1 layout, each optionally with a .bak copy), or a raw ELF
+ * written at the partition start by the firmware page.
+ * A3: the kernel's built-in "CMDLINE:" root=.  OpenWrt's leading '-'
+ * makes that command line REPLACE the bootargs U-Boot passes, so a kernel
+ * built for p2 mounts p2 wherever it was loaded from.
+ * A2: POST /boot/plan -> token -> POST /boot/apply saves the chosen
+ * system's bootcmd and reads it back.  A4: "pa220boot" loads an ext
+ * kernel and fixes root= in RAM.  Nothing in the scan writes. */
+#define PA220_WEB_BOOT_ADDR 0x21000000UL
+#define PA220_WEB_BOOT_TAIL "bootoctlinux 0x21000000 numcores=4 endbootargs"
+/* pa220boot loads at most this much (the kernel is ~20 MiB). */
+#define PA220_WEB_BOOT_MAX (128u * 1024u * 1024u)
+enum {
+	PA220_WEB_FS_NONE = 0,
+	PA220_WEB_FS_EXT2,
+	PA220_WEB_FS_EXT3,
+	PA220_WEB_FS_EXT4,
+	PA220_WEB_FS_SWAP,
+	PA220_WEB_FS_ELF
+};
+static const char *const pa220_web_fs_names[] = {
+	"", "ext2", "ext3", "ext4", "swap", "elf"
+};
+static const char *const pa220_web_kernel_paths[] = {
+	"/boot/vmlinux.oct3-mp", "/vmlinux.oct3-mp"
+};
+#define PA220_WEB_KERNEL_PATHS 2u
+/* ext incompat features the U-Boot 2013 ext4 reader copes with:
+ * filetype 0x2, recover 0x4 (read without journal replay), extents
+ * 0x40, mmp 0x100, flex_bg 0x200.  64bit (0x80) changes the group
+ * descriptor size the reader hard-codes, so such a filesystem is listed
+ * but never opened. */
+#define PA220_WEB_EXT_INCOMPAT_OK 0x346u
+/* CMDLINE window read from a kernel (the marker sits in head.S, a few
+ * KiB into the ELF). */
+#define PA220_WEB_SYS_PROBE 16384u
+
+struct pa220_web_sysent {
+	u32 index;
+	u64 start_lba;
+	u64 sectors;
+	u8 fs;
+	u8 readable;   /* ext: U-Boot's reader can open it */
+	u8 kernel;     /* 0: none, else 1 + pa220_web_kernel_paths[] index */
+	u8 bak;        /* <kernel>.bak exists too */
+	u8 patchable;  /* exactly one "CMDLINE:-root=/dev/mmcblk0p<d>" */
+	u32 elf_sectors;
+	u32 root_part; /* N of root=/dev/mmcblk0pN, 0: other / none */
+	char label[PA220_PART_LABEL_MAX];
+	char root[40];
+};
+static struct pa220_web_sysent pa220_web_sys[PA220_PART_MAX];
+static u32 pa220_web_sys_count;
+static union {
+	u8 b[PA220_WEB_SYS_PROBE];
+	u64 pad[PA220_WEB_SYS_PROBE / 8u];
+} pa220_web_sys_buf;
+/* A2: the armed /boot/plan (one at a time). */
+static char pa220_web_bootsel_cmd[320];
+static char pa220_web_bootsel_token[24];
+static u8 pa220_web_bootsel_armed;
+
+static int pa220_web_read_sectors(u64 lba, u32 count, u8 *buf)
+{
+	block_dev_desc_t *d = pa220_web_mmc_dev();
+
+	if (!d || !d->block_read || d->blksz != 512 ||
+	    lba + count > (u64)d->lba)
+		return -1;
+	return d->block_read(d->dev, (lbaint_t)lba, (lbaint_t)count, buf) ==
+	       (unsigned long)count ? 0 : -1;
+}
+
+static u32 pa220_web_le32(const u8 *p)
+{
+	return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) |
+	       ((u32)p[3] << 24);
+}
+
+static u64 pa220_web_rd(const u8 *p, u32 n, int be)
+{
+	u64 v = 0;
+	u32 i;
+
+	for (i = 0; i < n; i++)
+		v |= (u64)p[be ? i : n - 1u - i] << (8u * (n - 1u - i));
+	return v;
+}
+
+/* What sits at the start of a partition.  Reads at most three sectors;
+ * `sector` is scratch and holds the ext superblock (first half) when an
+ * ext filesystem is reported. */
+static u8 pa220_web_part_fs(u64 start, u64 sectors, u8 *readable,
+			    u8 *sector)
+{
+	u32 compat, incompat, ro;
+
+	*readable = 0;
+	if (sectors < 8 || pa220_web_read_sectors(start + 2ULL, 1, sector))
+		return PA220_WEB_FS_NONE;
+	if (sector[0x38] == 0x53 && sector[0x39] == 0xef) {
+		compat = pa220_web_le32(sector + 0x5c);
+		incompat = pa220_web_le32(sector + 0x60);
+		ro = pa220_web_le32(sector + 0x64);
+		*readable = (u8)!(incompat & ~PA220_WEB_EXT_INCOMPAT_OK);
+		/* extents / 64bit / flex_bg, or huge_file / gdt_csum /
+		 * dir_nlink / extra_isize / metadata_csum: ext4 */
+		if ((incompat & 0x2c0u) || (ro & 0x478u))
+			return PA220_WEB_FS_EXT4;
+		return (compat & 0x4u) ? PA220_WEB_FS_EXT3 : PA220_WEB_FS_EXT2;
+	}
+	if (pa220_web_read_sectors(start, 1, sector))
+		return PA220_WEB_FS_NONE;
+	if (sector[0] == 0x7f && sector[1] == 'E' && sector[2] == 'L' &&
+	    sector[3] == 'F')
+		return PA220_WEB_FS_ELF;
+	if (!pa220_web_read_sectors(start + 7ULL, 1, sector) &&
+	    !memcmp(sector + 502, "SWAPSPACE2", 10))
+		return PA220_WEB_FS_SWAP;
+	return PA220_WEB_FS_NONE;
+}
+
+/* /api/storage "fs" column. */
+static const char *pa220_web_part_fs_name(u64 start, u64 sectors)
+{
+	u8 readable;
+
+	return pa220_web_fs_names[pa220_web_part_fs(start, sectors, &readable,
+						    pa220_web_sys_buf.b)];
+}
+
+/* A6: refuse a raw firmware write over an ext filesystem unless the form
+ * ticked overwrite_fs.  Returns 0 when the write may proceed. */
+static int pa220_web_target_fs_guard(u32 index, u64 start, u64 sectors,
+				     const char *overwrite)
+{
+	static char msg[128];
+	char label[17];
+	u8 readable, fs;
+	u32 i;
+
+	if (!strcmp(overwrite, "true") || !strcmp(overwrite, "1"))
+		return 0;
+	fs = pa220_web_part_fs(start, sectors, &readable, pa220_web_sys_buf.b);
+	if (fs < PA220_WEB_FS_EXT2 || fs > PA220_WEB_FS_EXT4)
+		return 0;
+	for (i = 0; i < 16u && pa220_web_sys_buf.b[0x78 + i]; i++) {
+		u8 c = pa220_web_sys_buf.b[0x78 + i];
+
+		label[i] = (char)((c >= 0x20 && c < 0x7f && c != '"' &&
+				   c != '\\') ? c : '_');
+	}
+	label[i] = 0;
+	printf("[web] result refused: p%u holds an %s filesystem\n", index,
+	       pa220_web_fs_names[fs]);
+	snprintf(msg, sizeof(msg), "p%u holds an %s filesystem%s%s%s: tick "
+		 "the overwrite box to replace it", index,
+		 pa220_web_fs_names[fs], label[0] ? " (label " : "", label,
+		 label[0] ? ")" : "");
+	pa220_web_build_fail_json("fs_present", msg);
+	return -1;
+}
+
+/* Bytes an ELF occupies, from the header tables inside `len` (program
+ * segments and the section header table); 0 when they do not fit. */
+static u64 pa220_web_elf_bytes(const u8 *b, u32 len)
+{
+	int c64, be;
+	u64 phoff, shoff, end, off, fsz;
+	u32 phent, phnum, shent, shnum, i;
+
+	if (len < 64 || memcmp(b, "\177ELF", 4) || b[4] < 1 || b[4] > 2)
+		return 0;
+	c64 = b[4] == 2;
+	be = b[5] == 2;
+	if (c64) {
+		phoff = pa220_web_rd(b + 32, 8, be);
+		shoff = pa220_web_rd(b + 40, 8, be);
+		phent = (u32)pa220_web_rd(b + 54, 2, be);
+		phnum = (u32)pa220_web_rd(b + 56, 2, be);
+		shent = (u32)pa220_web_rd(b + 58, 2, be);
+		shnum = (u32)pa220_web_rd(b + 60, 2, be);
+	} else {
+		phoff = pa220_web_rd(b + 28, 4, be);
+		shoff = pa220_web_rd(b + 32, 4, be);
+		phent = (u32)pa220_web_rd(b + 42, 2, be);
+		phnum = (u32)pa220_web_rd(b + 44, 2, be);
+		shent = (u32)pa220_web_rd(b + 46, 2, be);
+		shnum = (u32)pa220_web_rd(b + 48, 2, be);
+	}
+	end = shnum ? shoff + (u64)shent * shnum : 0;
+	if (phent < (c64 ? 56u : 32u) || !phnum)
+		return 0;
+	for (i = 0; i < phnum; i++) {
+		u64 o = phoff + (u64)i * phent;
+
+		if (o + phent > len)
+			return 0;
+		off = c64 ? pa220_web_rd(b + o + 8, 8, be) :
+			    pa220_web_rd(b + o + 4, 4, be);
+		fsz = c64 ? pa220_web_rd(b + o + 32, 8, be) :
+			    pa220_web_rd(b + o + 16, 4, be);
+		if (off + fsz > end)
+			end = off + fsz;
+	}
+	return end;
+}
+
+static const u8 *pa220_web_find(const u8 *b, u32 len, const char *pat)
+{
+	u32 pl = (u32)strlen(pat), i;
+
+	for (i = 0; i + pl <= len; i++)
+		if (b[i] == (u8)pat[0] && !memcmp(b + i, pat, pl))
+			return b + i;
+	return NULL;
+}
+
+/* A4: offset of the partition digit when
+ * "CMDLINE:-root=/dev/mmcblk0p<d>" occurs exactly once in the image, d is
+ * one digit 1-9 and a space or NUL follows; -1 otherwise (absent,
+ * ambiguous or an unexpected form -- then nothing is patched). */
+static long pa220_web_root_digit(const u8 *b, u32 len)
+{
+	static const char pat[] = "CMDLINE:-root=/dev/mmcblk0p";
+	const u32 pl = sizeof(pat) - 1u;
+	long at = -1;
+	u32 i;
+
+	for (i = 0; i + pl + 2u <= len; i++) {
+		if (b[i] != 'C' || memcmp(b + i, pat, pl))
+			continue;
+		if (at >= 0 || b[i + pl] < '1' || b[i + pl] > '9' ||
+		    (b[i + pl + 1u] != ' ' && b[i + pl + 1u]))
+			return -1;
+		at = (long)(i + pl);
+	}
+	return at;
+}
+
+/* A3: root= from the first "CMDLINE:" block of a kernel window. */
+static void pa220_web_cmdline_root(const u8 *b, u32 len,
+				   struct pa220_web_sysent *e)
+{
+	const u8 *c = pa220_web_find(b, len, "CMDLINE:");
+	u32 at, end, n = 0, k;
+
+	e->root[0] = 0;
+	e->root_part = 0;
+	e->patchable = (u8)(pa220_web_root_digit(b, len) >= 0);
+	if (!c)
+		return;
+	at = (u32)(c - b) + 8u;
+	end = at + 512u < len ? at + 512u : len;
+	if (at < end && b[at] == '-')
+		at++;
+	while (at < end && b[at]) {
+		if ((at == 0 || b[at - 1] == ' ' || b[at - 1] == '-' ||
+		     b[at - 1] == ':') && at + 5u <= end &&
+		    !memcmp(b + at, "root=", 5)) {
+			at += 5u;
+			while (at < end && b[at] && b[at] != ' ' &&
+			       n + 1u < sizeof(e->root))
+				e->root[n++] = (char)b[at++];
+			e->root[n] = 0;
+			break;
+		}
+		at++;
+	}
+	if (n > 13u && !memcmp(e->root, "/dev/mmcblk0p", 13)) {
+		for (k = 13; k < n; k++) {
+			if (e->root[k] < '0' || e->root[k] > '9') {
+				e->root_part = 0;
+				break;
+			}
+			e->root_part = e->root_part * 10u +
+				       (u32)(e->root[k] - '0');
+		}
+	}
+}
+
+/* Read up to `cap` bytes of an ext file into buf (cap 0: size only).
+ * Returns the bytes read (or the size), -1 when absent / unreadable. */
+#ifndef PA220_WEB_HOST_TEST
+static int pa220_web_ext_read(u32 part, const char *path, u8 *buf, u32 cap)
+{
+	block_dev_desc_t *d = pa220_web_mmc_dev();
+	disk_partition_t info;
+	int len;
+
+	if (!d || get_partition_info(d, (int)part, &info))
+		return -1;
+	ext4fs_set_blk_dev(d, &info);
+	if (!ext4fs_mount(info.size)) {
+		ext4fs_close();
+		return -1;
+	}
+	len = ext4fs_open(path);
+	if (len >= 0 && cap)
+		len = ext4fs_read((char *)buf,
+				  (u32)len < cap ? (unsigned)len : cap);
+	ext4fs_close();
+	return len;
+}
+#else
+/* Host: the harness may provide a fake filesystem. */
+int (*pa220_host_ext_read)(u32 part, const char *path, u8 *buf, u32 cap);
+
+static int pa220_web_ext_read(u32 part, const char *path, u8 *buf, u32 cap)
+{
+	return pa220_host_ext_read ? pa220_host_ext_read(part, path, buf, cap) :
+	       -1;
+}
+#endif
+
+/* A1: scan every partition (see the block comment above). */
+static int pa220_web_sys_scan(void)
+{
+	static struct pa220_partition_table t;
+	u8 *buf = pa220_web_sys_buf.b;
+	char bak[40];
+	u32 i, k;
+	int n;
+
+	pa220_web_sys_count = 0;
+	if (pa220_web_storage_scan(&t) || t.status != PA220_PT_OK)
+		return -1;
+	pa220_web_storage_names(&t, pa220_web_part_names);
+	for (i = 0; i < t.count && i < PA220_PART_MAX; i++) {
+		const struct pa220_partition *p = &t.parts[i];
+		struct pa220_web_sysent *e = &pa220_web_sys[i];
+
+		memset(e, 0, sizeof(*e));
+		e->index = p->index;
+		e->start_lba = p->start_lba;
+		e->sectors = p->sectors;
+		memcpy(e->label, pa220_web_part_names[i], sizeof(e->label));
+		e->label[sizeof(e->label) - 1] = 0;
+		e->fs = pa220_web_part_fs(p->start_lba, p->sectors,
+					  &e->readable, buf);
+		if (e->fs == PA220_WEB_FS_ELF && p->sectors >=
+		    PA220_WEB_SYS_PROBE / 512u &&
+		    !pa220_web_read_sectors(p->start_lba,
+					    PA220_WEB_SYS_PROBE / 512u, buf)) {
+			u64 bytes = pa220_web_elf_bytes(buf,
+							PA220_WEB_SYS_PROBE);
+
+			if (bytes && bytes <= p->sectors * 512ULL)
+				e->elf_sectors = (u32)((bytes + 511ULL) /
+						       512ULL);
+			pa220_web_cmdline_root(buf, PA220_WEB_SYS_PROBE, e);
+		} else if (e->fs >= PA220_WEB_FS_EXT2 &&
+			   e->fs <= PA220_WEB_FS_EXT4 && e->readable) {
+			for (k = 0; k < PA220_WEB_KERNEL_PATHS && !e->kernel;
+			     k++) {
+				n = pa220_web_ext_read(p->index,
+						       pa220_web_kernel_paths[k],
+						       buf, PA220_WEB_SYS_PROBE);
+				if (n <= 0)
+					continue;
+				e->kernel = (u8)(k + 1u);
+				pa220_web_cmdline_root(buf, (u32)n, e);
+				sprintf(bak, "%s.bak", pa220_web_kernel_paths[k]);
+				e->bak = (u8)(pa220_web_ext_read(p->index, bak,
+								 NULL, 0) > 0);
+			}
+		}
+		pa220_web_sys_count = i + 1u;
+	}
+	return 0;
+}
+
+static const struct pa220_web_sysent *pa220_web_sys_find(u32 index)
+{
+	u32 i;
+
+	for (i = 0; i < pa220_web_sys_count; i++)
+		if (pa220_web_sys[i].index == index)
+			return &pa220_web_sys[i];
+	return NULL;
+}
+
+/* A2: the bootcmd for one scanned system; fix selects pa220boot (A4).
+ * Same "a || b; c" hush form as CONFIG_BOOTCOMMAND (a short-circuit
+ * skips to the next ';').  Returns -1 when nothing there is bootable. */
+static int pa220_web_sys_bootcmd(const struct pa220_web_sysent *e, int fix,
+				 char *out, u32 cap)
+{
+	const char *k;
+
+	out[0] = 0;
+	if (e->fs == PA220_WEB_FS_ELF && e->elf_sectors) {
+		snprintf(out, cap, "mmc read 0x21000000 0x%llx 0x%x && "
+			 PA220_WEB_BOOT_TAIL " mem=0",
+			 (unsigned long long)e->start_lba, e->elf_sectors);
+		return 0;
+	}
+	if (!e->kernel)
+		return -1;
+	k = pa220_web_kernel_paths[e->kernel - 1u];
+	if (fix)
+		snprintf(out, cap, "pa220boot mmc 0:%u %s", e->index, k);
+	else if (e->bak)
+		snprintf(out, cap, "ext4load mmc 0:%u 0x21000000 %s || "
+			 "ext4load mmc 0:%u 0x21000000 %s.bak; "
+			 PA220_WEB_BOOT_TAIL, e->index, k, e->index, k);
+	else
+		snprintf(out, cap, "ext4load mmc 0:%u 0x21000000 %s && "
+			 PA220_WEB_BOOT_TAIL, e->index, k);
+	return 0;
+}
+
+/* GET /api/systems: the A1 scan + A3 root= + ready-made bootcmds. */
+static int pa220_web_build_systems_response(void)
+{
+	static char cmd[320];
+	const char *cur = getenv("bootcmd");
+	u32 i, n = 0, first = 1;
+
+	if (pa220_web_sys_scan())
+		return pa220_web_build_fail_json("storage_unavailable",
+						 "partition inventory unreadable");
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  "{\"status\":\"success\",\"info\":{\"current\":");
+	n = pa220_web_json_string(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  cur ? cur : "");
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  ",\"systems\":[");
+	for (i = 0; i < pa220_web_sys_count; i++) {
+		const struct pa220_web_sysent *e = &pa220_web_sys[i];
+
+		if (e->fs == PA220_WEB_FS_NONE || e->fs == PA220_WEB_FS_SWAP)
+			continue;
+		n = pa220_web_json_append(pa220_web_json_buf,
+					  sizeof(pa220_web_json_buf), n,
+					  "%s{\"index\":%u,\"label\":",
+					  first ? "" : ",", e->index);
+		first = 0;
+		n = pa220_web_json_string(pa220_web_json_buf,
+					  sizeof(pa220_web_json_buf), n,
+					  e->label);
+		n = pa220_web_json_append(pa220_web_json_buf,
+					  sizeof(pa220_web_json_buf), n,
+					  ",\"start_lba\":%llu,\"sectors\":%llu,"
+					  "\"fs\":\"%s\",\"readable\":%u,"
+					  "\"kernel\":\"%s\",\"bak\":%u,"
+					  "\"elf_sectors\":%u,\"root\":",
+					  (unsigned long long)e->start_lba,
+					  (unsigned long long)e->sectors,
+					  pa220_web_fs_names[e->fs],
+					  (u32)e->readable,
+					  e->kernel ? pa220_web_kernel_paths
+					  [e->kernel - 1u] : "",
+					  (u32)e->bak, e->elf_sectors);
+		n = pa220_web_json_string(pa220_web_json_buf,
+					  sizeof(pa220_web_json_buf), n,
+					  e->root);
+		n = pa220_web_json_append(pa220_web_json_buf,
+					  sizeof(pa220_web_json_buf), n,
+					  ",\"root_part\":%u,\"patchable\":%u,"
+					  "\"bootcmd\":", e->root_part,
+					  (u32)e->patchable);
+		if (pa220_web_sys_bootcmd(e, 0, cmd, sizeof(cmd)))
+			cmd[0] = 0;
+		n = pa220_web_json_string(pa220_web_json_buf,
+					  sizeof(pa220_web_json_buf), n, cmd);
+		n = pa220_web_json_append(pa220_web_json_buf,
+					  sizeof(pa220_web_json_buf), n,
+					  ",\"bootcmd_fix\":");
+		if (e->fs == PA220_WEB_FS_ELF ||
+		    pa220_web_sys_bootcmd(e, 1, cmd, sizeof(cmd)))
+			cmd[0] = 0;
+		n = pa220_web_json_string(pa220_web_json_buf,
+					  sizeof(pa220_web_json_buf), n, cmd);
+		n = pa220_web_json_append(pa220_web_json_buf,
+					  sizeof(pa220_web_json_buf), n, "}");
+	}
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, "]}}");
+	if (!n)
+		return pa220_web_build_error_response();
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 pa220_web_json_buf, n);
+}
+
+/* POST /boot/plan (target=N, fix_root=1|0): re-scan, build the bootcmd
+ * and hand out its token.  Nothing is written here. */
+static int pa220_web_build_boot_plan(void)
+{
+	struct pa220_web_form_fields fields;
+	const struct pa220_web_sysent *e;
+	const char *cur;
+	u32 target = 0, i, n;
+	int fix;
+
+	pa220_web_bootsel_armed = 0;
+	pa220_web_parse_form_fields(pa220_web_result_capture,
+				    pa220_web_upload_received, &fields);
+	for (i = 0; fields.target[i]; i++) {
+		if (fields.target[i] < '0' || fields.target[i] > '9')
+			return pa220_web_apply_fail("boot", "bad_target",
+						    "invalid partition");
+		target = target * 10u + (u32)(fields.target[i] - '0');
+	}
+	if (pa220_web_sys_scan())
+		return pa220_web_apply_fail("boot", "storage_unavailable",
+					    "partition inventory unreadable");
+	e = target ? pa220_web_sys_find(target) : NULL;
+	fix = !strcmp(fields.fix_root, "1") || !strcmp(fields.fix_root, "true");
+	if (!e || pa220_web_sys_bootcmd(e, fix && e->fs != PA220_WEB_FS_ELF,
+					pa220_web_bootsel_cmd,
+					sizeof(pa220_web_bootsel_cmd)))
+		return pa220_web_apply_fail("boot", "no_system",
+					    "no bootable system on that partition");
+	sprintf(pa220_web_bootsel_token, "BOOT-%08x",
+		pa220_web_crc32(0, (const u8 *)pa220_web_bootsel_cmd,
+				(u32)strlen(pa220_web_bootsel_cmd)));
+	pa220_web_bootsel_armed = 1;
+	cur = getenv("bootcmd");
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), 0,
+				  "{\"status\":\"success\",\"info\":{"
+				  "\"index\":%u,\"bootcmd\":", e->index);
+	n = pa220_web_json_string(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  pa220_web_bootsel_cmd);
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, ",\"current\":");
+	n = pa220_web_json_string(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, cur ? cur : "");
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n,
+				  ",\"confirm\":\"%s\"}}", pa220_web_bootsel_token);
+	if (!n)
+		return pa220_web_build_error_response();
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 pa220_web_json_buf, n);
+}
+
+/* POST /boot/apply (confirm=<token>): setenv + saveenv + read-back. */
+static int pa220_web_build_boot_apply(void)
+{
+	struct pa220_web_form_fields fields;
+	const char *now;
+	u32 n;
+
+	pa220_web_parse_form_fields(pa220_web_result_capture,
+				    pa220_web_upload_received, &fields);
+	if (!pa220_web_bootsel_armed)
+		return pa220_web_apply_fail("boot", "not_planned",
+					    "no boot selection planned");
+	if (strcmp(fields.confirm, pa220_web_bootsel_token))
+		return pa220_web_apply_fail("boot", "confirm_mismatch",
+					    "boot token mismatch");
+	pa220_web_bootsel_armed = 0;
+	if (setenv("bootcmd", pa220_web_bootsel_cmd) || saveenv())
+		return pa220_web_apply_fail("boot", "save_failed",
+					    "setenv/saveenv failed");
+	now = getenv("bootcmd");
+	if (!now || strcmp(now, pa220_web_bootsel_cmd))
+		return pa220_web_apply_fail("boot", "readback_failed",
+					    "bootcmd read-back differs");
+	printf("[web] bootcmd -> %s\n", pa220_web_bootsel_cmd);
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), 0,
+				  "{\"status\":\"success\",\"info\":{"
+				  "\"verified\":1,\"bootcmd\":");
+	n = pa220_web_json_string(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, now);
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, "}}");
+	if (!n)
+		return pa220_web_build_error_response();
+	return pa220_web_build_buffered_response(&pa220_web_parser.request,
+						 200, "application/json",
+						 pa220_web_json_buf, n);
+}
+
+/* A4 core: load <file> (then <file>.bak; no file: the standard kernel
+ * paths) from ext partition `part` into buf, then point the kernel's own
+ * root= at `part` when "CMDLINE:-root=/dev/mmcblk0p<d>" occurs exactly
+ * once.  Returns the loaded size, -1 when no kernel was found.  The file
+ * on disk is never modified. */
+static int pa220_web_boot_load(u32 part, const char *file, u8 *buf, u32 cap)
+{
+	char name[96];
+	const char *got = NULL;
+	long at;
+	int len = -1;
+	u32 k;
+
+	if (file && strlen(file) + 5u > sizeof(name))
+		return -1;
+	for (k = 0; k < 4u && len <= 0; k++) {
+		if (file)
+			sprintf(name, k ? "%s.bak" : "%s", file);
+		else
+			sprintf(name, (k & 1u) ? "%s.bak" : "%s",
+				pa220_web_kernel_paths[k >> 1]);
+		if (file && k > 1u)
+			break;
+		len = pa220_web_ext_read(part, name, buf, cap);
+		if (len > 0)
+			got = name;
+	}
+	if (len <= 0 || !got)
+		return -1;
+	printf("[web] pa220boot: loaded mmc 0:%u %s (%d bytes)\n", part, got,
+	       len);
+	at = pa220_web_root_digit(buf, (u32)len);
+	if (at < 0) {
+		printf("[web] pa220boot: root= left as built (no single "
+		       "CMDLINE:-root=/dev/mmcblk0pN)\n");
+	} else if (part >= 1u && part <= 9u &&
+		   buf[at] != (u8)('0' + part)) {
+		printf("[web] pa220boot: root=/dev/mmcblk0p%c -> "
+		       "/dev/mmcblk0p%u (RAM only)\n", buf[at], part);
+		buf[at] = (u8)('0' + part);
+	}
+	return len;
+}
+
+#ifndef PA220_WEB_HOST_TEST
+/* pa220boot mmc 0:N [file]: see pa220_web_boot_load. */
+static int do_pa220boot(cmd_tbl_t *cmdtp, int flag, int argc,
+			char * const argv[])
+{
+	const char *dp;
+	u32 part = 0;
+
+	(void)cmdtp;
+	(void)flag;
+	if (argc < 3 || argc > 4 || strcmp(argv[1], "mmc") ||
+	    strncmp(argv[2], "0:", 2))
+		return CMD_RET_USAGE;
+	for (dp = argv[2] + 2; *dp; dp++) {
+		if (*dp < '0' || *dp > '9' || part > 99u)
+			return CMD_RET_USAGE;
+		part = part * 10u + (u32)(*dp - '0');
+	}
+	if (!part)
+		return CMD_RET_USAGE;
+	if (pa220_web_boot_load(part, argc > 3 ? argv[3] : NULL,
+				(u8 *)PA220_WEB_BOOT_ADDR,
+				PA220_WEB_BOOT_MAX) < 0) {
+		printf("[web] pa220boot: no kernel on mmc 0:%u\n", part);
+		return CMD_RET_FAILURE;
+	}
+	return run_command(PA220_WEB_BOOT_TAIL, 0) ? CMD_RET_FAILURE :
+	       CMD_RET_SUCCESS;
+}
+
+U_BOOT_CMD(pa220boot, 4, 0, do_pa220boot,
+	   "boot an OpenWrt kernel from an ext partition",
+	   "mmc 0:N [file]\n"
+	   "    - ext4load <file> (then <file>.bak; default "
+	   "/boot/vmlinux.oct3-mp,\n"
+	   "      /vmlinux.oct3-mp) from partition N to 0x21000000, point a\n"
+	   "      single built-in CMDLINE:-root=/dev/mmcblk0p<d> at N (RAM\n"
+	   "      only), then bootoctlinux");
+#else
+/* Host: the A4 core for the harness (the command itself is device-only). */
+int pa220_host_boot_load(u32 part, const char *file, u8 *buf, u32 cap)
+{
+	return pa220_web_boot_load(part, file, buf, cap);
+}
+#endif
+
 /* Arm the writer from a successful eMMC plan (state only). */
 static void pa220_web_mmc_arm(const struct pa220_image_info *image,
 			      const struct pa220_install_plan *plan,
@@ -1368,9 +2052,6 @@ static void pa220_web_mmc_arm(const struct pa220_image_info *image,
 	/* the RAM bytes are re-validated at every apply call */
 	pa220_web_mmc_region_erased = 0;
 	pa220_web_mmc_erase_skip = 0;
-	pa220_web_mmc_head_lba = 0;
-	pa220_web_mmc_head_sectors = 0;
-	pa220_web_mmc_head_saved = 0;
 	pa220_web_mmc_final_crc = 0;
 	pa220_web_mmc_set_bootcmd = 0;
 	pa220_web_mmc_bootable = (u8)(image->format == PA220_IMAGE_ELF32 ||
@@ -1587,69 +2268,34 @@ static int pa220_web_build_mmc_apply(void)
 	 * chunk, before anything programs it.  Drivers without an erase
 	 * op keep the old overwrite behaviour (the write loop itself is
 	 * unaffected; the card just pays the read-erase-program cost). */
-	/* P3-3: the card erases whole groups, so an unaligned END would
-	 * wipe up to a group past the payload -- into the next partition
-	 * when the image nearly fills its slot.  The erase ends on the last
-	 * group boundary inside the payload; the partial tail group is
-	 * simply programmed over.  No whole group inside: no erase. */
-	if (!pa220_web_mmc_region_erased && !pa220_web_mmc_erase_skip &&
-	    d->block_erase &&
-	    (pa220_web_mmc_start_lba + (pa220_web_mmc_payload_size + 511ULL) /
-	     512ULL) / PA220_WEB_MMC_ERASE_GROUP_SECTORS *
-	    PA220_WEB_MMC_ERASE_GROUP_SECTORS <= pa220_web_mmc_start_lba) {
-		pa220_web_mmc_erase_skip = 1;
-		printf("[web] mmc erase skipped: no whole erase group inside "
-		       "the payload\n");
-	}
+	/* v34: erase only the whole erase groups inside the payload --
+	 * start rounded UP, end rounded DOWN to the group size.  The card
+	 * snaps an unaligned range outwards (into the neighbouring
+	 * partitions); an aligned one it erases exactly.  The partial
+	 * groups at both ends are programmed over.  No whole group
+	 * inside: no erase. */
 	if (!pa220_web_mmc_region_erased && !pa220_web_mmc_erase_skip &&
 	    d->block_erase) {
-		u64 esec = (pa220_web_mmc_payload_size + 511ULL) / 512ULL;
+		u64 g = PA220_WEB_MMC_ERASE_GROUP_SECTORS;
+		u64 es = (pa220_web_mmc_start_lba + g - 1ULL) / g * g;
+		u64 ee = (pa220_web_mmc_start_lba +
+			  (pa220_web_mmc_payload_size + 511ULL) / 512ULL) /
+			 g * g;
 		u32 t0 = (u32)get_timer(0);
 
-		esec = (pa220_web_mmc_start_lba + esec) /
-		       PA220_WEB_MMC_ERASE_GROUP_SECTORS *
-		       PA220_WEB_MMC_ERASE_GROUP_SECTORS -
-		       pa220_web_mmc_start_lba;
-
-		printf("[web] mmc region erase lba=%llu sectors=%llu\n",
-		       (unsigned long long)pa220_web_mmc_start_lba,
-		       (unsigned long long)esec);
-		pa220_web_mmc_head_lba = (u32)(pa220_web_mmc_start_lba /
-			PA220_WEB_MMC_ERASE_GROUP_SECTORS) *
-			PA220_WEB_MMC_ERASE_GROUP_SECTORS;
-		pa220_web_mmc_head_sectors =
-			(u32)(pa220_web_mmc_start_lba -
-			      pa220_web_mmc_head_lba);
-		if (pa220_web_mmc_head_sectors) {
-			/* The card snap-erases the whole group below the
-			 * span (v25 serial: "changed to 0x7a2000~..." =
-			 * 448 sectors of part2's tail).  Save it first. */
-			if (d->block_read(d->dev,
-					  (lbaint_t)pa220_web_mmc_head_lba,
-					  (lbaint_t)pa220_web_mmc_head_sectors,
-					  pa220_web_mmc_head_save.b) !=
-			    (unsigned long)pa220_web_mmc_head_sectors) {
-				pa220_web_mmc_erase_skip = 1;
-				printf("[web] mmc erase skipped: cannot "
-				       "save the %u head collateral "
-				       "sectors\n",
-				       pa220_web_mmc_head_sectors);
-			} else {
-				pa220_web_mmc_head_saved = 1;
-				printf("[web] mmc head collateral saved "
-				       "lba=%u sectors=%u\n",
-				       pa220_web_mmc_head_lba,
-				       pa220_web_mmc_head_sectors);
-			}
-		}
-		if (!pa220_web_mmc_erase_skip) {
-			if (d->block_erase(d->dev,
-					   (lbaint_t)pa220_web_mmc_start_lba,
-					   (lbaint_t)esec) !=
-			    (unsigned long)esec)
+		if (ee <= es) {
+			pa220_web_mmc_erase_skip = 1;
+			printf("[web] mmc erase skipped: no whole erase group "
+			       "inside the payload\n");
+		} else {
+			printf("[web] mmc region erase lba=%llu sectors=%llu\n",
+			       (unsigned long long)es,
+			       (unsigned long long)(ee - es));
+			if (d->block_erase(d->dev, (lbaint_t)es,
+					   (lbaint_t)(ee - es)) !=
+			    (unsigned long)(ee - es))
 				return pa220_web_apply_fail("mmc",
-					"erase_failed",
-					"region erase failed");
+					"erase_failed", "region erase failed");
 			pa220_web_mmc_region_erased = 1;
 			printf("[web] mmc region erased (%ums)\n",
 			       (u32)get_timer(0) - t0);
@@ -1744,20 +2390,6 @@ static int pa220_web_build_mmc_apply(void)
 		pa220_web_mmc_final_crc = crc;
 		pa220_web_mmc_armed = 0; /* one armed plan, one region */
 		printf("[web] mmc region verified crc=%08x\n", total_crc);
-		if (pa220_web_mmc_head_saved) {
-			if (d->block_write(d->dev,
-					   (lbaint_t)pa220_web_mmc_head_lba,
-					   (lbaint_t)pa220_web_mmc_head_sectors,
-					   pa220_web_mmc_head_save.b) ==
-			    (unsigned long)pa220_web_mmc_head_sectors) {
-				pa220_web_mmc_head_saved = 0;
-				printf("[web] mmc head collateral "
-				       "restored\n");
-			} else {
-				printf("[web] mmc head collateral restore "
-				       "FAILED\n");
-			}
-		}
 		if (pa220_web_mmc_set_bootcmd)
 			pa220_web_mmc_point_bootcmd();
 		if (pa220_web_apply_reboot) {
@@ -3078,6 +3710,14 @@ static int pa220_web_build_result_response(void)
 		return pa220_web_build_fail_json("unknown",
 						 "target overlaps protected part2");
 	}
+	/* v34 (A6): the target -- named or the default p3 -- may hold an
+	 * installed system (p3 is the OpenWrt root after pa220-install-p3);
+	 * a raw write would destroy it unless the user ticked overwrite. */
+	if (pa220_web_target_fs_guard(plan.items[0].partition_index,
+				      plan.items[0].target_start_lba,
+				      plan.items[0].target_sectors,
+				      fields.overwrite_fs))
+		return 0;
 	/* K8: arm the chunked eMMC writer (state only -- the /result JSON
 	 * below stays byte-identical to the frozen contract). */
 	pa220_web_mmc_arm(&image, &plan, (u32)comp.source_offset,
@@ -4125,6 +4765,20 @@ static int pa220_web_upload_begin(const struct http_request *q)
 		pa220_web_upload_active = 1;
 		pa220_web_restore_upload = 1;
 		pa220_web_upload_base = base;
+		return 0;
+	}
+	/* v34: POST /boot/plan and /boot/apply carry small forms. */
+	if ((pa220_web_request_uri_len(q) == 10 &&
+	     !memcmp(q->uri, "/boot/plan", 10)) ||
+	    (pa220_web_request_uri_len(q) == 11 &&
+	     !memcmp(q->uri, "/boot/apply", 11))) {
+		if (memcmp(q->method, "POST", 4) || q->method[4])
+			return 0; /* the dispatcher answers 405 */
+		pa220_web_upload_active = 2;
+		pa220_web_upload_extract_boundary(q);
+		if (cl > PA220_WEB_RESULT_CAPTURE_MAX)
+			return -1; /* 413: form capture overflow */
+		pa220_web_upload_base = pa220_web_result_capture;
 		return 0;
 	}
 	/* P3: POST /repart/plan and /repart/apply carry small forms. */
@@ -5354,6 +6008,31 @@ static int pa220_web_build_request_response(void)
 		}
 		if (plan ? pa220_web_build_repart_plan() :
 			   pa220_web_build_repart_apply())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	/* v34: installed systems + boot selection (boot.html). */
+	if (uri_len == 12 && !memcmp(q->uri, "/api/systems", 12)) {
+		if (memcmp(q->method, "GET", 3) || q->method[3]) {
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (pa220_web_build_systems_response())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	if ((uri_len == 10 && !memcmp(q->uri, "/boot/plan", 10)) ||
+	    (uri_len == 11 && !memcmp(q->uri, "/boot/apply", 11))) {
+		int plan = uri_len == 10;
+
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /boot/%s rejected: method not POST\n",
+			       plan ? "plan" : "apply");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (plan ? pa220_web_build_boot_plan() :
+			   pa220_web_build_boot_apply())
 			return pa220_web_build_error_response();
 		return 0;
 	}

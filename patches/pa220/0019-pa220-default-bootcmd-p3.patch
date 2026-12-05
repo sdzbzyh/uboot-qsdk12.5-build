@@ -1,0 +1,23 @@
+diff --git a/u-boot/include/configs/octeon_pa220.h b/u-boot/include/configs/octeon_pa220.h
+index 261fe72..6ee37d3 100644
+--- a/u-boot/include/configs/octeon_pa220.h
++++ b/u-boot/include/configs/octeon_pa220.h
+@@ -64,12 +64,17 @@
+  * Autoboot OpenWrt: kernel /vmlinux.oct3-mp on eMMC p1, root on p2 (the
+  * kernel command line sets it). Falls back to the previous kernel (.bak,
+  * kept by sysupgrade).
++ * PA-220 v34: then an OpenWrt installed on p3 (pa220-install-p3: ext4
++ * root with /boot/vmlinux.oct3-mp).  pa220boot (common/cmd_pa220_web.c)
++ * loads it and points a kernel built for p2 at p3 in RAM.  bootoctlinux
++ * returns on a failed load, so the chain falls through.
+  */
+ #define CONFIG_BOOTDELAY	2	/* autoboot after X seconds */
+ #define CONFIG_BOOTCOMMAND	\
+ 	"ext2load mmc 0:1 0x21000000 /vmlinux.oct3-mp || " \
+ 	"ext2load mmc 0:1 0x21000000 /vmlinux.oct3-mp.bak; " \
+-	"bootoctlinux 0x21000000 numcores=4 endbootargs"
++	"bootoctlinux 0x21000000 numcores=4 endbootargs; " \
++	"pa220boot mmc 0:3"
+ #undef	CONFIG_BOOTARGS
+ 
+ /* Networking: front ports are QSGMII (88E1680), MGT is AGL (octrgmii0) */

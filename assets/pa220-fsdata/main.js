@@ -335,6 +335,7 @@ class SidebarManager {
             '/initramfs.html': 'initramfs',
             '/backup.html': 'backup',
             '/env.html': 'env',
+            '/boot.html': 'boot',
             '/mac.html': 'mac',
             '/network.html': 'network',
             '/settings.html': 'settings',
@@ -378,7 +379,8 @@ class SidebarManager {
                 items: [
                     { path: "/firmware.html", labelKey: "nav.firmware", id: "firmware" },
                     { path: "/uboot.html", labelKey: "nav.uboot", id: "uboot" },
-                    { path: "/initramfs.html", labelKey: "nav.initramfs", id: "initramfs" }
+                    { path: "/initramfs.html", labelKey: "nav.initramfs", id: "initramfs" },
+                    { path: "/boot.html", labelKey: "nav.boot", id: "boot" }
                 ]
             },
             system: {
@@ -7388,6 +7390,7 @@ const I18N = (() => {
             "nav.webterm": "Web Terminal",
             "nav.mac": "MAC Manage",
             "nav.env": "Env Manage",
+            "nav.boot": "Boot Manager",
             "nav.reboot": "Reboot",
             "title.author": "View Author Profile",
             "title.project": "View Project",
@@ -7728,6 +7731,7 @@ const I18N = (() => {
             "nav.webterm": "网页终端",
             "nav.mac": "MAC 管理",
             "nav.env": "环境变量",
+            "nav.boot": "启动管理",
             "nav.reboot": "重启",
             "title.author": "查看作者主页",
             "title.project": "查看项目",

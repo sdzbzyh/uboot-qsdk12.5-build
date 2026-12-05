@@ -252,7 +252,53 @@ static void emu_factory_table(void)
 		memset(b, 0, sizeof(b));
 		memcpy(b + 502, "SWAPSPACE2", 10);
 		emu_sector(48004240 + 7, b);
+		/* v34: p3 = the OpenWrt ext4 root pa220-install-p3 left on
+		 * the device (^64bit, label "openwrt"). */
+		memset(b, 0, sizeof(b));
+		b[0x38] = 0x53;
+		b[0x39] = 0xef;
+		b[0x5c] = 0x3c;
+		b[0x60] = 0x46;
+		b[0x61] = 0x02;
+		memcpy(b + 0x78, "openwrt", 7);
+		emu_sector(8004032 + 2, b);
 	}
+}
+/* v34: the files /api/systems and pa220boot look for.  Any partition
+ * whose superblock carries the label "openwrt" holds
+ * /boot/vmlinux.oct3-mp: an ELF head plus the OpenWrt built-in command
+ * line at the real kernel's offset.  EMU_KERNEL_ROOT (default 3) is the
+ * partition digit baked into root= (2 = the unpatched release kernel). */
+static int emu_ext_read(u32 part, const char *path, u8 *buf, u32 cap)
+{
+	static u8 k[20480];
+	struct pa220_partition_table t;
+	const char *rd = getenv("EMU_KERNEL_ROOT");
+	u8 sb[512];
+	u32 i, n = sizeof(k);
+
+	if (strcmp(path, "/boot/vmlinux.oct3-mp") ||
+	    pa220_host_storage_scan(&t))
+		return -1;
+	for (i = 0; i < t.count; i++)
+		if (t.parts[i].index == part)
+			break;
+	if (i == t.count ||
+	    emu_mmc_read(0, (unsigned long)t.parts[i].start_lba + 2, 1, sb) != 1 ||
+	    sb[0x38] != 0x53 || sb[0x39] != 0xef ||
+	    memcmp(sb + 0x78, "openwrt", 8))
+		return -1;
+	memset(k, 0, sizeof(k));
+	memcpy(k, "\177ELF\2\2\1", 7);
+	sprintf((char *)k + 0x141b, "CMDLINE:-root=/dev/mmcblk0p%c rootfstype=ext4 "
+		"rootwait console=ttyS0,115200 pcie_octeon.pcie_disable=1",
+		rd && rd[0] >= '1' && rd[0] <= '9' ? rd[0] : '3');
+	if (!cap)
+		return (int)n;
+	if (n > cap)
+		n = cap;
+	memcpy(buf, k, n);
+	return (int)n;
 }
 static int emu_scan_read(void *ctx, uint64_t lba, uint8_t sector[512])
 {
@@ -483,6 +529,7 @@ int main(int argc, char **argv)
 	memset(emu_flash, 0xFF, sizeof(emu_flash));
 	emu_factory_table();
 	pa220_host_label_read = emu_scan_read; /* v31: real labels */
+	pa220_host_ext_read = emu_ext_read;   /* v34: kernel probe */
 
 	if (emu_sock_listen(port)) {
 		perror("listen");

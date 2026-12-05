@@ -40,6 +40,8 @@ ASSET_MAP = {
     "env.html": ("/env.html", "text/html; charset=utf-8", True),
     "mac.html": ("/mac.html", "text/html; charset=utf-8", True),
     "webterm.html": ("/webterm.html", "text/html; charset=utf-8", True),
+    # v34: boot manager page (systems on the eMMC -> bootcmd).
+    "boot.html": ("/boot.html", "text/html; charset=utf-8", True),
     "404.html": ("/404.html", "text/html; charset=utf-8", True),
     "style.css": ("/style.css", "text/css; charset=utf-8", True),
     "main.js": ("/main.js", "application/javascript", True),
@@ -50,6 +52,8 @@ ASSET_MAP = {
     "restore.js": ("/restore.js", "application/javascript", True),
     # v31: MAC page adapter (EEPROM TLV base + count model).
     "mac-eeprom.js": ("/mac-eeprom.js", "application/javascript", True),
+    # v34: boot manager page script.
+    "bootmgr.js": ("/bootmgr.js", "application/javascript", True),
 }
 HEADER_SENTINEL = "PA220_FSDATA_GENERATED_V1"
 
