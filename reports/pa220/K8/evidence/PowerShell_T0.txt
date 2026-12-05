@@ -1,0 +1,58 @@
+PS G:\> $D = "192.168.1.1"; $B = ".bin"; $J = ".json"
+PS G:\> curl.exe -o "spi-full$B" -F mode=full -F target=raw:spi "http://$D/backup"
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+100 16.0M  100 16.0M  100   263  1067k     17  0:00:15  0:00:15 --:--:-- 1288k
+PS G:\> (Get-Item "spi-full$B").Length      # 应为 16777216
+16777216
+PS G:\> curl.exe -o "emmc-a$B" -F mode=range -F target=raw:mmc -F start=0          -F size=2147483648 "http://$D/backup"
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+ 69 2048M   69 1432M  100   474  6035k      1  0:07:54  0:04:03  0:03:51  2874
+curl: (56) Recv failure: Connection was reset
+PS G:\> curl.exe -o "emmc-b$B" -F mode=range -F target=raw:mmc -F start=2147483648 -F size=2147483648 "http://$D/backup"
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+100 2048M  100 2048M  100   483  11.8M      2  0:04:01  0:02:53  0:01:08 11.8M
+PS G:\> curl.exe -o "emmc-c$B" -F mode=range -F target=raw:mmc -F start=4294967296 -F size=2147483648 "http://$D/backup"
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+100 2048M  100 2048M  100   483  11.9M      2  0:04:01  0:02:51  0:01:10 11.8M
+PS G:\> curl.exe -o "emmc-d$B" -F mode=range -F target=raw:mmc -F start=6442450944 -F size=1751646208 "http://$D/backup"
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+100 1670M  100 1670M  100   483  7491k      2  0:04:01  0:03:48  0:00:13 7894k
+PS G:\> cmd /c copy /b "emmc-a$B"+"emmc-b$B"+"emmc-c$B"+"emmc-d$B" "emmc-p0-p3$B"
+emmc-a.bin
+emmc-b.bin
+emmc-c.bin
+emmc-d.bin
+已复制         1 个文件。
+PS G:\> (Get-Item "emmc-p0-p3$B").Length    # 应为 8194097152
+7548985588
+PS G:\> curl.exe -o "emmc-a$B" -F mode=range -F target=raw:mmc -F start=0          -F size=2147483648 "http://$D/backup"
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+100 2048M  100 2048M  100   474  6206k      1  0:07:54  0:05:37  0:02:17 8513k
+PS G:\> curl.exe -o "emmc-b$B" -F mode=range -F target=raw:mmc -F start=2147483648 -F size=2147483648 "http://$D/backup"
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+100 2048M  100 2048M  100   483  8540k      1  0:08:03  0:04:05  0:03:58 8352k
+PS G:\> curl.exe -o "emmc-c$B" -F mode=range -F target=raw:mmc -F start=4294967296 -F size=2147483648 "http://$D/backup"
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+100 2048M  100 2048M  100   483  12.2M      2  0:04:01  0:02:47  0:01:14 11.8M
+PS G:\> curl.exe -o "emmc-d$B" -F mode=range -F target=raw:mmc -F start=6442450944 -F size=1751646208 "http://$D/backup"
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+100 1670M  100 1670M  100   483  12.1M      3  0:02:41  0:02:17  0:00:24 12.2M
+PS G:\> cmd /c copy /b "emmc-a$B"+"emmc-b$B"+"emmc-c$B"+"emmc-d$B" "emmc-p0-p3$B"
+emmc-a.bin
+emmc-b.bin
+emmc-c.bin
+emmc-d.bin
+已复制         1 个文件。
+PS G:\> (Get-Item "emmc-p0-p3$B").Length    # 应为 8194097152
+8194097152
+PS G:\> curl.exe -s -o "systems$J" "http://$D/api/systems"
+PS G:\>
