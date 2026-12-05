@@ -97,4 +97,5 @@
 - 抓包（以太网 = dumpcap 接口 8）：设备数据包 49,154 个，间隔 >2 ms 的停顿 8,218 次 ≈ 64 MiB / 8 KiB（每读一块停一次，平均约 6 ms）；PC ACK 平均 0.1 ms；仅 1 次 zero window。结论：瓶颈是 v30 每 8 KiB 16 次单扇区读，不是网络。v31 已改 32 KiB 多块读；v31 实测后若仍是“发完再读”的串行停顿，下一步做读盘与发送重叠（双缓冲）或加大 INFLIGHT。
 - v31 实测（2026-12-05）：72.3 s，928,801 B/s；串口 storage read 2202 ms / 71686 ms；ACK RTT 3.4 ms。→ v32 滑动窗口，见 IMPLEMENTATION.md v32。
 - 待办（用户 2026-12-05）：功能定型后统一精简串口输出（默认只留关键事件，`pa220_web_log` 0/1/2）。
+- OpenWrt 只装 p3（2026-12-05）：`scripts/pa220-install-p3`，说明见 `reports/pa220/K10/P3-INSTALL.md`，未上机。
 - v32 实测（2026-12-05）：备份 2,367,691 B/s；U-Boot 写入 14,188 ms（erase 4585 / write 3306 / verify 2266）。→ v33，见 IMPLEMENTATION.md v33。
