@@ -41,6 +41,7 @@
             'boot.fix': 'Point root= at p{idx} in RAM when booting (pa220boot)',
             'boot.fix.cant': 'This kernel\'s root= cannot be changed automatically; install a kernel built for p{idx} (pa220-install-p3 patches it).',
             'boot.mismatch': 'This kernel mounts {root} as its root, not p{idx}.',
+            'boot.noroot': 'This kernel has no built-in root= and the saved bootcmd passes none: it is probably not an OpenWrt kernel (e.g. the factory one) and will most likely not find its root filesystem.',
             'boot.cmd': 'bootcmd to save',
             'boot.action.refresh': 'Refresh',
             'boot.action.save': 'Save as boot entry',
@@ -72,6 +73,7 @@
             'boot.fix': '启动时在内存中把 root= 改为 p{idx}（pa220boot）',
             'boot.fix.cant': '无法自动修改这个内核的 root=；请安装针对 p{idx} 的内核（pa220-install-p3 会修补）。',
             'boot.mismatch': '这个内核会把 {root} 挂载为根分区，而不是 p{idx}。',
+            'boot.noroot': '这个内核没有内置 root=，保存的 bootcmd 也不传 root=：它多半不是 OpenWrt 内核（例如原厂内核），按此启动很可能找不到根文件系统。',
             'boot.cmd': '将保存的 bootcmd',
             'boot.action.refresh': '刷新',
             'boot.action.save': '保存为启动项',
@@ -204,6 +206,8 @@
         if (mismatch(s))
             h += '<p class="field-hint" style="color:var(--danger)">' +
                 esc(T('boot.mismatch', { root: s.root, idx: s.index })) + '</p>';
+        else if (s.kernel && !s.root)
+            h += '<p class="field-hint" style="color:var(--danger)">' + esc(T('boot.noroot')) + '</p>';
         if (s.kernel) {
             if (s.patchable)
                 h += '<label style="display:flex;gap:0.5rem;align-items:center">' +

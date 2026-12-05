@@ -59,7 +59,7 @@ $D = "192.168.1.1"; $B = ".bin"; $J = ".json"
 2. 期望：卡片内圆形进度走完 →“更新完成”。串口（v33 格式）有 `[web] uboot written: 1603080 bytes in … ms (erase …, write …, verify …)` 和 `uboot window verified crc=a1423af7`。
 3. 命令行核对：
    ```
-   sf probe; sf read 0x23000000 0x250000 0x187528; crc32 0x23000000 0x187528
+   sf probe; sf read 0x23000000 0x250000 0x187608; crc32 0x23000000 0x187608
    ```
    必须是 `a1423af7`。不一致就**不要重启**，把输出发我（救砖通道见 HANDOVER §9）。
 4. `reset`，在 5 秒倒计时内按键停住。
@@ -83,7 +83,7 @@ $D = "192.168.1.1"; $B = ".bin"; $J = ".json"
 
 1. 命令行 `printenv pa220_web_log`，期望：未设置（即级别 0）。
 2. 在网页上随意切换各页面、刷新系统信息、打开备份页。期望：**串口没有任何输出**。
-3. 环境变量页 → 添加 `pa220_web_log` = `2` → 保存。期望串口只出现一行 `[web] env set pa220_web_log=2 saved`。
+3. 环境变量页 → 添加 `pa220_web_log` = `2` → 保存。期望串口只出现一行 `[web] env set pa220_web_log=2 saved`。（v34b 还会多出 `SF: Detected …`、`Erasing SPI flash...done`、`Valid environment: N` 几行驱动输出，v34c 起没有；级别 2 时会照样显示。）
 4. 打开网页终端，执行 `version`。期望出现 `[web] webterm exec: version` 和 `rc=…` 两行（这是级别 1 的输出）。
 5. 环境变量页删除 `pa220_web_log`。期望出现一行 `[web] env unset pa220_web_log= saved`。之后回到级别 0。
 
@@ -97,7 +97,8 @@ $D = "192.168.1.1"; $B = ".bin"; $J = ".json"
 2. 期望：
    - “当前 bootcmd”显示 T0 记下的值。
    - p3：内容为 ext4（卷标是什么就显示什么），内核 `/boot/vmlinux.oct3-mp`，`root=` 列为 `/dev/mmcblk0p3`，没有警告。
-   - p1 / p2 / p5 / p6 / p8：ext2/ext3，显示“没有 OpenWrt 内核”。
+   - p1 / p5 / p6 / p8：ext2/ext3，显示“没有 OpenWrt 内核”。
+   - p2（sysroot0，ext3）：可能显示内核 `/boot/vmlinux.oct3-mp`，root= 列为“内核未指定”（v34b 实测如此，多半是原厂内核）。v34c 起选中它会出现红字提示“这个内核没有内置 root=…”。**不要保存它**。
    - 没有分区显示“无法读取（ext4 64bit）”，因为 p3 安装时已关掉 64bit。
    - 扫描几秒内完成，串口**没有** `Failed to mount ext2 filesystem...`。
    - 扫描后打开“环境变量”页，内容正常（第一版 v34 这里是空白）。

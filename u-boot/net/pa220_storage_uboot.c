@@ -16,6 +16,7 @@
 #include <mmc.h>
 #include <spi_flash.h>
 #include <linux/string.h>
+#include <capture.h>
 
 #ifndef CONFIG_SF_DEFAULT_BUS
 #define CONFIG_SF_DEFAULT_BUS 0
@@ -71,13 +72,30 @@ static u8 pa220_snapshot_filled;
  * install, full restore) so the names and sizes follow the disk. */
 static u8 pa220_snapshot_mmc_valid;
 
+/* v34c: once per boot; the "SF: Detected ..." line stays off the
+ * console (the web service owns the serial output, pa220_web_log). */
+static struct spi_flash *pa220_snapshot_sf;
+
+static int pa220_snapshot_probe_run(void *arg)
+{
+	(void)arg;
+	pa220_snapshot_sf = spi_flash_probe(CONFIG_SF_DEFAULT_BUS,
+					    CONFIG_SF_DEFAULT_CS,
+					    CONFIG_SF_DEFAULT_SPEED,
+					    CONFIG_SF_DEFAULT_MODE);
+	return 0;
+}
+
 static void pa220_snapshot_fill_spi(struct http_handler_storage *st)
 {
-	static struct spi_flash *sf;
+	static char noise[160];
+	struct spi_flash *sf;
 	u32 i;
 
-	sf = spi_flash_probe(CONFIG_SF_DEFAULT_BUS, CONFIG_SF_DEFAULT_CS,
-			     CONFIG_SF_DEFAULT_SPEED, CONFIG_SF_DEFAULT_MODE);
+	if (!pa220_snapshot_sf)
+		(void)call_func_capture(pa220_snapshot_probe_run, NULL, noise,
+					sizeof(noise), NULL);
+	sf = pa220_snapshot_sf;
 	if (!sf)
 		return;
 	st->spi_present = 1;

@@ -611,6 +611,26 @@ int tcp_core_poll(struct tcp_core_connection *c, u32 now,
 	     c->state == TCP_CORE_FIN_WAIT_1 ||
 	     c->state == TCP_CORE_FIN_WAIT_2))
 		(void)tcp_send_ack(c, emit, arg);
+	/* v34c persist timer: the peer advertised a zero window and nothing
+	 * is outstanding, so no retransmission will ever elicit its window
+	 * again.  Probe once per TCP_CORE_PERSIST_MS with a keep-alive style
+	 * empty ACK one below snd_nxt (RFC 1122 4.2.3.6 / 4.2.2.17): the
+	 * peer answers with a pure ACK carrying its current window, which
+	 * reopens the stream and refreshes last_activity. */
+	if ((c->state == TCP_CORE_ESTABLISHED ||
+	     c->state == TCP_CORE_CLOSE_WAIT) &&
+	    !c->peer_window && !c->inflight_count) {
+		if (!c->persist_armed) {
+			c->persist_armed = 1;
+			c->persist_deadline = now + TCP_CORE_PERSIST_MS;
+		} else if (tcp_time_reached(now, c->persist_deadline)) {
+			(void)tcp_emit(c, TCP_FLAG_ACK, c->snd_nxt - 1U,
+				       c->rcv_nxt, NULL, 0, 0, emit, arg);
+			c->persist_deadline = now + TCP_CORE_PERSIST_MS;
+		}
+		return 0;
+	}
+	c->persist_armed = 0;
 	if (!c->inflight_count ||
 	    !tcp_time_reached(now, c->retry_deadline))
 		return 0;

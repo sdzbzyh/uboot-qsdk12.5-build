@@ -431,6 +431,32 @@ static void pa220_web_logf(int lvl, const char *fmt, ...)
 	va_end(ap);
 }
 
+/* v34c: keep the driver chatter of an env save ("SF: Detected ...",
+ * "Erasing SPI flash...Writing to SPI flash...done", "Valid environment")
+ * off the console: level 2 shows it, a failure always does.  Not for
+ * use inside another call_func_capture() (the capture is not nested). */
+static int pa220_web_saveenv_run(void *arg)
+{
+	(void)arg;
+	return saveenv();
+}
+
+static int pa220_web_saveenv(void)
+{
+	static char noise[256];
+	size_t len = 0;
+	int rc;
+
+	noise[0] = 0;
+	rc = call_func_capture(pa220_web_saveenv_run, NULL, noise,
+			       sizeof(noise), &len);
+	/* On failure the driver text goes out as-is; every caller prints
+	 * its own "[web] ... saveenv failed" line after it. */
+	if (len && (rc || pa220_web_log_level() >= 2))
+		printf("%s%s", noise, noise[len - 1] == '\n' ? "" : "\n");
+	return rc;
+}
+
 /* v33: an armed plan's payload lives in the RAM load area.  The apply
  * handlers no longer re-parse and re-CRC the whole payload per chunk, so
  * every path that is about to overwrite that area must drop the armed
@@ -1055,14 +1081,30 @@ static struct spi_flash *pa220_web_uboot_flash(void)
  * chunk.  The handle stays valid for the life of U-Boot. */
 static struct spi_flash *pa220_web_spi_handle;
 
+/* v34c: the probe's "SF: Detected ..." line is captured (level 2). */
+static int pa220_web_spi_probe_run(void *arg)
+{
+	(void)arg;
+	pa220_web_spi_handle = spi_flash_probe(CONFIG_SF_DEFAULT_BUS,
+					       CONFIG_SF_DEFAULT_CS,
+					       CONFIG_SF_DEFAULT_SPEED,
+					       CONFIG_SF_DEFAULT_MODE);
+	return pa220_web_spi_handle ? 0 : -1;
+}
+
 static struct spi_flash *pa220_web_uboot_flash(void)
 {
-	if (!pa220_web_spi_handle)
-		pa220_web_spi_handle =
-			spi_flash_probe(CONFIG_SF_DEFAULT_BUS,
-					CONFIG_SF_DEFAULT_CS,
-					CONFIG_SF_DEFAULT_SPEED,
-					CONFIG_SF_DEFAULT_MODE);
+	static char noise[160];
+	size_t len = 0;
+	int rc;
+
+	if (pa220_web_spi_handle)
+		return pa220_web_spi_handle;
+	noise[0] = 0;
+	rc = call_func_capture(pa220_web_spi_probe_run, NULL, noise,
+			       sizeof(noise), &len);
+	if (len && (rc || pa220_web_log_level() >= 2))
+		printf("%s%s", noise, noise[len - 1] == '\n' ? "" : "\n");
 	return pa220_web_spi_handle;
 }
 #endif
@@ -1996,7 +2038,7 @@ static int pa220_web_build_boot_apply(void)
 		return pa220_web_apply_fail("boot", "confirm_mismatch",
 					    "boot token mismatch");
 	pa220_web_bootsel_armed = 0;
-	if (setenv("bootcmd", pa220_web_bootsel_cmd) || saveenv())
+	if (setenv("bootcmd", pa220_web_bootsel_cmd) || pa220_web_saveenv())
 		return pa220_web_apply_fail("boot", "save_failed",
 					    "setenv/saveenv failed");
 	now = getenv("bootcmd");
@@ -2217,7 +2259,7 @@ static void pa220_web_mmc_point_bootcmd(void)
 			(unsigned long long)pa220_web_mmc_sectors);
 	else
 		strcpy(pa220_web_bootcmd_value, PA220_WEB_DISK_BOOTCMD);
-	if (setenv("bootcmd", pa220_web_bootcmd_value) || saveenv()) {
+	if (setenv("bootcmd", pa220_web_bootcmd_value) || pa220_web_saveenv()) {
 		pa220_web_bootcmd_state = "failed";
 		printf("[web] bootcmd -> save FAILED\n");
 		return;
@@ -5159,7 +5201,7 @@ static int pa220_web_build_env_op(const char *op)
 				"setenv rejected the value");
 		}
 	}
-	if (saveenv()) {
+	if (pa220_web_saveenv()) {
 		printf("[web] env %s %s: saveenv failed\n", op,
 		       fields.ename);
 		return pa220_web_build_env_fail(
@@ -5190,7 +5232,7 @@ static int pa220_web_build_env_reset_all(void)
 					"setenv rejected the value");
 			}
 	}
-	if (saveenv()) {
+	if (pa220_web_saveenv()) {
 		printf("[web] env reset-all: saveenv failed\n");
 		return pa220_web_build_env_fail(
 			"environment could not be saved");
@@ -5255,7 +5297,7 @@ static int pa220_web_build_env_restore(void)
 		return pa220_web_build_env_fail(
 			"no editable variables imported");
 	}
-	if (saveenv()) {
+	if (pa220_web_saveenv()) {
 		printf("[web] env restore: saveenv failed\n");
 		return pa220_web_build_env_fail(
 			"environment could not be saved");
@@ -5384,7 +5426,7 @@ static int pa220_web_build_network_set(void)
 		printf("[web] network set: setenv failed\n");
 		return pa220_web_build_env_fail("setenv rejected the value");
 	}
-	if (saveenv()) {
+	if (pa220_web_saveenv()) {
 		printf("[web] network set: saveenv failed\n");
 		return pa220_web_build_env_fail("environment could not be saved");
 	}
@@ -5410,7 +5452,7 @@ static int pa220_web_build_network_reset(void)
 				"setenv rejected the value");
 		}
 	}
-	if (saveenv()) {
+	if (pa220_web_saveenv()) {
 		printf("[web] network reset: saveenv failed\n");
 		return pa220_web_build_env_fail("environment could not be saved");
 	}
@@ -6803,6 +6845,11 @@ static void pa220_web_service(u32 now)
 		 * a long RX upload -- gets the idle window. */
 		if (!pa220_web_response_ready && !pa220_web_response_closing)
 			guard_ms = PA220_WEB_IDLE_GUARD_MS;
+		/* v34c: a drain stalled by the PEER's zero window (slow PC
+		 * disk; device T0 RST an 8 GB backup at 1432 MiB) stays
+		 * alive: tcp.c probes once per second and every reply is
+		 * peer traffic, which refreshes pa220_web_progress_ms in
+		 * the RX path below. */
 		if (pa220_web_time_reached(now, pa220_web_progress_ms +
 					   guard_ms)) {
 			if (pa220_web_boot_pending) {

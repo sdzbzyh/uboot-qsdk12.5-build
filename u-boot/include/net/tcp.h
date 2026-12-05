@@ -30,6 +30,10 @@
 #define TCP_CORE_TX_CAPACITY      1460
 #define TCP_CORE_MAX_RETRIES      5
 #define TCP_CORE_RETRANSMIT_MS    1000
+/* v34c: zero-window probe interval (persist timer).  A PC whose disk
+ * stalls closes its receive window; without a probe nothing tells us
+ * it is alive, and a lost window update would stall forever. */
+#define TCP_CORE_PERSIST_MS       1000
 #define TCP_CORE_IDLE_TIMEOUT_MS  30000
 #define TCP_CORE_TIME_WAIT_MS     60000
 #define TCP_CORE_HEADER_MIN       20
@@ -109,6 +113,8 @@ struct tcp_core_connection {
 	u8 fin_received;
 	u32 retry_deadline;
 	u32 last_activity;
+	u32 persist_deadline; /* v34c: next zero-window probe */
+	u8 persist_armed;
 	u32 time_wait_deadline;
 	u8 tx_wire[TCP_CORE_WIRE_MAX];
 	/* K8 transport: reliable-send ring (burst window).  pending stays

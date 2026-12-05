@@ -395,6 +395,49 @@ static void test_32_window_update(void)
  CHECK(c.rx_wnd_update==0);
  w.count=0; CHECK(tcp_core_poll(&c,33,emit,&w)==0 && w.count==0);
 }
+/* v34c persist timer: zero peer window + nothing in flight -> one empty
+ * ACK at snd_nxt-1 per TCP_CORE_PERSIST_MS; the reply reopens the window
+ * and refreshes last_activity (so the 30 s idle abort does not fire on a
+ * live peer whose disk is slow). */
+static void test_33_zero_window_probe(void)
+{
+ struct tcp_core_connection c; struct wire w={0}; const u8 p[]="abc";
+ unsigned t;
+ connected(&c,&w);
+ CHECK(tcp_core_write(&c,p,3,30,emit,&w)==3);
+ /* The ACK for the data closes the window. */
+ CHECK(input(&c,&w,5001,1004,TCP_FLAG_ACK,0,NULL,0,40)==0);
+ CHECK(!c.pending && c.peer_window==0);
+ w.count=0;
+ CHECK(tcp_core_poll(&c,50,emit,&w)==0 && w.count==0);    /* arms */
+ CHECK(tcp_core_poll(&c,1049,emit,&w)==0 && w.count==0);
+ CHECK(tcp_core_poll(&c,1050,emit,&w)==0 && w.count==1);  /* probe */
+ CHECK(w.len==20 && w.bytes[13]==TCP_FLAG_ACK);
+ CHECK(((u32)w.bytes[4]<<24|(u32)w.bytes[5]<<16|(u32)w.bytes[6]<<8|
+        w.bytes[7])==1003);
+ CHECK(((u32)w.bytes[8]<<24|(u32)w.bytes[9]<<16|(u32)w.bytes[10]<<8|
+        w.bytes[11])==5001);
+ CHECK(!c.pending && c.snd_nxt==1004);       /* not a reliable segment */
+ CHECK(tcp_core_poll(&c,1500,emit,&w)==0 && w.count==1);
+ /* A live peer answers every probe with window 0 for a minute: no
+  * idle abort, one probe per second. */
+ for (t=2050;t<=62050;t+=1000) {
+  CHECK(tcp_core_poll(&c,t,emit,&w)==0);
+  CHECK(input(&c,&w,5001,1004,TCP_FLAG_ACK,0,NULL,0,t+1)==0);
+ }
+ CHECK(c.state==TCP_CORE_ESTABLISHED && w.count==62);
+ /* The window reopens: probing stops, writes flow again. */
+ CHECK(input(&c,&w,5001,1004,TCP_FLAG_ACK,8192,NULL,0,62100)==0);
+ CHECK(tcp_core_poll(&c,62200,emit,&w)==0 && !c.persist_armed);
+ CHECK(tcp_core_write(&c,p,3,62300,emit,&w)==3 && c.snd_nxt==1007);
+ /* A silent peer with a zero window is still aborted by the idle
+  * timeout (probes alone do not keep it alive). */
+ w.count=0;
+ connected(&c,&w);
+ c.peer_window=0;
+ for (t=1000;t<=31000;t+=500) (void)tcp_core_poll(&c,t,emit,&w);
+ CHECK(c.state==TCP_CORE_LISTEN);
+}
 
 int main(void)
 {
@@ -410,7 +453,7 @@ int main(void)
  test_25_parser_reject_body_and_te,test_26_parser_reject_trailing,
  test_27_handler_routes_and_head,test_28_handler_errors,
  test_29_tcp_link_anchor,test_30_full_mss_slots,test_31_rx_window_32k,
- test_32_window_update
+ test_32_window_update,test_33_zero_window_probe
  };
  unsigned i;
  for(i=0;i<ARRAY_SIZE(tests);i++) {
@@ -418,6 +461,6 @@ int main(void)
   tests[i]();
   printf("%02u %s\n",i+1,failures==before?"PASS":"FAIL");
  }
- printf("P5-2C HOST TESTS: %u checks, %u failures, 32 scenarios\n",checks,failures);
+ printf("P5-2C HOST TESTS: %u checks, %u failures, 33 scenarios\n",checks,failures);
  return failures?1:0;
 }

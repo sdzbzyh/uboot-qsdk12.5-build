@@ -1045,3 +1045,17 @@ v27 未单独构建，随 c82f981e 在 run 47287839435 中首次构建（固件 
   - 主机桩 `tests/host/http_lifecycle/include/mmc.h` 加上 `log2blksz` 字段（与真实 `part.h` 一致）。
 - 测试：`test_emmc.c` 新增 “挂载失败” 用例（分区报 `readable:0`、只探测一次、请求成功），EMMC 148 → 153 项；8 组全部通过，零警告。
 
+### v34c —— 根据 v34b 实机 T0–T7 的维护（2026-12-05，未构建）
+实机结果和证据：`reports/pa220/V34-evidence/RESULTS.md`。
+- **零窗口探测（`u-boot/net/tcp.c`、`include/net/tcp.h`）**：T0 下载 8 GB 备份时，在 1432 MiB 处被 `listener guard: RST sent after 4000ms idle` 断开。推断（未验证）是电脑写盘跟不上，把接收窗口降到 0：设备没东西可重传，也不发探测，4 s 后空闲保护就 RST 了；即使窗口更新丢了，也会一直卡住。
+  - 现在对端窗口为 0、又没有在途数据时，`tcp_core_poll` 每 `TCP_CORE_PERSIST_MS`（1 s）发一个 keep-alive 式的空 ACK（seq = snd_nxt-1，RFC 1122 4.2.2.17）。对端回的 ACK 带当前窗口：窗口重新打开就继续发；同时这个回包算对端流量，会刷新 web 层的 `pa220_web_progress_ms` 和 TCP 的 `last_activity`。
+  - 结果：对端还活着时，空闲保护和 30 s 空闲超时都不会触发；对端真死了，4 s 后照旧 RST。web 层没有改逻辑，只加了注释。
+  - 测试：`test_http_lifecycle.c` 新增 `test_33_zero_window_probe`，覆盖探测节奏和格式、不占用重传槽、活着的对端 60 s 不断、窗口打开后停止探测并恢复写入、沉默的对端仍被 30 s 超时断开。P5-2C 由 32 个场景增加到 33 个，共 408 项检查。
+- **串口进一步收干净**：
+  - 网页保存环境变量的 7 处 `saveenv()` 改走 `pa220_web_saveenv()`：驱动输出（`SF: Detected …`、`Erasing SPI flash...Writing to SPI flash...done`、`Valid environment: N`）用 `call_func_capture` 截下来，只在级别 2 或失败时打出。
+  - `pa220_web_uboot_flash()` 和存储快照（`net/pa220_storage_uboot.c`）的 SPI 探测同样处理；后者原来每次填充都重新探测，现在每次开机只探测一次。
+  - 注意：`pa220_web_saveenv()` 不能在另一个 `call_func_capture` 里调用，因为捕获不支持嵌套。
+- **启动管理页（`bootmgr.js`）**：T4 里 p2 `sysroot0` 有内核但没有内置 root=（多半是原厂内核）。选中这类内核时显示红字提示 `boot.noroot`（中英文都有），仍允许保存。fsdata 已重新生成。
+- 文档：测试清单 T1 的核对命令改成正确长度 `0x187608`（原来误写成第一版 v34 的 `0x187528`，导致用户算出 `022d48e1`）；T3、T4 的预期按实测改正。用户上传的证据移到 `reports/pa220/V34-evidence/`，并改成 ASCII 文件名。
+- 测试：8 组全部通过，零警告；`pa220_storage_uboot.c` 用主机桩做了 `-fsyntax-only` 检查，零警告。
+
