@@ -1,0 +1,28 @@
+source: rel/openwrt-octeon-generic-pan_pa-220-targz-sysupgrade.tar
+tar sha256: 6cc61fa5677a0960a78d8ab428c6e938912e1013e25adc1523bd9a2d7b6c1176  size: 25631408
+members: sysupgrade-pan_pa-220, sysupgrade-pan_pa-220/CONTROL, sysupgrade-pan_pa-220/kernel, sysupgrade-pan_pa-220/root
+kernel: sysupgrade-pan_pa-220/kernel  size 13123448  sha256 1f7971f490c94cba06f1303be49a41ed5844704043546cb5c09e6c27c09e0fc4
+kernel header: ELF64 big-endian, machine 8, 18 sections
+occurrences of 'mmcblk0p' in the kernel: 1
+  @0x141b .text (+0x41b, vaddr 0xffffffff8110041b)  ctx: |||||||||||||||||||||||||||||||||||||h|�||||CMDLINE:-root=/dev/mmcblk0p2 rootfstype=ext4 rootwait console=ttyS0,115200 pcie_octeon.pcie_disable=1|
+occurrences of 'root=/dev/mmcblk0p2': 1
+PATCH: kernel byte at offset 5155 (0x1423) '2' -> '3'
+PATCH: section .text (+0x423, vaddr 0xffffffff81100423)
+PATCH: original sha256 1f7971f490c94cba06f1303be49a41ed5844704043546cb5c09e6c27c09e0fc4
+PATCH: patched  sha256 72f44c0b3df99beb48d0fe5eb9eb4ee8928b55654e8a1f89addb11d2f207d528
+PATCH: remaining 'mmcblk0p2' in patched kernel: 0
+'-root=' at 0x1410
+'rootfstype=' at 0x1425, 0xc6f954
+'console=ttyS0' at 0x143e, 0x9dddb1
+root: sysupgrade-pan_pa-220/root  size 12494106  sha256 fceb39e826d3257a8fced7d725cc7565fdea336e2910cc078743b4664bcf16d8  magic 1f8b
+root files naming the eMMC partitions: 10
+  ./etc/uci-defaults/99-pa220-boot-mount: mmcblk0p2 x1
+  ./etc/uci-defaults/99-pa220-boot-mount: mmcblk0p1 x1
+  ./lib/preinit/79_move_config: mmcblk0p1 x1
+  ./lib/upgrade/platform.sh: mmcblk0p2 x2
+  ./lib/upgrade/platform.sh: mmcblk0p1 x3
+  ./lib/upgrade/platform.sh: mmcblk0p3 x1
+  ./lib/upgrade/platform.sh: PA220_ROOTDEV x5
+  ./lib/upgrade/platform.sh: PA220_BOOTDEV x3
+  ./usr/sbin/pa220-install: mmcblk0p2 x1
+  ./usr/sbin/pa220-install: mmcblk0p1 x1
