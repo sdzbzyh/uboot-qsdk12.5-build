@@ -1,0 +1,53 @@
+name: PA-220 kernel p3 inspect
+
+# Downloads an OpenWrt PA-220 release, verifies sha256sums, and records
+# where the kernel's root=/dev/mmcblk0p2 sits plus the one-byte p3 patch
+# (offset + sha256 before/after).  Only the text report is committed; no
+# binary is redistributed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: Release repository
+        default: IronDemiGod/pa220-openwrt
+      tag:
+        description: Release tag
+        default: v1.0.2-beta
+      asset:
+        description: sysupgrade tar asset name
+        default: openwrt-octeon-generic-pan_pa-220-targz-sysupgrade.tar
+
+permissions:
+  contents: write
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p rel
+          gh release download "${{ inputs.tag }}" -R "${{ inputs.repo }}" \
+            -p "${{ inputs.asset }}" -p sha256sums -D rel
+          cd rel
+          grep -F " ${{ inputs.asset }}" sha256sums | sed 's/ \*/  /' | sha256sum -c -
+      - name: Inspect
+        run: |
+          out="reports/pa220/K10/kernel-p3/${{ inputs.tag }}"
+          mkdir -p "$out"
+          python3 scripts/pa220-kernel-p3-inspect.py \
+            "rel/${{ inputs.asset }}" "$out/report.txt" "$out/patch.env"
+          cp rel/sha256sums "$out/sha256sums.txt"
+          cat "$out/report.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Commit report
+        run: |
+          git config user.name "PA-220 CI publisher"
+          git config user.email "ci@users.noreply.github.com"
+          git add reports/pa220/K10/kernel-p3
+          if git commit -m "CI: kernel p3 inspect ${{ inputs.tag }} [skip ci]"; then
+            git push origin HEAD:"$GITHUB_REF"
+          fi
