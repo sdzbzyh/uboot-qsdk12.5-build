@@ -72,8 +72,8 @@ index 562f387..9b0ddcb 100644
 +static void pa220_console_idle(void)
 +{
 +	if (pa220_maintenance_in_cli()) {
-+		pa220_maintenance_poll();
-+		udelay(1000);
++		if (!pa220_maintenance_poll())
++			udelay(1000);
 +	}
 +}
 +#endif

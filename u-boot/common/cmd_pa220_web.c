@@ -941,16 +941,28 @@ static int pa220_web_backup_parse_u64(const char *s, u64 *out);
  * writes unless the caller echoes the token the plan handed out. */
 
 /* IEEE crc32, identical semantics to pa220_image.c crc32_ieee. */
+/* v33: table-driven.  The bitwise loop cost ~8 shift/xor steps per byte
+ * and every U-Boot apply request CRCs the whole 1.5 MiB RAM image (plus
+ * pa220_image_parse() doing the same), which the v32 device log showed as
+ * ~4 s of the 14 s write outside erase/program/verify. */
 static u32 pa220_web_crc32(u32 crc, const u8 *p, u32 len)
 {
-	u32 bit;
+	static u32 table[256];
+	static u8 table_ready;
+	u32 n, bit, c;
 
-	crc ^= 0xffffffffU;
-	while (len--) {
-		crc ^= *p++;
-		for (bit = 0; bit < 8; bit++)
-			crc = (crc >> 1) ^ ((crc & 1U) ? 0xedb88320U : 0U);
+	if (!table_ready) {
+		for (n = 0; n < 256; n++) {
+			c = n;
+			for (bit = 0; bit < 8; bit++)
+				c = (c >> 1) ^ ((c & 1U) ? 0xedb88320U : 0U);
+			table[n] = c;
+		}
+		table_ready = 1;
 	}
+	crc ^= 0xffffffffU;
+	while (len--)
+		crc = table[(crc ^ *p++) & 0xffU] ^ (crc >> 8);
 	return crc ^ 0xffffffffU;
 }
 
@@ -6321,15 +6333,24 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 
 /* The background path uses a PA-220-specific no-wait receive.  This avoids
  * the driver's ordinary POW wait; it is not a proven hard latency bound. */
+/* v33: returns the number of frames taken from the queue (0 or 1; the
+ * blocking foreground path always reports 0), or -1 on an ownership
+ * mismatch. */
 static int pa220_web_poll_once(int cooperative)
 {
 	u32 now;
+	int got = 0;
 
 	WATCHDOG_RESET();
 	if (cooperative) {
-		if (!pa220_web_owner_dev || eth_get_dev() != pa220_web_owner_dev ||
-		    pa220_octeon_mgt_rx() < 0)
+		int rx;
+
+		if (!pa220_web_owner_dev || eth_get_dev() != pa220_web_owner_dev)
 			return -1;
+		rx = pa220_octeon_mgt_rx();
+		if (rx < 0)
+			return -1;
+		got = rx > 0;
 	} else {
 		eth_rx();
 	}
@@ -6341,7 +6362,7 @@ static int pa220_web_poll_once(int cooperative)
 			    tcp_ipv4_tx_emit, &pa220_web_peer);
 	pa220_web_timewait_retire(now);
 	pa220_web_service(now);
-	return 0;
+	return got;
 }
 
 /* Foreground-owned state.  Not yet safe to share with CLI or NetLoop. */
@@ -6789,18 +6810,43 @@ int pa220_maintenance_command_end(void)
 	return CMD_RET_SUCCESS;
 }
 
-void pa220_maintenance_poll(void)
+/*
+ * v33: drain the receive queue.  The CLI idle hook (patch 0009) used to take
+ * ONE frame per call and then udelay(1000) unconditionally, so the service
+ * handled at most ~1 frame per millisecond: v32 device capture showed one
+ * data segment every 0.59 ms (2 per Windows ACK) = 2.3 MB/s backup, and the
+ * same cap bounded uploads (~1.3 MB/s, one segment per ms).  Now every
+ * queued frame is serviced (bounded by PA220_WEB_POLL_BUDGET so the console
+ * still gets its tstc() check between calls), and the count is returned so
+ * the idle hook sleeps only when the queue was empty.
+ */
+#define PA220_WEB_POLL_BUDGET 64
+int pa220_maintenance_poll(void)
 {
-	if (pa220_maintenance.running && !pa220_maintenance.command_depth &&
-	    !pa220_maintenance.failed && pa220_web_poll_once(1) < 0) {
-		/* Current device/driver changed unexpectedly.  Do not halt or clear
-		 * callbacks potentially owned by somebody else.  Fail closed. */
-		pa220_maintenance.running = 0;
-		pa220_maintenance.desired = 0;
-		pa220_maintenance.failed = 1;
-		pa220_maintenance.unsafe_cleanup = 1;
-		puts("pa220 maintenance: RX ownership lost; service disabled\n");
+	int handled = 0, rc;
+
+	while (pa220_maintenance.running && !pa220_maintenance.command_depth &&
+	       !pa220_maintenance.failed) {
+		rc = pa220_web_poll_once(1);
+		if (rc < 0) {
+			/* Current device/driver changed unexpectedly.  Do not
+			 * halt or clear callbacks potentially owned by somebody
+			 * else.  Fail closed. */
+			pa220_maintenance.running = 0;
+			pa220_maintenance.desired = 0;
+			pa220_maintenance.failed = 1;
+			pa220_maintenance.unsafe_cleanup = 1;
+			puts("pa220 maintenance: RX ownership lost; "
+			     "service disabled\n");
+			break;
+		}
+		if (!rc)
+			break;
+		handled += rc;
+		if (handled >= PA220_WEB_POLL_BUDGET)
+			break;
 	}
+	return handled;
 }
 
 /* Entry is separate from the board LED hook so its existing early return and

@@ -997,3 +997,10 @@ v27 未单独构建，随 c82f981e 在 run 47287839435 中首次构建（固件 
   - 新串口汇总：`[web] uboot written: N bytes in T ms (erase E ms, write W ms, verify V ms)`（最终整窗校验通过后打印）。
   - 测试：host 假 flash 改为模拟真实驱动（sector 64 KiB、erase 0x20/4096，按 erase_size 校验对齐）；ub-8a 断言每块一次 0xD8/64 KiB 擦除且驱动字段恢复（UBOOT 106 项）。host 的 `spi_flash.h` 垫片加了 `erase_cmd`。
 - 串口输出精简：用户同意放到功能定型后统一做（默认只留关键事件 + 环境变量 `pa220_web_log` 0/1/2 开关），尚未实施。
+
+## v33 —— CLI 空闲轮询收包 + 表驱动 CRC（2026-12-05，未构建）
+- v32 实测：备份 64 MiB 28.3 s，**2,367,691 B/s**（v30 的 1.75 倍、v31 的 2.5 倍）；串口 `backup sent: … 27780 ms (2359 KiB/s; storage read 2218 ms)`；PC ACK RTT 0.09 ms；设备数据包平均间隔 0.59 ms。U-Boot 写入 `1588008 bytes in 14188 ms (erase 4585, write 3306, verify 2266)`，SF: Detected 只剩一次。
+- 根因 1（收包上限）：补丁 0009 的 `pa220_console_idle()` 每次只收**一帧**（POW no-wait），然后**无条件** `udelay(1000)` → 每毫秒最多处理一帧。备份：每个 Windows ACK（每 2 段）放出 2 段 → 0.59 ms/段 ≈ 2.4 MB/s，与实测吻合。上传同理：每毫秒一个数据段 ≈ 1.4 MB/s（历来约 1.3 MB/s）。修复：`pa220_maintenance_poll()` 循环收完队列（每次最多 64 帧，`PA220_WEB_POLL_BUDGET`），返回处理帧数；0009 改为只有队列为空时才 `udelay(1000)`。串口输入仍优先（调用方每轮先 tstc()）。`pa220_web_poll_once()` 返回收到的帧数。
+- 根因 2（U-Boot 写入的约 4 s 额外开销）：CRC32 是逐位实现（每字节 8 次移位异或），每个 apply 请求都对整个 1.5 MiB RAM 镜像算两遍（`pa220_image_parse` 一遍、“RAM image changed” 检查一遍），25 个请求。改为 256 项查表（`pa220_web_crc32`、`pa220_image.c crc32_ieee`），与 zlib 结果一致（随机 1 MB + 分段链式对比已验证）。
+- 测试：test_service_lifecycle 新增排空 / 空队列 / 预算上限用例（249 项）；8 组全部通过，gnu89 零警告；补丁 0009 对原版 main.c `git apply --check` 通过。
+- 预期（未实测）：备份和上传不再受每毫秒一帧限制；U-Boot 写入减少约 3–4 s。

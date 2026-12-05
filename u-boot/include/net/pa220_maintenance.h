@@ -24,7 +24,8 @@ int pa220_maintenance_enable(void);
 int pa220_maintenance_disable(void);
 int pa220_maintenance_command_begin(void);
 int pa220_maintenance_command_end(void);
-void pa220_maintenance_poll(void);
+/* v33: services every queued frame (bounded); returns how many. */
+int pa220_maintenance_poll(void);
 void pa220_maintenance_enter_cli(void);
 int pa220_maintenance_in_cli(void);
 /* PA-220-only OCTEON receive: one no-wait work item; negative on mismatch. */

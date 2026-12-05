@@ -40,16 +40,29 @@ static uint64_t rd64(const uint8_t *p, int le)
     uint64_t lo = le ? rd32(p, 1) : rd32(p + 4, 0);
     return (hi << 32) | lo;
 }
+/* v33: table-driven (one lookup per byte instead of eight shift/xor
+ * steps); the 1 KiB table is built on first use.  Same zlib-compatible
+ * result as the previous bitwise loop. */
 static uint32_t crc32_ieee(uint32_t crc, const uint8_t *p, uint64_t len)
 {
+    static uint32_t table[256];
+    static int table_ready;
     uint64_t i;
-    unsigned int bit;
-    crc ^= 0xffffffffU;
-    for (i = 0; i < len; i++) {
-        crc ^= p[i];
-        for (bit = 0; bit < 8; bit++)
-            crc = (crc >> 1) ^ ((crc & 1U) ? 0xedb88320U : 0U);
+    unsigned int n, bit;
+    uint32_t c;
+
+    if (!table_ready) {
+        for (n = 0; n < 256; n++) {
+            c = n;
+            for (bit = 0; bit < 8; bit++)
+                c = (c >> 1) ^ ((c & 1U) ? 0xedb88320U : 0U);
+            table[n] = c;
+        }
+        table_ready = 1;
     }
+    crc ^= 0xffffffffU;
+    for (i = 0; i < len; i++)
+        crc = table[(crc ^ p[i]) & 0xffU] ^ (crc >> 8);
     return crc ^ 0xffffffffU;
 }
 static int range_ok(uint64_t off, uint64_t len, uint64_t total)

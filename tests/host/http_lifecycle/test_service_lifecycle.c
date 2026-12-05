@@ -137,7 +137,16 @@ int eth_init(struct bd_info *b)
  return 0;
 }
 void eth_rx(void) { rx_calls++; }
-int pa220_octeon_mgt_rx(void) { rx_calls++; return 0; }
+/* v33: rx_queue frames are "received" before the queue reports empty;
+ * rx_flood makes every call report a frame (budget test). */
+static int rx_queue, rx_flood;
+int pa220_octeon_mgt_rx(void)
+{
+ rx_calls++;
+ if (rx_flood) return 60;
+ if (rx_queue > 0) { rx_queue--; return 60; }
+ return 0;
+}
 u32 get_timer(u32 base) { (void)base; return 100; }
 int ctrlc(void)
 {
@@ -224,6 +233,17 @@ static void test_maintenance_controller(void)
  CHECK(pa220_maintenance_status()==PA220_MAINTENANCE_RUNNING);
  before=rx_calls; pa220_maintenance_poll();
  CHECK(rx_calls==before+1);
+ /* v33: queued frames are drained in one idle call (and counted, so the
+  * CLI hook skips its 1 ms sleep); an empty queue returns 0; a flood is
+  * bounded by the per-call budget. */
+ rx_queue=5; before=rx_calls;
+ CHECK(pa220_maintenance_poll()==5 && rx_calls==before+6 && !rx_queue);
+ before=rx_calls;
+ CHECK(pa220_maintenance_poll()==0 && rx_calls==before+1);
+ rx_flood=1; before=rx_calls;
+ CHECK(pa220_maintenance_poll()==PA220_WEB_POLL_BUDGET &&
+       rx_calls==before+PA220_WEB_POLL_BUDGET);
+ rx_flood=0;
  old_init=init_calls;
  CHECK(pa220_maintenance_enable()==CMD_RET_SUCCESS && init_calls==old_init);
  CHECK(pa220_maintenance_command_begin()==CMD_RET_SUCCESS);
