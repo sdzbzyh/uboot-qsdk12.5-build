@@ -5,7 +5,14 @@ name: PA-220 kernel p3 inspect
 # (offset + sha256 before/after).  Only the text report is committed; no
 # binary is redistributed.
 
+# workflow_dispatch only works once this file is on the default branch;
+# a push touching this file or the script runs it with the defaults.
 on:
+  push:
+    branches: ['arena/**']
+    paths:
+      - .github/workflows/pa220-kernel-p3-inspect.yml
+      - scripts/pa220-kernel-p3-inspect.py
   workflow_dispatch:
     inputs:
       repo:
@@ -17,6 +24,11 @@ on:
       asset:
         description: sysupgrade tar asset name
         default: openwrt-octeon-generic-pan_pa-220-targz-sysupgrade.tar
+
+env:
+  REL_REPO: ${{ inputs.repo || 'IronDemiGod/pa220-openwrt' }}
+  REL_TAG: ${{ inputs.tag || 'v1.0.2-beta' }}
+  REL_ASSET: ${{ inputs.asset || 'openwrt-octeon-generic-pan_pa-220-targz-sysupgrade.tar' }}
 
 permissions:
   contents: write
@@ -31,16 +43,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p rel
-          gh release download "${{ inputs.tag }}" -R "${{ inputs.repo }}" \
-            -p "${{ inputs.asset }}" -p sha256sums -D rel
+          gh release download "$REL_TAG" -R "$REL_REPO" \
+            -p "$REL_ASSET" -p sha256sums -D rel
           cd rel
-          grep -F " ${{ inputs.asset }}" sha256sums | sed 's/ \*/  /' | sha256sum -c -
+          awk -v a="$REL_ASSET" '{n=$2; sub(/^\*/,"",n)} n==a {print $1"  "n}' sha256sums > want.sha
+          test -s want.sha && sha256sum -c want.sha
       - name: Inspect
         run: |
-          out="reports/pa220/K10/kernel-p3/${{ inputs.tag }}"
+          out="reports/pa220/K10/kernel-p3/$REL_TAG"
           mkdir -p "$out"
           python3 scripts/pa220-kernel-p3-inspect.py \
-            "rel/${{ inputs.asset }}" "$out/report.txt" "$out/patch.env"
+            "rel/$REL_ASSET" "$out/report.txt" "$out/patch.env"
           cp rel/sha256sums "$out/sha256sums.txt"
           cat "$out/report.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Commit report
@@ -48,6 +61,6 @@ jobs:
           git config user.name "PA-220 CI publisher"
           git config user.email "ci@users.noreply.github.com"
           git add reports/pa220/K10/kernel-p3
-          if git commit -m "CI: kernel p3 inspect ${{ inputs.tag }} [skip ci]"; then
-            git push origin HEAD:"$GITHUB_REF"
+          if git commit -m "CI: kernel p3 inspect $REL_TAG [skip ci]"; then
+            git pull --rebase -q origin "${GITHUB_REF#refs/heads/}" && git push origin HEAD:"$GITHUB_REF"
           fi
