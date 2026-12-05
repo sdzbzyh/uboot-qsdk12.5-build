@@ -423,12 +423,17 @@ extern int (*pa220_host_ext_read)(u32 part, const char *path, u8 *buf,
 extern int pa220_host_boot_load(u32 part, const char *file, u8 *buf, u32 cap);
 static u8 fx_kernel[8192];
 static u8 fx_has_bak;
+static u8 fx_mount_fail;   /* v34 fix: device "Failed to mount ext2" */
+static u32 fx_ext_calls;
 static int fx_ext_read(u32 part, const char *path, u8 *buf, u32 cap)
 {
  u32 n = sizeof(fx_kernel);
 
+ fx_ext_calls++;
  if (part != 3)
   return -1;
+ if (fx_mount_fail)
+  return -2;
  if (strcmp(path, "/boot/vmlinux.oct3-mp") &&
      (!fx_has_bak || strcmp(path, "/boot/vmlinux.oct3-mp.bak")))
   return -1;
@@ -940,6 +945,20 @@ int main(void)
   fx_build_kernel(1);                            /* ambiguous: no patch */
   MCC(pa220_host_boot_load(3, NULL, kbuf, sizeof(kbuf)) == 8192);
   MCC(kbuf[0x141b + 27] == '2' && kbuf[0x1a00 + 27] == '2');
+
+  /* v34 fix: an ext partition the driver cannot mount is reported
+   * unreadable, probed once (not once per kernel path + .bak), and the
+   * request still succeeds. */
+  fx_mount_fail = 1;
+  fx_ext_calls = 0;
+  mc_set_wire("GET /api/systems HTTP/1.1\r\nHost: h\r\n\r\n", NULL, 0);
+  if (mc_exchange("v34-systems-mount-fail")) return 1;
+  MCC(mc_contains("\"status\":\"success\""));
+  MCC(mc_json_balanced());
+  MCC(mc_contains("\"index\":3,\"label\":\"part3\""));
+  MCC(mc_contains("\"fs\":\"ext4\",\"readable\":0,\"kernel\":\"\""));
+  MCC(fx_ext_calls == 1);
+  fx_mount_fail = 0;
 
   /* A1: with the superblock gone p3 shows the raw 96 KiB ELF the
    * overwrite plan would write (written by the earlier single-chunk

@@ -1033,3 +1033,15 @@ v27 未单独构建，随 c82f981e 在 run 47287839435 中首次构建（固件 
 - 模拟器：p3 写入卷标 openwrt 的 ext4 超级块，`emu_ext_read` 伪造内核（`EMU_KERNEL_ROOT` 控制 root 分区号），可走通启动管理页。
 - 测试：test_emmc v34 段（systems / boot plan / apply / fs_present / 擦除对齐，148 项）、test_fsdata 启动页（77 项）、test_webenv we-15（`pa220_web_log` 可编辑 + 级别解析，122 项）。8 组全部通过，gnu89 零警告。
 - 未上机：全部 v34 内容（见清单 D）。
+
+### v34b 修复 —— 启动管理页 “Failed to fetch” / “Failed to mount ext2 filesystem...”（2026-12-05，未构建）
+- 现象（v34 实机，T4）：`/boot.html` 显示 “Scanning partitions…” 之后变成 “失败：TypeError: Failed to fetch”，串口打出 `Failed to mount ext2 filesystem...`。
+- 原因 1（主因，读源码确认，未上机验证）：ext4 驱动按 `dev_desc->log2blksz` 换算扇区（`fs/ext4/dev.c` `ext4_read_superblock`：`sect = 1024 >> log2blksz`），这个字段只由 `get_device_and_partition()`（即命令行 `ext*load`/`ext*ls`）设置，Octeon MMC 驱动从不设置。网页会话里没先跑过 ext 命令时它是 0：超级块从分区第 1024 扇区读（挂载失败），`ext4fs_devread` 按字节数当扇区数读，1024 字节的缓冲区被写入 1024 个扇区（越界，破坏内存，HTTP 连接随之断掉）。`pa220boot` 走同一条读路径，开机时一样会失败。
+- 原因 2：Octeon `mmc_init()` 没有“已初始化”短路，每次调用都完整重新初始化卡片，`mmc_get_dev()` 里还会再调一次。v34 每读一次扇区都要做两次，扫描很慢。
+- 修复（`cmd_pa220_web.c`）：
+  - `pa220_web_mmc_dev()` 移到存储扫描前，开机后只初始化一次并缓存块设备（和存储快照、备份流一样），每次返回前设 `log2blksz = 9`。存储扫描、分区名、备份源都改用它。
+  - `pa220_web_ext_read()` 挂载失败返回 -2；扫描遇到 -2 就把该分区标成 `readable:0`，不再试其他内核路径和 `.bak`，请求照常成功。
+  - 系统扫描放进 `call_func_capture()` 运行：驱动打印的挂载失败信息不再刷串口（等级 2 才会打出来）；等级 1 打 `[web] systems scan: N partitions in T ms`。
+  - 主机桩 `tests/host/http_lifecycle/include/mmc.h` 加上 `log2blksz` 字段（与真实 `part.h` 一致）。
+- 测试：`test_emmc.c` 新增 “挂载失败” 用例（分区报 `readable:0`、只探测一次、请求成功），EMMC 148 → 153 项；8 组全部通过，零警告。
+

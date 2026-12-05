@@ -21,6 +21,7 @@ struct block_dev_desc {
 	int dev;
 	unsigned char type;
 	unsigned int blksz;
+	int log2blksz; /* v34 fix: real part.h field, see pa220_web_mmc_dev */
 	lbaint_t lba;
 	unsigned long (*block_read)(int dev, unsigned long start,
 				    lbaint_t blkcnt, void *buffer);

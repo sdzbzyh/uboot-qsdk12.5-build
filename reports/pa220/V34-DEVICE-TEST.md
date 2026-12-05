@@ -1,5 +1,7 @@
 # PA-220 v34 实机测试清单（收尾 D 项）
 
+> **注意（2026-12-05）**：下面这个 v34 固件（`150b9aad…`）的启动管理页扫描有 bug（T4 “Failed to fetch”，`pa220boot` 也受影响），已在 v34b 修复，等待构建。v34b 构建后这里的固件信息会更新，测试步骤不变。
+
 - 固件：`artifacts/pa220/builds/latest/u-boot-octeon_pa220.bin`
   - sha256 `150b9aad49f2ff9f4421277d69a097f579540dd7fe835eb2c66bd7c26ee27618`
   - 1,602,856 B（0x187528），crc32 `185bc3dd`，SPI 窗口余量 494,296 B

@@ -527,17 +527,37 @@ static int pa220_web_mmc_read_sector(void *ctx, uint64_t lba,
 	       0 : -1;
 }
 
+/* v34 fix: the eMMC block device, initialised ONCE.  The Octeon driver's
+ * mmc_init() has no has_init shortcut -- every call is a full card
+ * re-initialisation (CMD0/CMD1 ... EXT_CSD, partition re-read), and
+ * mmc_get_dev() calls it again.  The v34 systems scan called this per
+ * sector read / per file probe and ran far past the 4 s listener guard
+ * (device: "Failed to fetch").  Same once-per-boot binding as the storage
+ * snapshot (net/pa220_storage_uboot.c) and the backup stream.
+ * log2blksz is only filled in by get_device_and_partition() (ext4load
+ * and friends); the ext4 driver shifts by it, and with 0 it read the
+ * superblock from sector 1024 ("Failed to mount ext2 filesystem..."). */
+static block_dev_desc_t *pa220_web_mmc_bound;
+
+static block_dev_desc_t *pa220_web_mmc_dev(void)
+{
+	if (!pa220_web_mmc_bound) {
+		block_dev_desc_t *d = mmc_get_dev(0); /* runs mmc_init once */
+
+		if (d && d->type != DEV_TYPE_UNKNOWN && d->blksz == 512)
+			pa220_web_mmc_bound = d;
+	}
+	if (pa220_web_mmc_bound)
+		pa220_web_mmc_bound->log2blksz = 9;
+	return pa220_web_mmc_bound;
+}
+
 static int pa220_web_storage_scan(struct pa220_partition_table *out)
 {
 	struct pa220_web_mmc_reader reader;
-	struct mmc *mmc;
-	block_dev_desc_t *desc;
+	block_dev_desc_t *desc = pa220_web_mmc_dev();
 
-	mmc = find_mmc_device(0);
-	if (!mmc || mmc_init(mmc))
-		return -1;
-	desc = mmc_get_dev(0);
-	if (!desc || desc->type == DEV_TYPE_UNKNOWN || desc->blksz != 512)
+	if (!desc)
 		return -1;
 	reader.desc = desc;
 	return pa220_partition_scan(pa220_web_mmc_read_sector, &reader,
@@ -551,7 +571,7 @@ static void pa220_web_storage_names(const struct pa220_partition_table *t,
 {
 	struct pa220_web_mmc_reader reader;
 
-	reader.desc = mmc_get_dev(0);
+	reader.desc = pa220_web_mmc_dev();
 	pa220_partition_names(pa220_web_mmc_read_sector, &reader, t, names,
 			      PA220_PART_MAX);
 }
@@ -1379,14 +1399,7 @@ static int pa220_web_build_uboot_apply(void)
  * call CRC-checks the whole written region.  The first device-side run
  * stays under the DECISIONS.md:274 per-item authorisation protocol. */
 #ifndef PA220_WEB_HOST_TEST
-static block_dev_desc_t *pa220_web_mmc_dev(void)
-{
-	struct mmc *m = find_mmc_device(0);
-
-	if (m && !mmc_init(m))
-		return mmc_get_dev(0);
-	return NULL;
-}
+/* pa220_web_mmc_dev() (device) is defined with the storage scan above. */
 #else
 extern struct block_dev_desc *pa220_host_mmc_dev(void);
 static struct block_dev_desc *pa220_web_mmc_dev(void)
@@ -1694,7 +1707,7 @@ static int pa220_web_ext_read(u32 part, const char *path, u8 *buf, u32 cap)
 	ext4fs_set_blk_dev(d, &info);
 	if (!ext4fs_mount(info.size)) {
 		ext4fs_close();
-		return -1;
+		return -2; /* not mountable: the scan stops probing it */
 	}
 	len = ext4fs_open(path);
 	if (len >= 0 && cap)
@@ -1715,7 +1728,7 @@ static int pa220_web_ext_read(u32 part, const char *path, u8 *buf, u32 cap)
 #endif
 
 /* A1: scan every partition (see the block comment above). */
-static int pa220_web_sys_scan(void)
+static int pa220_web_sys_scan_run(void *arg)
 {
 	static struct pa220_partition_table t;
 	u8 *buf = pa220_web_sys_buf.b;
@@ -1757,6 +1770,10 @@ static int pa220_web_sys_scan(void)
 				n = pa220_web_ext_read(p->index,
 						       pa220_web_kernel_paths[k],
 						       buf, PA220_WEB_SYS_PROBE);
+				if (n == -2) {
+					e->readable = 0;
+					break;
+				}
 				if (n <= 0)
 					continue;
 				e->kernel = (u8)(k + 1u);
@@ -1768,7 +1785,27 @@ static int pa220_web_sys_scan(void)
 		}
 		pa220_web_sys_count = i + 1u;
 	}
+	(void)arg;
 	return 0;
+}
+
+/* The ext driver prints on every partition it cannot mount; keep that
+ * off the console (level 2 shows it) and time the scan (level 1). */
+static int pa220_web_sys_scan(void)
+{
+	static char noise[512];
+	size_t len = 0;
+	u32 t0 = (u32)get_timer(0);
+	int rc;
+
+	rc = call_func_capture(pa220_web_sys_scan_run, NULL, noise,
+			       sizeof(noise), &len);
+	pa220_web_logf(1, "[web] systems scan: %u partitions in %u ms\n",
+		       pa220_web_sys_count, (u32)get_timer(0) - t0);
+	if (len)
+		pa220_web_logf(2, "[web] systems scan driver output:\n%s%s",
+			       noise, noise[len - 1] == '\n' ? "" : "\n");
+	return rc;
 }
 
 static const struct pa220_web_sysent *pa220_web_sys_find(u32 index)
@@ -4279,12 +4316,8 @@ static int pa220_web_build_backup_response(void)
 	 * service-loop segments. */
 	if (source == 0 && !pa220_web_backup_flash)
 		pa220_web_backup_flash = pa220_web_uboot_flash(); /* v32 */
-	if (source == 1 && !pa220_web_backup_desc) {
-		struct mmc *mmc = find_mmc_device(0);
-
-		if (mmc && !mmc_init(mmc))
-			pa220_web_backup_desc = mmc_get_dev(0);
-	}
+	if (source == 1 && !pa220_web_backup_desc)
+		pa220_web_backup_desc = pa220_web_mmc_dev();
 	if (source == 0 && !pa220_web_backup_flash)
 		return pa220_web_build_error_response();
 	if (source == 1 && !pa220_web_backup_desc)
