@@ -968,3 +968,6 @@ v27 未单独构建，随 c82f981e 在 run 47287839435 中首次构建（固件 
 1. 后端：`/restore/plan`、`/restore/segment`、`/restore/zero`（16 MiB 原始段，CRC32，按 group 擦除，512 KiB 块写入 + 回读，全零块跳过，第 0 段最后、LBA 0 最后，续传，GPT→MBR 清尾）。表单新增 `length` 字段。
 2. 页面：`backup.html` 新卡片 + `restore.js`（新资产，fsdata 已重新生成）；main.js 未改。
 3. 测试：`test_restore.c`（RESTORE 37/0，已入 `run.sh`）；`audit/restore.js`（中英文：中断 + 续传 + 盘上 CRC 一致）；模拟器新增调试路由 `GET /__emu/mmc-crc`（只存在于模拟器）。8 组测试全部通过，gnu89 零警告。
+
+**v30 构建（用户 2026-12-05 同意）**：CI run 47463718481 构建 `6d58def9` 成功，发布提交 `ba7e94e5`。PRODUCT BIN sha256 `d62c55d08289a0c2f0fee57b713d01b63f2d1724e206153836d9b971439d1c68`，1,575,912 B（0x180BE8），hcrc 0xc600b52f / dcrc 0xeaf95bdf，stage2 五门全过；BIN 内含 `/restore/plan`、`RESTORE-%08x`、`too_large` 字符串。比 v29 增加 14,336 B；超过旧窗口 0x180000 共 3,048 B，新窗口 0x200000 余 521,240 B。
+烧录注意：设备上的 v28c 后端不检查窗口（按镜像长度逐个 64 KiB 擦除 / 写入，代码核对 714082f2），从 v28c 的 U-Boot 页刷 v30 会写到 0x3E0000，[0x3D0000, 0x3E0000) 在两份 SPI dump 中为 0xFF；设备上未验证。kermit 救援命令见 HANDOVER §9（`sf erase 0x250000 0x200000`）。
