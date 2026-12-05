@@ -227,7 +227,9 @@ static int tcp_emit(struct tcp_core_connection *c, u8 flags, u32 seq,
 	tcp_put_be32(p + 8, ack);
 	p[12] = (u8)((hlen / 4) << 4);
 	p[13] = flags;
-	tcp_put_be16(p + 14, tcp_rx_window(c));
+	c->rx_wnd_adv = tcp_rx_window(c);
+	c->rx_wnd_update = 0;
+	tcp_put_be16(p + 14, c->rx_wnd_adv);
 	if (syn_options) {
 		p[20] = 2;
 		p[21] = 4;
@@ -306,7 +308,7 @@ static int tcp_send_reliable(struct tcp_core_connection *c, u8 flags,
 	slot = c->inflight_tail;
 	c->inflight_seq[slot] = seq;
 	c->inflight_flags[slot] = flags;
-	c->inflight_len[slot] = (u8)len;
+	c->inflight_len[slot] = len;
 	if (len)
 		memcpy(c->inflight_data[slot], data, len);
 	c->inflight_tail = (u8)((slot + 1) % TCP_CORE_INFLIGHT_MAX);
@@ -351,8 +353,8 @@ static void tcp_ack_pending(struct tcp_core_connection *c, u32 ack)
 			memmove(c->inflight_data[head],
 				c->inflight_data[head] + advance,
 				c->inflight_len[head] - advance);
-			c->inflight_len[head] = (u8)(c->inflight_len[head] -
-						     advance);
+			c->inflight_len[head] = (u16)(c->inflight_len[head] -
+						      advance);
 			c->inflight_seq[head] = ack;
 			c->retries = 0;
 		}
@@ -547,8 +549,18 @@ int tcp_core_input(struct tcp_core_connection *c,
 		accepted = v.payload_len;
 		if (accepted > free_space)
 			return tcp_send_ack(c, emit, arg);
-	if (accepted) {
-			memcpy(c->rx_data + c->rx_len, v.payload, accepted);
+		if (accepted) {
+			/* Compact the consumed prefix only when the tail
+			 * lacks room (the reader normally empties the buffer
+			 * every service tick, resetting rx_head to 0). */
+			if (c->rx_head + c->rx_len + accepted >
+			    TCP_CORE_RX_CAPACITY) {
+				memmove(c->rx_data, c->rx_data + c->rx_head,
+					c->rx_len);
+				c->rx_head = 0;
+			}
+			memcpy(c->rx_data + c->rx_head + c->rx_len,
+			       v.payload, accepted);
 			c->rx_len += accepted;
 			c->rcv_nxt += accepted;
 		}
@@ -591,6 +603,14 @@ int tcp_core_poll(struct tcp_core_connection *c, u32 now,
 		tcp_abort_connection(c);
 		return 1;
 	}
+	/* R stage: the reader freed a large part of a window the peer last
+	 * saw as small -- tell it now instead of waiting for its next
+	 * segment (or zero-window probe). */
+	if (c->rx_wnd_update &&
+	    (c->state == TCP_CORE_ESTABLISHED ||
+	     c->state == TCP_CORE_FIN_WAIT_1 ||
+	     c->state == TCP_CORE_FIN_WAIT_2))
+		(void)tcp_send_ack(c, emit, arg);
 	if (!c->inflight_count ||
 	    !tcp_time_reached(now, c->retry_deadline))
 		return 0;
@@ -638,9 +658,16 @@ int tcp_core_read(struct tcp_core_connection *c, u8 *dst, u16 capacity)
 		return -1;
 	count = c->rx_len < capacity ? c->rx_len : capacity;
 	if (count) {
-		memcpy(dst, c->rx_data, count);
-		memmove(c->rx_data, c->rx_data + count, c->rx_len - count);
-		c->rx_len -= count;
+		memcpy(dst, c->rx_data + c->rx_head, count);
+		c->rx_head = (u16)(c->rx_head + count);
+		c->rx_len = (u16)(c->rx_len - count);
+		if (!c->rx_len)
+			c->rx_head = 0;
+		/* Receiver-side SWS rule: update once a quarter of the
+		 * buffer opened up beyond what the peer was told. */
+		if (tcp_rx_window(c) >= c->rx_wnd_adv +
+		    TCP_CORE_RX_CAPACITY / 4)
+			c->rx_wnd_update = 1;
 	}
 	return count;
 }

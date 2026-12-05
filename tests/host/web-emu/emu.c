@@ -250,7 +250,7 @@ void http_handler_storage_fill(struct http_handler_storage *st)
 		{ "stage1.5", 0x001d80ULL, 0x00e280ULL },
 		{ "stage2", 0x010000ULL, 0x05f428ULL },
 		{ "uboot-oem", 0x100000ULL, 0x1400c8ULL },
-		{ "custom", 0x250000ULL, 0x180000ULL },
+		{ "custom", 0x250000ULL, 0x200000ULL },
 		{ "env", 0xe00000ULL, 0x002000ULL },
 	};
 	u32 i;

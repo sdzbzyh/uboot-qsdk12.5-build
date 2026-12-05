@@ -25,6 +25,7 @@
 
 ## 工程规则（现行）
 - 后端只改 `u-boot/common/cmd_pa220_web.c`。构建时它会被直接复制，覆盖补丁结果，因此补丁 0018 是多余的。
+  - 例外（用户 2026-12-04 授权，R 阶段读写速度优化）：可以改 `u-boot/include/net/tcp.h`、`u-boot/net/tcp.c`（TCP 核心，`build-pa220.sh` 也会直接复制）和 `u-boot/net/pa220_storage_uboot.c`（SPI 布局表）。改 TCP 核心必须同时补 `tests/host/http_lifecycle/test_http_lifecycle.c` 的单元测试。
 - C89/GNU89，GCC 零警告（隐式声明视为错误）。串口插桩每个事件一行，以 `[web]` 为前缀。
 - 改页面资源（`assets/pa220-fsdata/`）后必须重新生成 pa220_fsdata.c。
 - `main.js` 是 uBootKit 原版前端，除了让侧边栏与原版对齐，不做修改。它的 `appInit` 会用 `body.innerHTML` 重绘页面，页面里的静态面板必须能在活的 DOM 中重建（参考 ensureApplyPanel）。

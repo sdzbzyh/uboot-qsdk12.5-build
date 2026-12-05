@@ -42,7 +42,7 @@ static const struct http_handler_partition pa220_spi_layout[] = {
 	{ "stage1.5",  0x001d80ULL, 0x00e280ULL },
 	{ "stage2",    0x010000ULL, 0x05f428ULL },
 	{ "uboot-oem", 0x100000ULL, 0x1400c8ULL },
-	{ "custom",    0x250000ULL, 0x180000ULL },
+	{ "custom",    0x250000ULL, 0x200000ULL }, /* v29b window */
 	{ "env",       0xe00000ULL, 0x002000ULL },
 };
 #define PA220_SPI_LAYOUT_ROWS \

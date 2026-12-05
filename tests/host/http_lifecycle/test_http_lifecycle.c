@@ -300,6 +300,102 @@ static void test_29_tcp_link_anchor(void)
  CHECK(tcp_core_link_anchor()!=NULL);
 }
 
+/* R stage: a browser peer offering MSS 1460. */
+static void connected_1460(struct tcp_core_connection *c, struct wire *w)
+{
+ u8 syn[24];
+ CHECK(tcp_core_listen(c, local_ip, 80, 1000)==0);
+ memset(syn,0,sizeof(syn));
+ put16(syn,49152); put16(syn+2,80); put32(syn+4,5000);
+ syn[12]=0x60; syn[13]=TCP_FLAG_SYN; put16(syn+14,65535);
+ syn[20]=2; syn[21]=4; put16(syn+22,1460);
+ put16(syn+16, tcp_checksum_ipv4(peer_ip, local_ip, syn, 24));
+ CHECK(tcp_core_input(c,peer_ip,local_ip,syn,24,10,emit,w)==1);
+ CHECK(c->peer_mss==1460);
+ CHECK(input(c,w,5001,1001,TCP_FLAG_ACK,65535,NULL,0,20)==1);
+ CHECK(c->state==TCP_CORE_ESTABLISHED);
+}
+/* R stage fix: inflight_len was u8, so a 1460-byte slot read back as 180 and
+ * one ACK released several unacknowledged slots (no retransmit). */
+static void test_30_full_mss_slots(void)
+{
+ struct tcp_core_connection c; struct wire w={0};
+ static u8 p[3*1460];
+ u16 i;
+ connected_1460(&c,&w);
+ for (i=0;i<sizeof(p);i++) p[i]=(u8)(i*7);
+ CHECK(tcp_core_write(&c,p,sizeof(p),30,emit,&w)==(int)sizeof(p));
+ CHECK(c.inflight_count==3 && c.inflight_len[c.inflight_head]==1460);
+ /* ACK of the first segment releases exactly one slot. */
+ CHECK(input(&c,&w,5001,1001+1460,TCP_FLAG_ACK,65535,NULL,0,40)==0);
+ CHECK(c.inflight_count==2 && c.pending && c.snd_una==1001+1460);
+ /* The retransmit re-emits both remaining full segments. */
+ w.count=0;
+ CHECK(tcp_core_poll(&c,30+TCP_CORE_RETRANSMIT_MS,emit,&w)==1);
+ CHECK(w.count==2 && w.len==20+1460);
+ CHECK(!memcmp(w.bytes+20,p+2*1460,1460));
+ /* Partial ACK inside a full slot shrinks it correctly. */
+ CHECK(input(&c,&w,5001,1001+1460+1000,TCP_FLAG_ACK,65535,NULL,0,50)==0);
+ CHECK(c.inflight_count==2 && c.inflight_len[c.inflight_head]==460);
+ CHECK(input(&c,&w,5001,1001+3*1460,TCP_FLAG_ACK,65535,NULL,0,60)==0);
+ CHECK(!c.pending && c.inflight_count==0);
+}
+/* R stage: 32 KiB receive window, no per-read memmove, lazy compaction. */
+static void test_31_rx_window_32k(void)
+{
+ struct tcp_core_connection c; struct wire w={0};
+ static u8 seg[1460]; u8 out[1460];
+ u32 seq=5001; unsigned i;
+ connected_1460(&c,&w);
+ CHECK(TCP_CORE_RX_CAPACITY==32768);
+ /* The handshake ACK advertised the full buffer. */
+ CHECK(c.rx_wnd_adv==32768);
+ for (i=0;i<20;i++) {
+  memset(seg,(int)i,sizeof(seg));
+  CHECK(input(&c,&w,seq,1001,TCP_FLAG_ACK,65535,seg,1460,30)==0);
+  seq+=1460;
+ }
+ CHECK(c.rx_len==20*1460 && c.rcv_nxt==seq);
+ /* The last ACK carried the remaining window. */
+ CHECK(((w.bytes[14]<<8)|w.bytes[15])==32768-20*1460);
+ /* Reading advances the head without moving data. */
+ CHECK(tcp_core_read(&c,out,1460)==1460 && out[0]==0 && c.rx_head==1460);
+ CHECK(tcp_core_read(&c,out,1460)==1460 && out[0]==1 && c.rx_head==2*1460);
+ /* Tail room is short: the next segment compacts first. */
+ memset(seg,0x77,sizeof(seg));
+ for (i=0;i<4;i++) {
+  CHECK(input(&c,&w,seq,1001,TCP_FLAG_ACK,65535,seg,1460,31)==0);
+  seq+=1460;
+ }
+ CHECK(c.rx_len==22*1460 && c.rx_head==0);
+ CHECK(tcp_core_read(&c,out,1460)==1460 && out[0]==2);
+ /* Drain: the head resets once the buffer is empty. */
+ while (tcp_core_read(&c,out,sizeof(out))>0) ;
+ CHECK(c.rx_len==0 && c.rx_head==0);
+}
+/* R stage: window update after the reader drains a small window. */
+static void test_32_window_update(void)
+{
+ struct tcp_core_connection c; struct wire w={0};
+ static u8 seg[1460]; u8 out[1460];
+ u32 seq=5001; unsigned i;
+ connected_1460(&c,&w);
+ for (i=0;i<21;i++) {
+  CHECK(input(&c,&w,seq,1001,TCP_FLAG_ACK,65535,seg,1460,30)==0);
+  seq+=1460;
+ }
+ CHECK(c.rx_wnd_adv==32768-21*1460);
+ /* Nothing freed yet: poll stays silent. */
+ w.count=0; CHECK(tcp_core_poll(&c,31,emit,&w)==0 && w.count==0);
+ for (i=0;i<6;i++) CHECK(tcp_core_read(&c,out,1460)==1460);
+ CHECK(c.rx_wnd_update==1);
+ CHECK(tcp_core_poll(&c,32,emit,&w)==0 && w.count==1);
+ CHECK(w.bytes[13]==TCP_FLAG_ACK &&
+       ((w.bytes[14]<<8)|w.bytes[15])==32768-15*1460);
+ CHECK(c.rx_wnd_update==0);
+ w.count=0; CHECK(tcp_core_poll(&c,33,emit,&w)==0 && w.count==0);
+}
+
 int main(void)
 {
  void (*tests[])(void)={
@@ -313,7 +409,8 @@ int main(void)
  test_22_sequence_wrap_helpers,test_23_parser_fragmented,test_24_parser_bad_crlf,
  test_25_parser_reject_body_and_te,test_26_parser_reject_trailing,
  test_27_handler_routes_and_head,test_28_handler_errors,
- test_29_tcp_link_anchor
+ test_29_tcp_link_anchor,test_30_full_mss_slots,test_31_rx_window_32k,
+ test_32_window_update
  };
  unsigned i;
  for(i=0;i<ARRAY_SIZE(tests);i++) {
@@ -321,6 +418,6 @@ int main(void)
   tests[i]();
   printf("%02u %s\n",i+1,failures==before?"PASS":"FAIL");
  }
- printf("P5-2C HOST TESTS: %u checks, %u failures, 29 scenarios\n",checks,failures);
+ printf("P5-2C HOST TESTS: %u checks, %u failures, 32 scenarios\n",checks,failures);
  return failures?1:0;
 }

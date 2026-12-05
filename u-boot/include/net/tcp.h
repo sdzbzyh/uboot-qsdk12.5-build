@@ -21,7 +21,12 @@
  * KiB of send state per connection; defeats the browser delayed-ACK
  * floor that capped device->browser transfers at ~13 KiB/s. */
 #define TCP_CORE_INFLIGHT_MAX     8
-#define TCP_CORE_RX_CAPACITY      4096
+/* R stage (2026-12-04): the RX window bounded browser->device uploads.  The
+ * ACK leaves before the service loop consumes the payload, so a 4 KiB buffer
+ * advertised ~2.6 KiB: one or two segments per round trip (~1.3 MB/s on the
+ * device).  32 KiB keeps ~22 full segments in flight.  u16 window, no
+ * scaling needed. */
+#define TCP_CORE_RX_CAPACITY      32768
 #define TCP_CORE_TX_CAPACITY      1460
 #define TCP_CORE_MAX_RETRIES      5
 #define TCP_CORE_RETRANSMIT_MS    1000
@@ -91,7 +96,10 @@ struct tcp_core_connection {
 	u32 rcv_nxt;
 	u16 peer_window;
 	u16 peer_mss;
-	u16 rx_len;
+	u16 rx_len;  /* bytes buffered, starting at rx_head */
+	u16 rx_head; /* R stage: consumed prefix; compacted lazily on input */
+	u16 rx_wnd_adv; /* R stage: window carried by the last emitted segment */
+	u8 rx_wnd_update; /* R stage: send a window update on the next poll */
 	u8 rx_data[TCP_CORE_RX_CAPACITY];
 	u16 tx_len;
 	u8 tx_data[TCP_CORE_TX_CAPACITY];
@@ -106,7 +114,10 @@ struct tcp_core_connection {
 	/* K8 transport: reliable-send ring (burst window).  pending stays
 	 * 1 while any slot is outstanding, preserving the single-connection
 	 * close/retransmit semantics the upper layers rely on. */
-	u8 inflight_len[TCP_CORE_INFLIGHT_MAX];
+	/* R stage fix: was u8 -- a 1460-byte segment was recorded as 180, so
+	 * one cumulative ACK released several unacknowledged slots and a lost
+	 * segment was never retransmitted (stall until the idle timeout). */
+	u16 inflight_len[TCP_CORE_INFLIGHT_MAX];
 	u8 inflight_flags[TCP_CORE_INFLIGHT_MAX];
 	u32 inflight_seq[TCP_CORE_INFLIGHT_MAX];
 	u8 inflight_data[TCP_CORE_INFLIGHT_MAX][TCP_CORE_TX_CAPACITY];
