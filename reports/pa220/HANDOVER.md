@@ -12,7 +12,11 @@
 
 当前状态见 reports/pa220/K8/ 下最新的 RESUME 接续文档
 
-**v28c 时点速览（2026-12-04）**：
+**v34 时点速览（2026-12-05）**：
+- 设备运行 v33；出厂分区表未动；p3 是 OpenWrt ext4 根文件系统（`scripts/pa220-install-p3` 安装，内核 `p3:/boot/vmlinux.oct3-mp`），用户确认能启动。
+- v34 代码完成、未构建：启动管理页（`/boot.html` + `bootmgr.js`，`/api/systems`、`/boot/plan`、`/boot/apply`）、`pa220boot mmc 0:N`（在 RAM 里修正内核 `root=`，串口前缀 `[boot]`）、默认 bootcmd 回退 p3（补丁 0019）、安装页文件系统保护（`overwrite_fs`）、擦除不再越界到 p2（B1）、串口分级 `pa220_web_log` 0/1/2。功能说明见 `doc/PA220.md`“当前状态”，收尾清单见 `reports/pa220/WRAPUP-CHECKLIST.md`，接续见 `K8/RESUME-NEXT-SESSION.md` §1。
+
+**v28c 时点速览（2026-12-04，历史）**：
 - 设备现状（用户报告）：**没有重新分区**（仍是出厂 8 分区表）。OpenWrt initramfs-kernel 已通过 web 写入 part3，开机由 bootcmd 从 part3 读进内存引导：
   `mmc read 0x21000000 0x7A21c0 0x17138 && bootoctlinux 0x21000000 numcores=4 endbootargs mem=0`
   （0x7A21C0 = 8004032 = part3 起点；0x17138 = 94520 扇区 = 48,394,104 B）
@@ -36,7 +40,7 @@
 |---|---|---|---|---|
 | p1 | 16 | 3,952 | 主 0x83 | ext2，1.9 MiB（OEM） |
 | p2 | 3,968 | 8,000,064 | 主 0x83 | ext3，PAN-OS sysroot0。**保持不动=回滚通道**，v28c 起 `/result` 拒绝任何与它重叠的目标（P3 起：只要实时表里还有起点 3968 的分区；R3 整盘重分后解除） |
-| p3 | **8,004,032 (=0x7A21C0)** | 8,000,064 | 主 0x83 | 出厂 ext3 sysroot1；**现在存放 web 写入的 OpenWrt 原始镜像**，web 安装默认目标 |
+| p3 | **8,004,032 (=0x7A21C0)** | 8,000,064 | 主 0x83 | 出厂 ext3 sysroot1；2026-12-05 起是 **OpenWrt ext4 根文件系统**（`pa220-install-p3`，无 `64bit`，内核 `/boot/vmlinux.oct3-mp`）。web 安装默认目标仍是 p3，v34 起有文件系统时需额外勾选 |
 | p4 | 16,004,096 | 41,798,656 | 扩展 0x05 | 到磁盘末尾 |
 | p5 | 16,004,112 | 24,000,048 | 逻辑 0x83 | ext3，11.4 GiB |
 | p6 | 40,004,176 | 8,000,048 | 逻辑 0x83 | ext3，3.8 GiB |
@@ -71,7 +75,12 @@
 | `u-boot/net/pa220_fsdata.c` | 由 `scripts/generate-pa220-fsdata.py` 从 assets 生成（gzip 存储）。**改 assets 后必须重新生成**，并记录输出 sha256 |
 | `tests/host/http_lifecycle/` | host 全套件：`bash run.sh`（EMMC/UBOOT/BACKUP/FSDATA/WEBENV/FOREGROUND/UPLOAD/TIME_WAIT…）；`run-service-sanitized.sh`、`run-timewait-sanitized.sh` 双 sanitized |
 | `tests/host/web-emu/` | v28c：真实后端 + 真实 socket 的模拟器（假 eMMC/SPI/env/MAC；P3 起 eMMC 上是真实出厂 MBR + EBR，由真实 `pa220_partition_scan` 解析，重分区后各页面看到的都是新表），加 `audit/` 下的无头 Chromium 审查脚本（截图、完整刷写流程、逐个点按钮、和上游原版并排对比）。用法见目录 README。取代已删除的 `tests/host/browser-sim/`（v24 的 jsdom 回放） |
-| `reports/pa220/K8/IMPLEMENTATION.md` | v8→v24 逐版本实现与证据日志 |
+| `assets/pa220-fsdata/boot.html`、`bootmgr.js` | v34 启动管理页（侧边栏入口在 Initramfs 之后）。脚本不能叫 `boot.js`：fsdata 符号去掉扩展名，会和 boot.html 撞名 |
+| `assets/brand/panw/` | 官方 logo 原件（约 47 MB，CMYK / RGB），不进 fsdata |
+| `scripts/pa220-install-p3`、`reports/pa220/K10/` | 在 initramfs 里把 OpenWrt 只装到 p3（不动分区表），内核改一个字节让 root 指向 p3 |
+| `patches/pa220/0019-pa220-default-bootcmd-p3.patch` | v34：默认 bootcmd 追加 `; pa220boot mmc 0:3` |
+| `reports/pa220/WRAPUP-CHECKLIST.md` | 收尾清单（A–G） |
+| `reports/pa220/K8/IMPLEMENTATION.md` | v8→v34 逐版本实现与证据日志 |
 | `reports/pa220/K8/evidence/` | 用户交付的取证：`192.168.1.1.har`(v19)、`_v20/_v21/_v22/_v23.har`、串口文本、`raw_spi_*.bin` SPI 全量 dump |
 | `artifacts/pa220/builds/latest/` | CI publish 推送的**可烧 BIN**（每版带 .sha256） |
 
@@ -254,7 +263,7 @@ python -c "import hashlib,zlib;d=open('u-boot-octeon_pa220.bin','rb').read();pri
 
 ```
 loadb 0x20000000                        ← kermit 发送 v24 BIN，完成后核对大小
-sf erase 0x250000 0x180000
+sf erase 0x250000 0x200000                ← v29b 起窗口 0x200000（v24 时是 0x180000）
 sf write 0x20000000 0x250000 <len>      ← len=5.1 取证的字节数（十六进制亦可）
 sf read 0x23000000 0x250000 <len> && crc32 0x23000000 <len>
 reset

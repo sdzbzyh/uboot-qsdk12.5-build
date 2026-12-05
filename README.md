@@ -221,6 +221,8 @@ PA-220 使用独立的 Cavium OCTEON U-Boot 源码和 MIPS64 工具链，不属�
 
 PA-220 维护功能盘点、只读诊断命令和后续 Web/固件管理开发路线见 [doc/PA220-MAINTENANCE.md](doc/PA220-MAINTENANCE.md)。
 
+当前功能（v34）：uBootKit 网页（`http://192.168.1.1/`）支持固件写入 eMMC 指定分区、U-Boot 自更新、加载 Initramfs、启动管理（扫描 eMMC 上的系统并保存 bootcmd，`pa220boot` 可在内存中修正内核 `root=`）、备份与整盘写回、环境变量 / 网络 / MAC / 网页终端；串口详细程度由 `pa220_web_log`（0/1/2）控制。说明见 [doc/PA220.md](doc/PA220.md)“当前状态”。
+
 
 ## PA-220 U-BootKit 项目文档
 

@@ -1,4 +1,4 @@
-# PA-220 接续文档（2026-12-05，会话 8dd2788f 更新）
+# PA-220 接续文档（2026-12-05 v34，会话 8dd2788f 更新）
 
 > 所有结论都经远端仓库或 GitHub Actions 记录核对过。证据列中写“用户报告”的，表示来自用户贴出的输出。
 > 现行规则见根目录 AGENTS.md。本文给出当前状态和下一步。历史细节见 `reports/pa220/K8/IMPLEMENTATION.md`（逐版本）和 `reports/pa220/HANDOVER.md`（导航 + 设备事实）。
@@ -18,20 +18,19 @@
     $c >/tmp/g.log 2>&1 && echo "PASS $c" || echo "FAIL $c"; done
   ```
 
-## 1. 当前状态
+## 1. 当前状态（v34，2026-12-05）
 | 项目 | 值 | 证据 |
 |---|---|---|
-| 本会话分支 | `arena/8dd2788f-uboot-qsdk12-5-build`（基于 v28 分支 `arena/fceca22a-…` 的 82f65e49） | git ls-remote |
-| 主线 | `arena/c9552be4-uboot-qsdk12-5-build` @ `45c07fbd`（还没有快进到 v28c） | git ls-remote |
-| **最新可烧录固件（v30 = P3 + v29b + R 阶段）** | `artifacts/pa220/builds/latest/u-boot-octeon_pa220.bin`：sha256 `d62c55d08289a0c2f0fee57b713d01b63f2d1724e206153836d9b971439d1c68`，1,575,912 B（0x180BE8），stage2 五门全过（hcrc 0xc600b52f，dcrc 0xeaf95bdf）。**超过旧窗口 0x180000 共 3,048 B**，新窗口 0x200000 余 521,240 B。RAM 测试版 sha256 `5e19d06a…`，1,572,744 B | CI run **47463718481**（构建 `6d58def9`，发布提交 `ba7e94e5`）；本机复算 sha256 + `octeon-header-decode.py` |
-| 上一版（v29 = P3） | sha256 `df548e471203b661d8ad6c0315ade40be86c10d050aa23d7802dc4334da126d5`，1,561,576 B（0x17D3E8），stage2 五门全过（magic / hcrc / board 20021 / len / dcrc 0x6d6c31b3），离旧窗口上限 0x180000 还有 11,288 B | CI run **47459398249**（构建 `ce55ba11`，发布提交 `6c5c92ef`）；本机复算 sha256 + `reports/pa220/K7/octeon-header-decode.py` |
-| 上一版（v28c） | `artifacts/pa220/builds/latest/u-boot-octeon_pa220.bin`：sha256 `55178e5301618d94a40711a6cc08de4bb58ab9c464561e53d995a3cc4006479f`，1,545,672 B，crc32 `01b7df6c`，离 SPI 窗口上限 0x180000 还有 27,192 B | CI run **47356050909**（构建 `714082f2`，发布提交 `23e53002`）；本机复算 sha256；与 CI 主 annotation（较大的 PRODUCT 构建）一致 |
-| 上一版可烧录固件 | sha256 `ef321026dafeb1fb…`（v27 + 网页终端 + MAC，run 47287839435） | Actions API |
-| 设备上实际运行的 U-Boot | v30（页脚 “U-Boot 2013.07 (Build time: Dec 05 2026 - 01:50:43)”） | 用户报告 2026-12-05 |
-| **v31（已烧录，用户实测 OK）**；v32 未构建 | 网页终端修复、GD 标志撞位、MAC 基址+数量、分区卷标、logo/页脚、MMC 备份多块读 + 串口测速，详见 IMPLEMENTATION.md v31。CI 47475581438 → sha256 98894465…，头 hcrc/dcrc/board 20021/itype 3 已核对。下一步：烧录验证；收集备份测速数据（curl + Wireshark）后再调 TX | 本会话 |
-| 设备 eMMC 状态 | 未重新分区（出厂 8 分区，见 HANDOVER §1）；OpenWrt initramfs-kernel 原始镜像在 p3 | 用户报告 |
-| 设备 bootcmd | `mmc read 0x21000000 0x7A21c0 0x17138 && bootoctlinux 0x21000000 numcores=4 endbootargs mem=0` | 用户报告 |
-| 进度 | P1 ✅；P2 ✅（v28b）；页面重做 + 全页面审查 ✅（v28c，已构建）；P3-0 ✅（并入 v28c）；**P3-1 ~ P3-5 ✅（代码 + host 测试 + 模拟器浏览器流程；未构建、未上设备）**；v29 已构建（用户同意）；**v29b（未构建）**：SPI U-Boot 窗口扩大到 0x250000 + 0x200000，后端在 `/result` 和 apply 检查镜像不越窗；**R 阶段（未构建）**：R-a TCP 32 KiB 接收窗口 + `inflight_len` u8 截断修复 + 布局表 custom 行 0x200000（c6a010da）；R-b 备份页整盘镜像写回（`/restore/*` + `restore.js`，见 K9 §8）。**v30 已构建（CI 47463718481）。下一步：设备测试 v30（K9 §9，含第 7 项整盘写回）** | git log |
+| 本会话分支 | `arena/8dd2788f-uboot-qsdk12-5-build`（基于 `arena/fceca22a-…` 的 82f65e49） | git ls-remote |
+| 主线 | `arena/c9552be4-uboot-qsdk12-5-build` @ `45c07fbd`（未快进）；PR #1 不合并 | git ls-remote |
+| 设备上运行的 U-Boot | **v33**（CI 47490645992，sha256 `771feef945e3ee340f4df2930e7a62067def4d94f19765cd26a3627a54b83a19`，1,588,488 B，窗口余量 508,664 B，发布提交 304102d5） | 用户报告 |
+| 设备 eMMC | 出厂 8 分区表未动；**p3 = OpenWrt ext4 根文件系统**（去掉 `64bit`），内核 `p3:/boot/vmlinux.oct3-mp`（root 已改成 p3），由 `scripts/pa220-install-p3` 安装，用户确认能启动 | 用户报告 2026-12-05 |
+| 设备 bootcmd | `ext4load mmc 0:3 0x21000000 /boot/vmlinux.oct3-mp && bootoctlinux 0x21000000 numcores=4 endbootargs`（按 K10/P3-INSTALL.md 手动设置；未逐字核对） | 未验证 |
+| **v34（代码完成，未构建）** | B1 擦除不越界；A1–A6 系统扫描 / 启动管理页（`/boot.html` + `bootmgr.js`）/ `pa220boot` / 默认 bootcmd 回退 p3（补丁 0019）/ 安装页文件系统保护；C 串口分级 `pa220_web_log`；logo 原件移到 `assets/brand/panw/`。详见 IMPLEMENTATION.md v34、`doc/PA220.md`“当前状态” | git log；8 组测试 |
+| 收尾清单 | `reports/pa220/WRAPUP-CHECKLIST.md`：A7 暂不做；**D 上机验证放最后** | — |
+| 下一步 | 1）用户同意后构建 v34（CI `pa220-p5-2c-octeon.yml` dispatch build + publish）；2）上机按清单 D 验证；3）U-Boot 完成后进入 OpenWrt 定制；4）仓库整理：私有构建仓库（不含工作痕迹）+ 公开发布仓库（只有截图和用法） | 用户 2026-12-05 |
+
+v30 及更早的固件 sha256 / 窗口数据见 §4 版本谱系和 IMPLEMENTATION.md 对应小节。
 
 ## 2. v28c 包含什么（详见 IMPLEMENTATION.md v28c 小节）
 - firmware / uboot / initramfs 页改为 uBootKit 原版空壳；`apply.js` 在原版卡片内完成 plan → 令牌 → apply，圆形进度，原版完成态。写入只由用户点击触发。
@@ -80,6 +79,7 @@
 | **v31** | 8c60cdc2 | 网页终端 / MAC / 分区卷标 / logo 页脚 / 备份多块读 + 测速 | **47475581438 / 98894465**（发布提交 35a09866，1,587,432 B，窗口余量 509,720 B） | 未验证 |
 | v32 | 8059eabe + 本次提交 | 备份发送滑动窗口；U-Boot 写入 64 KiB 块擦除 + 只探测一次 SPI + 写入耗时汇总 | **47480004396 / 58928636**（发布提交 7c1ac1bc，1,588,008 B，余量 509,144 B） | 未验证 |
 | v33 | 8fa686ea + 2db73eed | CLI 空闲轮询一次收完队列（原每毫秒一帧）；CRC32 查表；eMMC / U-Boot 写入不再逐块重算整镜像 CRC；bootcmd 先启动硬盘系统（p1 /vmlinux.oct3-mp）；拒绝 sysupgrade tar | **47490645992 / 771feef9**（发布提交 304102d5，1,588,488 B，余量 508,664 B） | 未验证 |
+| v34 | bdd08cae + 本次提交 | B1 擦除不越界；A1–A6 p3 系统适配与启动管理页；`pa220boot`；补丁 0019；C 串口分级；logo 搬迁 | 未构建 | 未验证 |
 | **v28c** | dc1a1705 + 714082f2 | 刷写显示按原版；审查修复；part2 保护；删除死代码 | **47356050909 / 55178e53**（发布提交 23e53002） | 未验证 |
 
 ## 5. 已知的坑（都已发生过）
@@ -96,6 +96,6 @@
 - curl 64 MiB raw:mmc：49.5 s，1,355,600 B/s；PC Realtek PCIe GbE 千兆，Win10 专业工作站版。
 - 抓包（以太网 = dumpcap 接口 8）：设备数据包 49,154 个，间隔 >2 ms 的停顿 8,218 次 ≈ 64 MiB / 8 KiB（每读一块停一次，平均约 6 ms）；PC ACK 平均 0.1 ms；仅 1 次 zero window。结论：瓶颈是 v30 每 8 KiB 16 次单扇区读，不是网络。v31 已改 32 KiB 多块读；v31 实测后若仍是“发完再读”的串行停顿，下一步做读盘与发送重叠（双缓冲）或加大 INFLIGHT。
 - v31 实测（2026-12-05）：72.3 s，928,801 B/s；串口 storage read 2202 ms / 71686 ms；ACK RTT 3.4 ms。→ v32 滑动窗口，见 IMPLEMENTATION.md v32。
-- 待办（用户 2026-12-05）：功能定型后统一精简串口输出（默认只留关键事件，`pa220_web_log` 0/1/2）。
-- OpenWrt 只装 p3（2026-12-05）：`scripts/pa220-install-p3`，说明见 `reports/pa220/K10/P3-INSTALL.md`，未上机。
+- ~~待办：统一精简串口输出~~ → v34 已做（`pa220_web_log` 0/1/2，默认 0，见 doc/PA220.md“串口输出”）。
+- OpenWrt 只装 p3（2026-12-05）：`scripts/pa220-install-p3`，说明见 `reports/pa220/K10/P3-INSTALL.md`，用户已确认能启动。
 - v32 实测（2026-12-05）：备份 2,367,691 B/s；U-Boot 写入 14,188 ms（erase 4585 / write 3306 / verify 2266）。→ v33，见 IMPLEMENTATION.md v33。

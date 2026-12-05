@@ -1019,3 +1019,17 @@ v27 未单独构建，随 c82f981e 在 run 47287839435 中首次构建（固件 
 - OpenWrt `*-sysupgrade.tar`（ustar，首个成员 `sysupgrade-<board>/`）在 `/result` 被拒绝，提示“先启动 initramfs，再在里面运行 pa220-install 或 sysupgrade”（以前报 “uploaded image failed validation”）。
 - 测试：test_emmc 新增 mc-10（布置后上传 → 旧令牌 not_armed；sysupgrade tar 被拒绝并给出提示），bootcmd 期望值更新；test_uboot 新增 ub-10b（写到一半时上传 → not_armed）。8 组全部通过，gnu89 零警告。
 - 预期（未实测）：48 MiB 写入从“每块重算 48 MiB”降到只剩卡端写 / 校验 + 每块一次 TCP 连接。
+
+## v34 —— 收尾：p3 系统适配、启动管理、擦除不越界、串口分级（2026-12-05，未构建）
+清单见 `reports/pa220/WRAPUP-CHECKLIST.md`。用户 2026-12-05 决定：A4 做、A7 暂不做、启动管理放侧边栏页面、页面脚本叫 `bootmgr.js`、`pa220boot` 串口前缀用 `[boot]`、logo 原件移到 `assets/brand/panw/`、上机验证放最后。
+- **B1 擦除不越界**：`/mmc/apply` 首块只擦完全落在目标内的擦除组（起点向上、终点向下对齐 0x400 扇区），删掉 p2 末尾的读出 / 写回（head collateral）和 `Caution!` 提示。出厂 p3（8004032）首个整组从 8004608 开始。
+- **A1/A3 系统扫描**：`GET /api/systems`（`pa220_web_systems_*`），每个分区：ext 超级块（0xEF53，卷标、`64bit` 不可读标记）→ ext4load 读 `/boot/vmlinux.oct3-mp`、`/vmlinux.oct3-mp` 及 `.bak` 的头部 → 找 `CMDLINE:-root=/dev/mmcblk0p<d>`；否则看分区开头是不是 MIPS ELF（`elf_sectors`）。字段：index、label、start_lba、sectors、fs、readable、kernel、bak、elf_sectors、root、root_part、patchable、bootcmd、bootcmd_fix；顶层 `current`（当前 bootcmd）。先查魔数再挂载，避免原作者 ext4 代码在非 ext 分区上打印噪声。`/api/storage` 每个分区新增 `fs`。
+- **A2 启动管理页**：`boot.html` + `bootmgr.js`（`boot.*` 中英文案），main.js 侧边栏在 Initramfs 之后加入口（`nav.boot`，pathMap `/boot.html`）。`POST /boot/plan`（target、fix_root）→ 令牌 `BOOT-%08x` + bootcmd；`POST /boot/apply`（confirm）→ setenv + saveenv + 读回（`verified:1`）。全局变量用 `bootsel_*`（`boot_*` 已被 initramfs 占用）。fsdata 符号去掉扩展名，`boot.js` 会和 `boot.html` 撞名 `fsdata_boot`，所以脚本叫 `bootmgr.js`。
+- **A4 `pa220boot mmc 0:N [file]`**：文件 → `.bak` → 默认路径；加载后 `CMDLINE:-root=/dev/mmcblk0p<d>` 恰好一处时在 RAM 里把 d 改成 N；`bootoctlinux 0x21000000 numcores=4 endbootargs`。串口 `[boot]` 前缀。
+- **A5 补丁 0019**：`CONFIG_BOOTCOMMAND` 追加 `; pa220boot mmc 0:3`（`git apply --check` 在 0012 前后两种顺序都通过）。
+- **A6 安装页保护**：目标分区有文件系统时 apply.js 显示卷标并要求勾选 `pa220FsAck`，`/result` 带 `overwrite_fs=true`；后端无此标志时返回 `fs_present`（无 target 的默认 p3 同样检查）。
+- **C 串口分级**：`pa220_web_log`（白名单内，可在环境变量页修改）0/1/2，`pa220_web_logf(level, …)`。0 = 关键事件和所有失败；1 = 擦除、分区表步骤、整区校验、网页终端、被拒请求 / 方法（20 处方法拒绝 + request rejected）；2 = 逐块 apply、restore 逐段、recv 回显、env restore 逐项、TCP 槽位（new SYN / stray segment）。未加前缀的 `pa220 web dhcpd:` / `pa220 maintenance:` / `pa220 web:` 统一改成 `[web] …`；启动横幅去掉过时的“five read-only URIs”，改为显示当前级别。syslog 缓冲（`http_handler_syslog_event`）不受影响。
+- **F**：`assets/pa220-fsdata/CMYK|RGB` → `assets/brand/panw/`（生成器只认 ASSET_MAP，fsdata 不变；main.js 注释路径更新后重新生成，sha256 `085f8e07…`）。
+- 模拟器：p3 写入卷标 openwrt 的 ext4 超级块，`emu_ext_read` 伪造内核（`EMU_KERNEL_ROOT` 控制 root 分区号），可走通启动管理页。
+- 测试：test_emmc v34 段（systems / boot plan / apply / fs_present / 擦除对齐，148 项）、test_fsdata 启动页（77 项）、test_webenv we-15（`pa220_web_log` 可编辑 + 级别解析，122 项）。8 组全部通过，gnu89 零警告。
+- 未上机：全部 v34 内容（见清单 D）。

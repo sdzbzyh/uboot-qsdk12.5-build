@@ -17,4 +17,6 @@
 - U-Boot：`ext4load mmc 0:3 0x21000000 /boot/vmlinux.oct3-mp && bootoctlinux 0x21000000 numcores=4 endbootargs`。先手动启动确认能起来，再保存为 bootcmd。
 
 ## 状态
-- 未上机验证。下一阶段是定制 OpenWrt：p3 布局的 sysupgrade、CMDLINE 改为 p3、/boot 挂载。
+- 2026-12-05 用户实机确认：v1.0.2-beta 按本脚本装到 p3 后能启动（ext4 去掉 `64bit`，内核 `/boot/vmlinux.oct3-mp`）。
+- v34 起 U-Boot 自带启动管理页（`/boot.html`）和 `pa220boot mmc 0:N` 命令：未修补 `root=` 的官方内核也能从 p3 启动（只在内存里改 `CMDLINE:` 的分区号，文件不动），见 `doc/PA220.md`“启动管理”。
+- 下一阶段是定制 OpenWrt：p3 布局的 sysupgrade、CMDLINE 改为 p3、/boot 挂载。

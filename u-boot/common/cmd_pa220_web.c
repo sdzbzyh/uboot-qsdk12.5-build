@@ -118,7 +118,7 @@ static int pa220_web_dhcpd_prepare(void)
 	u32 network;
 
 	if (!NetOurIP || !NetOurSubnetMask) {
-		puts("pa220 web dhcpd: ipaddr/netmask unavailable\n");
+		puts("[web] dhcpd: ipaddr/netmask unavailable\n");
 		return -1;
 	}
 
@@ -130,7 +130,7 @@ static int pa220_web_dhcpd_prepare(void)
 	config.lease_seconds = 3600U;
 
 	if (pa220_dhcpd_init(&pa220_web_dhcpd_state, &config)) {
-		puts("pa220 web dhcpd: invalid MGT address or /100-/107 pool; "
+		puts("[web] dhcpd: invalid MGT address or /100-/107 pool; "
 		     "configure a subnet large enough for offsets .100-.107\n");
 		return -1;
 	}
@@ -402,6 +402,33 @@ static char pa220_web_boot_cmd[96];
  * transition).  The listener guard resets a slot that sits still. */
 static u32 pa220_web_progress_ms;
 static char pa220_web_json_buf[8192]; /* v34: /api/systems */
+
+/* v34 (C): serial verbosity, environment variable pa220_web_log.
+ *   0 (default, also unset/invalid): key events only -- service start,
+ *     plan armed, write done with time and CRC, every failure/refusal,
+ *     bootcmd, reset/boot.
+ *   1: plus one line per operation step (erase, partition table steps,
+ *     restore segments, webterm commands, rejected methods/requests).
+ *   2: plus per-chunk / per-segment and TCP slot detail (the v33
+ *     output). */
+static int pa220_web_log_level(void)
+{
+	const char *v = getenv("pa220_web_log");
+
+	return v && v[0] >= '1' && v[0] <= '2' && !v[1] ? v[0] - '0' : 0;
+}
+
+/* printf() gated by pa220_web_log (level 1 or 2 lines). */
+static void pa220_web_logf(int lvl, const char *fmt, ...)
+{
+	va_list ap;
+
+	if (pa220_web_log_level() < lvl)
+		return;
+	va_start(ap, fmt);
+	vprintf(fmt, ap);
+	va_end(ap);
+}
 
 /* v33: an armed plan's payload lives in the RAM load area.  The apply
  * handlers no longer re-parse and re-CRC the whole payload per chunk, so
@@ -1192,7 +1219,7 @@ static int pa220_web_build_uboot_apply(void)
 
 	pa220_web_parse_form_fields(pa220_web_result_capture,
 				    pa220_web_upload_received, &fields);
-	printf("[web] uboot apply: recv confirm=%s offset=%s\n",
+	pa220_web_logf(2, "[web] uboot apply: recv confirm=%s offset=%s\n",
 	       fields.confirm[0] ? fields.confirm : "<empty>",
 	       fields.offset[0] ? fields.offset : "<empty>");
 	if (!pa220_web_install_valid || !pa220_web_install_base ||
@@ -1214,7 +1241,7 @@ static int pa220_web_build_uboot_apply(void)
 				(unsigned)pa220_web_uboot_total,
 				pa220_web_uboot_final_crc,
 				pa220_web_uboot_ram_crc);
-			printf("[web] uboot apply: replay done -- plan "
+			pa220_web_logf(2, "[web] uboot apply: replay done -- plan "
 			       "already complete\n");
 			if (!rn)
 				return pa220_web_build_error_response();
@@ -1252,7 +1279,7 @@ static int pa220_web_build_uboot_apply(void)
 	if (!sf || !sf->erase || !sf->write || !sf->read)
 		return pa220_web_apply_fail("uboot",
 			"flash_unavailable", "SPI flash probe failed");
-	printf("[web] uboot apply off=%u chunk=%u%s\n", (unsigned)off,
+	pa220_web_logf(2, "[web] uboot apply off=%u chunk=%u%s\n", (unsigned)off,
 	       chunk, final ? " final" : "");
 	t = (u32)get_timer(0);
 	if (!off)
@@ -1306,7 +1333,7 @@ static int pa220_web_build_uboot_apply(void)
 		pa220_web_uboot_done_ok = 1;
 		pa220_web_uboot_final_crc = crc;
 		pa220_web_uboot_armed = 0; /* one armed plan, one window */
-		printf("[web] uboot window verified crc=%08x\n", total_crc);
+		pa220_web_logf(1, "[web] uboot window verified crc=%08x\n", total_crc);
 		t2 = (u32)get_timer(0);
 		pa220_web_uboot_verify_ms += t2 - t;
 		printf("[web] uboot written: %u bytes in %u ms "
@@ -1983,15 +2010,15 @@ static int pa220_web_boot_load(u32 part, const char *file, u8 *buf, u32 cap)
 	}
 	if (len <= 0 || !got)
 		return -1;
-	printf("[web] pa220boot: loaded mmc 0:%u %s (%d bytes)\n", part, got,
+	printf("[boot] loaded mmc 0:%u %s (%d bytes)\n", part, got,
 	       len);
 	at = pa220_web_root_digit(buf, (u32)len);
 	if (at < 0) {
-		printf("[web] pa220boot: root= left as built (no single "
+		printf("[boot] root= left as built (no single "
 		       "CMDLINE:-root=/dev/mmcblk0pN)\n");
 	} else if (part >= 1u && part <= 9u &&
 		   buf[at] != (u8)('0' + part)) {
-		printf("[web] pa220boot: root=/dev/mmcblk0p%c -> "
+		printf("[boot] root=/dev/mmcblk0p%c -> "
 		       "/dev/mmcblk0p%u (RAM only)\n", buf[at], part);
 		buf[at] = (u8)('0' + part);
 	}
@@ -1999,7 +2026,8 @@ static int pa220_web_boot_load(u32 part, const char *file, u8 *buf, u32 cap)
 }
 
 #ifndef PA220_WEB_HOST_TEST
-/* pa220boot mmc 0:N [file]: see pa220_web_boot_load. */
+/* pa220boot mmc 0:N [file]: see pa220_web_boot_load.  Runs at boot, not
+ * inside the web service, so its serial lines carry "[boot]". */
 static int do_pa220boot(cmd_tbl_t *cmdtp, int flag, int argc,
 			char * const argv[])
 {
@@ -2021,7 +2049,7 @@ static int do_pa220boot(cmd_tbl_t *cmdtp, int flag, int argc,
 	if (pa220_web_boot_load(part, argc > 3 ? argv[3] : NULL,
 				(u8 *)PA220_WEB_BOOT_ADDR,
 				PA220_WEB_BOOT_MAX) < 0) {
-		printf("[web] pa220boot: no kernel on mmc 0:%u\n", part);
+		printf("[boot] no kernel on mmc 0:%u\n", part);
 		return CMD_RET_FAILURE;
 	}
 	return run_command(PA220_WEB_BOOT_TAIL, 0) ? CMD_RET_FAILURE :
@@ -2221,7 +2249,7 @@ static int pa220_web_build_mmc_apply(void)
 
 	pa220_web_parse_form_fields(pa220_web_result_capture,
 				    pa220_web_upload_received, &fields);
-	printf("[web] mmc apply: recv confirm=%s offset=%s\n",
+	pa220_web_logf(2, "[web] mmc apply: recv confirm=%s offset=%s\n",
 	       fields.confirm[0] ? fields.confirm : "<empty>",
 	       fields.offset[0] ? fields.offset : "<empty>");
 	if (!pa220_web_install_valid || !pa220_web_install_base ||
@@ -2231,7 +2259,7 @@ static int pa220_web_build_mmc_apply(void)
 	if (!pa220_web_mmc_armed) {
 		if (pa220_web_mmc_done_ok && fields.confirm[0] &&
 		    !strcmp(fields.confirm, pa220_web_mmc_token)) {
-			printf("[web] mmc apply: replay done -- plan "
+			pa220_web_logf(2, "[web] mmc apply: replay done -- plan "
 			       "already complete\n");
 			return pa220_web_build_mmc_done_replay();
 		}
@@ -2285,10 +2313,10 @@ static int pa220_web_build_mmc_apply(void)
 
 		if (ee <= es) {
 			pa220_web_mmc_erase_skip = 1;
-			printf("[web] mmc erase skipped: no whole erase group "
+			pa220_web_logf(1, "[web] mmc erase skipped: no whole erase group "
 			       "inside the payload\n");
 		} else {
-			printf("[web] mmc region erase lba=%llu sectors=%llu\n",
+			pa220_web_logf(1, "[web] mmc region erase lba=%llu sectors=%llu\n",
 			       (unsigned long long)es,
 			       (unsigned long long)(ee - es));
 			if (d->block_erase(d->dev, (lbaint_t)es,
@@ -2297,7 +2325,7 @@ static int pa220_web_build_mmc_apply(void)
 				return pa220_web_apply_fail("mmc",
 					"erase_failed", "region erase failed");
 			pa220_web_mmc_region_erased = 1;
-			printf("[web] mmc region erased (%ums)\n",
+			pa220_web_logf(1, "[web] mmc region erased (%ums)\n",
 			       (u32)get_timer(0) - t0);
 		}
 	}
@@ -2352,7 +2380,7 @@ static int pa220_web_build_mmc_apply(void)
 	 * session needs: if write stays ~seconds at 512 KiB the card's
 	 * program path itself is the cost; if it drops to tens of ms
 	 * the v25 slowness was the unaligned per-sector write path. */
-	printf("[web] mmc apply off=%llu chunk=%u lba=%llu "
+	pa220_web_logf(2, "[web] mmc apply off=%llu chunk=%u lba=%llu "
 	       "write=%ums verify=%ums%s\n",
 	       (unsigned long long)off, chunk, (unsigned long long)lba,
 	       write_ms, verify_ms, final ? " final" : "");
@@ -2389,7 +2417,7 @@ static int pa220_web_build_mmc_apply(void)
 		pa220_web_mmc_done_ok = 1;
 		pa220_web_mmc_final_crc = crc;
 		pa220_web_mmc_armed = 0; /* one armed plan, one region */
-		printf("[web] mmc region verified crc=%08x\n", total_crc);
+		pa220_web_logf(1, "[web] mmc region verified crc=%08x\n", total_crc);
 		if (pa220_web_mmc_set_bootcmd)
 			pa220_web_mmc_point_bootcmd();
 		if (pa220_web_apply_reboot) {
@@ -3107,7 +3135,7 @@ static int pa220_web_build_repart_apply(void)
 
 	pa220_web_parse_form_fields(pa220_web_result_capture,
 				    pa220_web_upload_received, &fields);
-	printf("[web] repart apply: recv confirm=%s\n",
+	pa220_web_logf(2, "[web] repart apply: recv confirm=%s\n",
 	       fields.confirm[0] ? fields.confirm : "<empty>");
 	d = pa220_web_mmc_dev();
 	http_handler_storage_invalidate(); /* v31: the table changes */
@@ -3149,7 +3177,7 @@ static int pa220_web_build_repart_apply(void)
 			return pa220_web_apply_fail("repart",
 				rc == -1 ? "write_failed" : "verify_failed", msg);
 		}
-		printf("[web] repart: ebr lba=%llu ok\n",
+		pa220_web_logf(1, "[web] repart: ebr lba=%llu ok\n",
 		       (unsigned long long)lba);
 	}
 	/* Commit point. */
@@ -3159,7 +3187,7 @@ static int pa220_web_build_repart_apply(void)
 			rc == -1 ? "write_failed" : "verify_failed",
 			"LBA 0 write failed: the partition table is in an "
 			"unknown state, plan again");
-	printf("[web] repart: mbr committed\n");
+	pa220_web_logf(1, "[web] repart: mbr committed\n");
 	if (pa220_web_repart.gpt_wipe) {
 		for (lba = 1; lba <= PA220_WEB_GPT_SECTORS; lba++)
 			if (pa220_web_repart_write_verify(d, lba, zero))
@@ -3172,7 +3200,7 @@ static int pa220_web_build_repart_apply(void)
 				return pa220_web_apply_fail("repart",
 					"write_failed",
 					"MBR written; GPT wipe failed");
-		printf("[web] repart: gpt headers wiped\n");
+		pa220_web_logf(1, "[web] repart: gpt headers wiped\n");
 	}
 	if (pa220_web_repart_scan(0, &now) ||
 	    !pa220_web_repart_same(&now, &pa220_web_repart.proposed))
@@ -3278,7 +3306,7 @@ static int pa220_web_build_restore_plan(void)
 
 	pa220_web_parse_form_fields(pa220_web_result_capture,
 				    pa220_web_upload_received, &fields);
-	printf("[web] restore plan: size=%s length=%s allow_p2=%s\n",
+	pa220_web_logf(2, "[web] restore plan: size=%s length=%s allow_p2=%s\n",
 	       fields.size[0] ? fields.size : "<empty>",
 	       fields.length[0] ? fields.length : "<all>",
 	       fields.allow_p2[0] ? fields.allow_p2 : "0");
@@ -3524,7 +3552,7 @@ static int pa220_web_build_restore_segment(const char *uri, int zero)
 			"segment read-back differs");
 	pa220_web_restore.map[i / 8] |= (u8)(1u << (i % 8));
 	pa220_web_restore.done++;
-	printf("[web] restore seg %u/%u lba=%llu sectors=%u%s erase=%ums "
+	pa220_web_logf(2, "[web] restore seg %u/%u lba=%llu sectors=%u%s erase=%ums "
 	       "write+verify=%ums zero_skipped=%u\n", i,
 	       pa220_web_restore.segments, (unsigned long long)lba, sectors,
 	       zero ? " zero" : "", erase_ms, write_ms, skipped);
@@ -3547,7 +3575,7 @@ static int pa220_web_build_restore_segment(const char *uri, int zero)
 						"write_failed",
 						"image written; backup GPT "
 						"wipe failed");
-			printf("[web] restore: stale backup GPT wiped\n");
+			pa220_web_logf(1, "[web] restore: stale backup GPT wiped\n");
 		}
 		pa220_web_mmc_armed = 0;
 		pa220_web_mmc_done_ok = 0;
@@ -3941,7 +3969,7 @@ static int pa220_web_build_error_response(void)
 			       sizeof(pa220_web_response),
 			       &pa220_web_response_len))
 		return -1;
-	printf("[web] request rejected: %s, rx=%u head=\"%.*s\"\n",
+	pa220_web_logf(1, "[web] request rejected: %s, rx=%u head=\"%.*s\"\n",
 	       http_request_error_string(pa220_web_parser.error),
 	       (unsigned)pa220_web_parser.rx_len,
 	       (int)(pa220_web_parser.rx_len < 32 ? pa220_web_parser.rx_len :
@@ -4984,6 +5012,7 @@ static const char *const pa220_web_env_allowlist[] = {
 	"bootcmd", "bootdelay", "bootpart", "loadaddr", "ramimage",
 	"ipaddr", "serverip", "netmask", "gatewayip", "dnsip",
 	"autoload", "ethact", "ethprime",
+	"pa220_web_log", /* v34: serial verbosity 0..2 */
 };
 
 static int pa220_web_env_allowed(const char *name)
@@ -5173,7 +5202,7 @@ static int pa220_web_build_env_restore(void)
 			memcpy(value, eq + 1, value_len);
 			value[value_len] = '\0';
 			if (!setenv(name, value)) {
-				printf("[web] env restore %s=%s\n", name,
+				pa220_web_logf(2, "[web] env restore %s=%s\n", name,
 				       value);
 				applied++;
 			}
@@ -5638,7 +5667,7 @@ static int pa220_web_build_webterm_cmdlist(void)
 	}
 	n = pa220_web_json_append(buf, cap, n, "]}");
 	if (dropped)
-		printf("[web] webterm cmdlist: %d of %d commands dropped "
+		pa220_web_logf(1, "[web] webterm cmdlist: %d of %d commands dropped "
 		       "(buffer full)\n", dropped, cmd_items);
 	return pa220_web_build_buffered_response(&pa220_web_parser.request,
 						 200, "application/json",
@@ -5844,11 +5873,11 @@ static int pa220_web_build_webterm_exec(void)
 				pa220_web_webterm_out, (u32)n);
 		}
 	}
-	printf("[web] webterm exec: %s\n", fields.cmd);
+	pa220_web_logf(1, "[web] webterm exec: %s\n", fields.cmd);
 	ret = call_func_capture(pa220_web_webterm_run_command, fields.cmd,
 				pa220_web_webterm_out,
 				sizeof(pa220_web_webterm_out), &out_len);
-	printf("[web] webterm exec: rc=%d output=%u bytes\n", ret,
+	pa220_web_logf(1, "[web] webterm exec: rc=%d output=%u bytes\n", ret,
 	       (unsigned)out_len);
 	return pa220_web_build_buffered_response(&pa220_web_parser.request,
 						  200, "text/plain",
@@ -5930,7 +5959,7 @@ static int pa220_web_build_request_response(void)
 	/* K7.5(C): armed-plan inspection for the U-Boot upgrade page. */
 	if (uri_len == 11 && !memcmp(q->uri, "/uboot/plan", 11)) {
 		if (memcmp(q->method, "GET", 3) || q->method[3]) {
-			printf("[web] /uboot/plan rejected: method not GET\n");
+			pa220_web_logf(1, "[web] /uboot/plan rejected: method not GET\n");
 			pa220_web_log_request(q, 405);
 			return pa220_web_build_method_error(q, 405);
 		}
@@ -5951,7 +5980,7 @@ static int pa220_web_build_request_response(void)
 	 * before the reset fires (see pa220_web_reboot_pending). */
 	if (uri_len == 7 && !memcmp(q->uri, "/reboot", 7)) {
 		if (memcmp(q->method, "POST", 4) || q->method[4]) {
-			printf("[web] /reboot rejected: method not POST\n");
+			pa220_web_logf(1, "[web] /reboot rejected: method not POST\n");
 			pa220_web_log_request(q, 405);
 			return pa220_web_build_method_error(q, 405);
 		}
@@ -5962,7 +5991,7 @@ static int pa220_web_build_request_response(void)
 	/* K8: armed eMMC plan inspection for the firmware page. */
 	if (uri_len == 9 && !memcmp(q->uri, "/mmc/plan", 9)) {
 		if (memcmp(q->method, "GET", 3) || q->method[3]) {
-			printf("[web] /mmc/plan rejected: method not GET\n");
+			pa220_web_logf(1, "[web] /mmc/plan rejected: method not GET\n");
 			pa220_web_log_request(q, 405);
 			return pa220_web_build_method_error(q, 405);
 		}
@@ -5972,7 +6001,7 @@ static int pa220_web_build_request_response(void)
 	}
 	if (uri_len == 10 && !memcmp(q->uri, "/mmc/apply", 10)) {
 		if (memcmp(q->method, "POST", 4) || q->method[4]) {
-			printf("[web] /mmc/apply rejected: method not POST\n");
+			pa220_web_logf(1, "[web] /mmc/apply rejected: method not POST\n");
 			pa220_web_log_request(q, 405);
 			return pa220_web_build_method_error(q, 405);
 		}
@@ -5985,7 +6014,7 @@ static int pa220_web_build_request_response(void)
 	    (uri_len > 17 && !memcmp(q->uri, "/restore/segment?", 17)) ||
 	    (uri_len > 14 && !memcmp(q->uri, "/restore/zero?", 14))) {
 		if (memcmp(q->method, "POST", 4) || q->method[4]) {
-			printf("[web] /restore rejected: method not POST\n");
+			pa220_web_logf(1, "[web] /restore rejected: method not POST\n");
 			pa220_web_log_request(q, 405);
 			return pa220_web_build_method_error(q, 405);
 		}
@@ -6001,7 +6030,7 @@ static int pa220_web_build_request_response(void)
 		int plan = uri_len == 12;
 
 		if (memcmp(q->method, "POST", 4) || q->method[4]) {
-			printf("[web] /repart/%s rejected: method not POST\n",
+			pa220_web_logf(1, "[web] /repart/%s rejected: method not POST\n",
 			       plan ? "plan" : "apply");
 			pa220_web_log_request(q, 405);
 			return pa220_web_build_method_error(q, 405);
@@ -6026,7 +6055,7 @@ static int pa220_web_build_request_response(void)
 		int plan = uri_len == 10;
 
 		if (memcmp(q->method, "POST", 4) || q->method[4]) {
-			printf("[web] /boot/%s rejected: method not POST\n",
+			pa220_web_logf(1, "[web] /boot/%s rejected: method not POST\n",
 			       plan ? "plan" : "apply");
 			pa220_web_log_request(q, 405);
 			return pa220_web_build_method_error(q, 405);
@@ -6039,7 +6068,7 @@ static int pa220_web_build_request_response(void)
 	/* K8 v25: network settings consumed by the frozen networkManager. */
 	if (uri_len == 13 && !memcmp(q->uri, "/network/info", 13)) {
 		if (memcmp(q->method, "GET", 3) || q->method[3]) {
-			printf("[web] /network/info rejected: method not GET\n");
+			pa220_web_logf(1, "[web] /network/info rejected: method not GET\n");
 			pa220_web_log_request(q, 405);
 			return pa220_web_build_method_error(q, 405);
 		}
@@ -6049,7 +6078,7 @@ static int pa220_web_build_request_response(void)
 	}
 	if (uri_len == 12 && !memcmp(q->uri, "/network/set", 12)) {
 		if (memcmp(q->method, "POST", 4) || q->method[4]) {
-			printf("[web] /network/set rejected: method not POST\n");
+			pa220_web_logf(1, "[web] /network/set rejected: method not POST\n");
 			pa220_web_log_request(q, 405);
 			return pa220_web_build_method_error(q, 405);
 		}
@@ -6059,7 +6088,7 @@ static int pa220_web_build_request_response(void)
 	}
 	if (uri_len == 14 && !memcmp(q->uri, "/network/reset", 14)) {
 		if (memcmp(q->method, "POST", 4) || q->method[4]) {
-			printf("[web] /network/reset rejected: "
+			pa220_web_logf(1, "[web] /network/reset rejected: "
 			       "method not POST\n");
 			pa220_web_log_request(q, 405);
 			return pa220_web_build_method_error(q, 405);
@@ -6080,7 +6109,7 @@ static int pa220_web_build_request_response(void)
 	}
 	if (uri_len == 8 && !memcmp(q->uri, "/env/set", 8)) {
 		if (memcmp(q->method, "POST", 4) || q->method[4]) {
-			printf("[web] /env/set rejected: method not POST\n");
+			pa220_web_logf(1, "[web] /env/set rejected: method not POST\n");
 			pa220_web_log_request(q, 405);
 			return pa220_web_build_method_error(q, 405);
 		}
@@ -6090,7 +6119,7 @@ static int pa220_web_build_request_response(void)
 	}
 	if (uri_len == 10 && !memcmp(q->uri, "/env/unset", 10)) {
 		if (memcmp(q->method, "POST", 4) || q->method[4]) {
-			printf("[web] /env/unset rejected: method not POST\n");
+			pa220_web_logf(1, "[web] /env/unset rejected: method not POST\n");
 			pa220_web_log_request(q, 405);
 			return pa220_web_build_method_error(q, 405);
 		}
@@ -6100,7 +6129,7 @@ static int pa220_web_build_request_response(void)
 	}
 	if (uri_len == 17 && !memcmp(q->uri, "/env/reset/single", 17)) {
 		if (memcmp(q->method, "POST", 4) || q->method[4]) {
-			printf("[web] /env/reset/single rejected: "
+			pa220_web_logf(1, "[web] /env/reset/single rejected: "
 			       "method not POST\n");
 			pa220_web_log_request(q, 405);
 			return pa220_web_build_method_error(q, 405);
@@ -6111,7 +6140,7 @@ static int pa220_web_build_request_response(void)
 	}
 	if (uri_len == 14 && !memcmp(q->uri, "/env/reset/all", 14)) {
 		if (memcmp(q->method, "POST", 4) || q->method[4]) {
-			printf("[web] /env/reset/all rejected: "
+			pa220_web_logf(1, "[web] /env/reset/all rejected: "
 			       "method not POST\n");
 			pa220_web_log_request(q, 405);
 			return pa220_web_build_method_error(q, 405);
@@ -6122,7 +6151,7 @@ static int pa220_web_build_request_response(void)
 	}
 	if (uri_len == 12 && !memcmp(q->uri, "/env/restore", 12)) {
 		if (memcmp(q->method, "POST", 4) || q->method[4]) {
-			printf("[web] /env/restore rejected: "
+			pa220_web_logf(1, "[web] /env/restore rejected: "
 			       "method not POST\n");
 			pa220_web_log_request(q, 405);
 			return pa220_web_build_method_error(q, 405);
@@ -6143,7 +6172,7 @@ static int pa220_web_build_request_response(void)
 	/* K8 v27: web terminal command enumeration (uBootKit contract). */
 	if (uri_len == 16 && !memcmp(q->uri, "/webterm/cmdlist", 16)) {
 		if (memcmp(q->method, "GET", 3) || q->method[3]) {
-			printf("[web] /webterm/cmdlist rejected: method not GET\n");
+			pa220_web_logf(1, "[web] /webterm/cmdlist rejected: method not GET\n");
 			pa220_web_log_request(q, 405);
 			return pa220_web_build_method_error(q, 405);
 		}
@@ -6154,7 +6183,7 @@ static int pa220_web_build_request_response(void)
 	/* K8 v27: web terminal command execution (sync, captured output). */
 	if (uri_len == 13 && !memcmp(q->uri, "/webterm/exec", 13)) {
 		if (memcmp(q->method, "POST", 4) || q->method[4]) {
-			printf("[web] /webterm/exec rejected: method not POST\n");
+			pa220_web_logf(1, "[web] /webterm/exec rejected: method not POST\n");
 			pa220_web_log_request(q, 405);
 			return pa220_web_build_method_error(q, 405);
 		}
@@ -6165,7 +6194,7 @@ static int pa220_web_build_request_response(void)
 	/* K8 v27: web terminal file upload (informational file info). */
 	if (uri_len == 15 && !memcmp(q->uri, "/webterm/upload", 15)) {
 		if (memcmp(q->method, "POST", 4) || q->method[4]) {
-			printf("[web] /webterm/upload rejected: method not POST\n");
+			pa220_web_logf(1, "[web] /webterm/upload rejected: method not POST\n");
 			pa220_web_log_request(q, 405);
 			return pa220_web_build_method_error(q, 405);
 		}
@@ -6176,7 +6205,7 @@ static int pa220_web_build_request_response(void)
 	/* K8 v27: MAC descriptor inspection (EEPROM TLV backend). */
 	if (uri_len == 9 && !memcmp(q->uri, "/mac/info", 9)) {
 		if (memcmp(q->method, "GET", 3) || q->method[3]) {
-			printf("[web] /mac/info rejected: method not GET\n");
+			pa220_web_logf(1, "[web] /mac/info rejected: method not GET\n");
 			pa220_web_log_request(q, 405);
 			return pa220_web_build_method_error(q, 405);
 		}
@@ -6187,7 +6216,7 @@ static int pa220_web_build_request_response(void)
 	/* K8 v27: MAC descriptor write (EEPROM TLV backend). */
 	if (uri_len == 8 && !memcmp(q->uri, "/mac/set", 8)) {
 		if (memcmp(q->method, "POST", 4) || q->method[4]) {
-			printf("[web] /mac/set rejected: method not POST\n");
+			pa220_web_logf(1, "[web] /mac/set rejected: method not POST\n");
 			pa220_web_log_request(q, 405);
 			return pa220_web_build_method_error(q, 405);
 		}
@@ -6759,12 +6788,12 @@ static void pa220_web_service(u32 now)
 			    tcp_core_send_rst(&pa220_web_connection,
 					      tcp_ipv4_tx_emit,
 					      &pa220_web_peer) == 0)
-				printf("[web] listener guard: RST sent after "
+				pa220_web_logf(1, "[web] listener guard: RST sent after "
 				       "%ums idle, state=%d -- recovering\n",
 				       guard_ms,
 				       (int)pa220_web_connection.state);
 			else
-				printf("[web] listener guard: no progress "
+				pa220_web_logf(1, "[web] listener guard: no progress "
 				       "%ums state=%d closing=%u ready=%u "
 				       "-- recovering\n", guard_ms,
 				       (int)pa220_web_connection.state,
@@ -6967,7 +6996,7 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 		if (view.source_port != pa220_web_connection.remote_port) {
 			if (view.flags == TCP_FLAG_SYN && !view.payload_len &&
 			    adoptable) {
-				printf("[web] new SYN port %u supersedes slot "
+				pa220_web_logf(2, "[web] new SYN port %u supersedes slot "
 				       "(port %u state %d served %u) -- "
 				       "adopting, RST to old port\n",
 				       (unsigned)view.source_port,
@@ -6988,7 +7017,7 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 				 * served anything yet: leave the SYN alone --
 				 * the browser retransmits it and it adopts as
 				 * soon as the slot is between exchanges. */
-				printf("[web] new SYN port %u -- pending "
+				pa220_web_logf(2, "[web] new SYN port %u -- pending "
 				       "(slot state %d served %u req %u ready %u "
 				       "rxpend %d)\n",
 				       (unsigned)view.source_port,
@@ -6999,7 +7028,7 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 				       tcp_core_rx_pending(&pa220_web_connection));
 				return;
 			} else {
-				printf("[web] stray segment port %u state %d "
+				pa220_web_logf(2, "[web] stray segment port %u state %d "
 				       "flags 0x%02x len %u -- RST\n",
 				       (unsigned)view.source_port,
 				       (int)pa220_web_connection.state,
@@ -7026,7 +7055,7 @@ static void pa220_web_tcp_rx(const uchar *segment, unsigned len,
 			 * in a terminal state is a new connection too.
 			 * reset_listener clears the L2 peer, so it must be
 			 * re-learned or the SYN-ACK cannot be emitted. */
-			printf("[web] new SYN adopts terminal slot "
+			pa220_web_logf(2, "[web] new SYN adopts terminal slot "
 			       "(state=%d) -- re-listening\n",
 			       (int)pa220_web_connection.state);
 			pa220_web_reset_listener();
@@ -7117,7 +7146,7 @@ static int pa220_web_restore_env(const char *name, int changed, int had_value,
 	    (had_value && current && !strcmp(current, saved_value)))
 		return 0;
 	if (!current || strcmp(current, owned_value)) {
-		printf("pa220 web dhcpd: %s changed externally; not overwriting\n",
+		printf("[web] dhcpd: %s changed externally; not overwriting\n",
 		       name);
 		return -1;
 	}
@@ -7146,26 +7175,26 @@ static int pa220_web_stop(void)
 		if (pa220_web_restore_env("ethrotate", r->changed_ethrotate,
 					  r->had_ethrotate, r->saved_ethrotate,
 					  PA220_WEB_NO_ETH_ROTATION)) {
-			puts("pa220 web dhcpd: warning restoring ethrotate failed\n");
+			puts("[web] dhcpd: warning restoring ethrotate failed\n");
 			failed = 1;
 		}
 		if (pa220_web_restore_env("ethact", r->changed_ethact,
 					  r->had_ethact, r->saved_ethact,
 					  PA220_WEB_MGT_IFACE)) {
-			puts("pa220 web dhcpd: warning restoring ethact failed\n");
+			puts("[web] dhcpd: warning restoring ethact failed\n");
 			failed = 1;
 			ethact_restored = 0;
 		}
 		if (pa220_web_restore_env("ipaddr", r->changed_ipaddr,
 					  r->had_ipaddr, r->saved_ipaddr,
 					  PA220_WEB_DHCP_DEFAULT_IP)) {
-			puts("pa220 web dhcpd: warning restoring ipaddr failed\n");
+			puts("[web] dhcpd: warning restoring ipaddr failed\n");
 			failed = 1;
 		}
 		if (pa220_web_restore_env("netmask", r->changed_netmask,
 					  r->had_netmask, r->saved_netmask,
 					  PA220_WEB_DHCP_DEFAULT_MASK)) {
-			puts("pa220 web dhcpd: warning restoring netmask failed\n");
+			puts("[web] dhcpd: warning restoring netmask failed\n");
 			failed = 1;
 		}
 		/* eth_set_current() can rewrite even a value which we did not
@@ -7177,7 +7206,7 @@ static int pa220_web_stop(void)
 			if ((!r->had_ethact && current) ||
 			    (r->had_ethact &&
 			     (!current || strcmp(current, r->saved_ethact)))) {
-				puts("pa220 web dhcpd: ethact changed externally; "
+				puts("[web] dhcpd: ethact changed externally; "
 				     "not reselecting interface\n");
 				failed = 1;
 				ethact_restored = 0;
@@ -7196,7 +7225,7 @@ static int pa220_web_stop(void)
 			if ((!r->had_ethact && current) ||
 			    (r->had_ethact &&
 			     (!current || strcmp(current, r->saved_ethact)))) {
-				puts("pa220 web dhcpd: ethact changed during interface restore\n");
+				puts("[web] dhcpd: ethact changed during interface restore\n");
 				failed = 1;
 			}
 		}
@@ -7229,7 +7258,7 @@ static int pa220_web_start(int dhcpd_mode)
 	memset(r, 0, sizeof(*r));
 	if (dhcpd_mode) {
 		if (!eth_get_dev_by_name(PA220_WEB_MGT_IFACE)) {
-			puts("pa220 web dhcpd: physical PA-220 MGT interface octrgmii0 "
+			puts("[web] dhcpd: physical PA-220 MGT interface octrgmii0 "
 			     "is not registered; refusing fallback\n");
 			return CMD_RET_FAILURE;
 		}
@@ -7237,7 +7266,7 @@ static int pa220_web_start(int dhcpd_mode)
 		saved_value = getenv("ethact");
 		if (saved_value) {
 			if (strlen(saved_value) >= sizeof(r->saved_ethact)) {
-				puts("pa220 web dhcpd: ethact too long to restore safely\n");
+				puts("[web] dhcpd: ethact too long to restore safely\n");
 				r->env_snapshot = 0;
 				return CMD_RET_FAILURE;
 			}
@@ -7247,7 +7276,7 @@ static int pa220_web_start(int dhcpd_mode)
 		saved_value = getenv("ipaddr");
 		if (saved_value) {
 			if (strlen(saved_value) >= sizeof(r->saved_ipaddr)) {
-				puts("pa220 web dhcpd: ipaddr too long to restore safely\n");
+				puts("[web] dhcpd: ipaddr too long to restore safely\n");
 				r->env_snapshot = 0;
 				return CMD_RET_FAILURE;
 			}
@@ -7257,7 +7286,7 @@ static int pa220_web_start(int dhcpd_mode)
 		saved_value = getenv("netmask");
 		if (saved_value) {
 			if (strlen(saved_value) >= sizeof(r->saved_netmask)) {
-				puts("pa220 web dhcpd: netmask too long to restore safely\n");
+				puts("[web] dhcpd: netmask too long to restore safely\n");
 				r->env_snapshot = 0;
 				return CMD_RET_FAILURE;
 			}
@@ -7267,7 +7296,7 @@ static int pa220_web_start(int dhcpd_mode)
 		saved_value = getenv("ethrotate");
 		if (saved_value) {
 			if (strlen(saved_value) >= sizeof(r->saved_ethrotate)) {
-				puts("pa220 web dhcpd: ethrotate too long to restore safely\n");
+				puts("[web] dhcpd: ethrotate too long to restore safely\n");
 				r->env_snapshot = 0;
 				return CMD_RET_FAILURE;
 			}
@@ -7281,14 +7310,14 @@ static int pa220_web_start(int dhcpd_mode)
 		    strcmp(r->saved_ethrotate, PA220_WEB_NO_ETH_ROTATION)) {
 			r->changed_ethrotate = 1;
 			if (setenv("ethrotate", PA220_WEB_NO_ETH_ROTATION)) {
-				puts("pa220 web dhcpd: cannot disable interface rotation\n");
+				puts("[web] dhcpd: cannot disable interface rotation\n");
 				goto fail;
 			}
 		}
 		if (!r->had_ethact || strcmp(r->saved_ethact, PA220_WEB_MGT_IFACE)) {
 			r->changed_ethact = 1;
 			if (setenv("ethact", PA220_WEB_MGT_IFACE)) {
-				puts("pa220 web dhcpd: cannot select MGT interface\n");
+				puts("[web] dhcpd: cannot select MGT interface\n");
 				goto fail;
 			}
 		}
@@ -7313,22 +7342,22 @@ static int pa220_web_start(int dhcpd_mode)
 	eth_set_current();
 	dev = eth_get_dev();
 	if (!dev) {
-		puts("pa220 web: no current Ethernet device\n");
+		puts("[web] no current Ethernet device\n");
 		goto fail;
 	}
 	if (dhcpd_mode && strcmp(dev->name, PA220_WEB_MGT_IFACE)) {
-		puts("pa220 web dhcpd: current device is not octrgmii0; refusing "
+		puts("[web] dhcpd: current device is not octrgmii0; refusing "
 		     "to serve on another interface\n");
 		goto fail;
 	}
 	if (!memcmp(dev->enetaddr, zero_mac, sizeof(zero_mac)) ||
 	    !memcmp(dev->enetaddr, broadcast_mac, sizeof(broadcast_mac)) ||
 	    (dev->enetaddr[0] & 1)) {
-		puts("pa220 web: current Ethernet device has no valid MAC\n");
+		puts("[web] current Ethernet device has no valid MAC\n");
 		goto fail;
 	}
 	if (!NetOurIP) {
-		puts("pa220 web: ipaddr is not configured\n");
+		puts("[web] ipaddr is not configured\n");
 		goto fail;
 	}
 	if (dhcpd_mode && pa220_web_dhcpd_prepare())
@@ -7336,21 +7365,21 @@ static int pa220_web_start(int dhcpd_mode)
 
 	r->eth_attempted = 1;
 	if (eth_init(gd->bd) < 0) {
-		puts("pa220 web: Ethernet initialization failed\n");
+		puts("[web] Ethernet initialization failed\n");
 		goto fail;
 	}
 	/* eth_init() can change the current device and update its MAC from
 	 * the environment.  Do not register handlers until both are rechecked. */
 	if (dhcpd_mode && (eth_get_dev() != dev ||
 			   strcmp(dev->name, PA220_WEB_MGT_IFACE))) {
-		puts("pa220 web dhcpd: interface changed during initialization\n");
+		puts("[web] dhcpd: interface changed during initialization\n");
 		goto fail;
 	}
 	dev = eth_get_dev();
 	if (!dev || !memcmp(dev->enetaddr, zero_mac, sizeof(zero_mac)) ||
 	    !memcmp(dev->enetaddr, broadcast_mac, sizeof(broadcast_mac)) ||
 	    (dev->enetaddr[0] & 1)) {
-		puts("pa220 web: Ethernet MAC invalid after initialization\n");
+		puts("[web] Ethernet MAC invalid after initialization\n");
 		goto fail;
 	}
 	/* Refresh NetOurEther after eth_init() applies environment MAC values. */
@@ -7361,7 +7390,7 @@ static int pa220_web_start(int dhcpd_mode)
 	tcp_core_init(&pa220_web_connection);
 	if (tcp_core_listen(&pa220_web_connection, local_ip,
 			    PA220_WEB_TCP_PORT, initial_sequence)) {
-		puts("pa220 web: TCP listener initialization failed\n");
+		puts("[web] TCP listener initialization failed\n");
 		goto fail;
 	}
 
@@ -7453,7 +7482,7 @@ int pa220_maintenance_enable(void)
 	 * observation is only an admission check, never a substitute for the
 	 * external network ownership protocol required by this controller. */
 	if (!net_pa220_callbacks_idle()) {
-		puts("pa220 maintenance: network callbacks or ARP are busy\n");
+		puts("[web] maintenance: network callbacks or ARP are busy\n");
 		pa220_maintenance.desired = 0;
 		pa220_maintenance.failed = 1;
 		return CMD_RET_FAILURE;
@@ -7555,7 +7584,7 @@ int pa220_maintenance_poll(void)
 			pa220_maintenance.desired = 0;
 			pa220_maintenance.failed = 1;
 			pa220_maintenance.unsafe_cleanup = 1;
-			puts("pa220 maintenance: RX ownership lost; "
+			puts("[web] maintenance: RX ownership lost; "
 			     "service disabled\n");
 			break;
 		}
@@ -7574,7 +7603,7 @@ void pa220_maintenance_enter_cli(void)
 {
 	pa220_maintenance.cli_entered = 1;
 	if (pa220_maintenance_enable() && pa220_maintenance_serial_console_only())
-		puts("pa220 maintenance: automatic service unavailable\n");
+		puts("[web] maintenance: automatic service unavailable\n");
 }
 
 int pa220_maintenance_in_cli(void)
@@ -7606,16 +7635,16 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 		case PA220_MAINTENANCE_FAILED: state = "FAILED"; break;
 		default: state = "OFF"; break;
 		}
-		printf("pa220 maintenance: %s\n", state);
+		printf("[web] maintenance: %s\n", state);
 		if (pa220_maintenance.unsafe_cleanup)
-			puts("pa220 maintenance: cleanup incomplete; network commands blocked\n");
+			puts("[web] maintenance: cleanup incomplete; network commands blocked\n");
 		return CMD_RET_SUCCESS;
 	}
 	if (argc == 3 && !strcmp(argv[2], "stop"))
 		return pa220_maintenance_disable();
 	if (argc == 3 && !strcmp(argv[2], "start")) {
 		if (!pa220_maintenance.cli_entered) {
-			puts("pa220 maintenance: CLI scheduler not active\n");
+			puts("[web] maintenance: CLI scheduler not active\n");
 			return CMD_RET_FAILURE;
 		}
 		/* Retry only after a failure with complete rollback. */
@@ -7652,15 +7681,14 @@ int do_pa220_web(cmd_tbl_t *cmdtp, int flag, int argc,
 
 	if (pa220_web_start(dhcpd_mode))
 		return CMD_RET_FAILURE;
-	puts("pa220 web: bounded read-only HTTP service on TCP port 80\n");
-	puts("One request per connection; GET/HEAD; five read-only URIs.\n");
-	puts("Keep-Alive, pipelining and concurrent peers are disabled.\n");
-	puts("Press Ctrl-C to stop.\n");
+	printf("[web] uBootKit web UI on TCP port 80 (serial log level %d, "
+	       "env pa220_web_log=0..2)\n", pa220_web_log_level());
+	puts("[web] Press Ctrl-C to stop.\n");
 
 	while (!ctrlc())
 		(void)pa220_web_poll_once(0);
 
-	puts("\npa220 web: foreground service stopped by user\n");
+	puts("\n[web] stopped by user\n");
 	return pa220_web_stop();
 }
 

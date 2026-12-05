@@ -297,6 +297,32 @@ int main(void)
 	we_request(50016, 17000, head, NULL, body, sizeof(body));
 	WEC(strstr((const char *)pa220_web_response, "405") != NULL);
 
+	/* we-15 (v34 C): pa220_web_log is editable and selects the serial
+	 * verbosity; unset/invalid values mean the quiet level 0. */
+	we_connect(50017, 18000);
+	blen = (u32)snprintf(form, sizeof(form),
+	 "--7f3b9e2a\r\n"
+	 "Content-Disposition: form-data; name=\"name\"\r\n\r\n"
+	 "pa220_web_log\r\n"
+	 "--7f3b9e2a\r\n"
+	 "Content-Disposition: form-data; name=\"value\"\r\n\r\n"
+	 "2\r\n"
+	 "--7f3b9e2a--\r\n");
+	we_head(head, sizeof(head), "POST", "/env/set", blen);
+	we_request(50017, 18000, head, form, body, sizeof(body));
+	WEC(!strcmp(body, "ok"));
+	WEC(pa220_host_getenv("pa220_web_log") &&
+	    !strcmp(pa220_host_getenv("pa220_web_log"), "2"));
+	WEC(pa220_web_log_level() == 2);
+	setenv("pa220_web_log", "1");
+	WEC(pa220_web_log_level() == 1);
+	setenv("pa220_web_log", "7");
+	WEC(pa220_web_log_level() == 0);
+	setenv("pa220_web_log", "12");
+	WEC(pa220_web_log_level() == 0);
+	setenv("pa220_web_log", NULL);
+	WEC(pa220_web_log_level() == 0);
+
 	printf("WEBENV HOST: checks=%u failures=%u\n", we_checks, we_failures);
 	printf("WEBENV HOST: %s\n", we_failures ? "FAIL" : "PASS");
 	return we_failures ? 1 : 0;
