@@ -945,4 +945,12 @@ v27 未单独构建，随 c82f981e 在 run 47287839435 中首次构建（固件 
 5. 页面：apply.js 在 firmware 卡片内渲染安装选项；main.js 未改。
 6. 测试：`test_repart.c`（78 项）；`test_emmc.c` 按新擦除规则更新并加 bootcmd 断言（77 项）；模拟器改为真实 MBR/EBR + group 擦除；`audit/repart.js` 中英文完整流程。
 7. 体积估计：MIPS64 约增加 18–20 KB（v28c 余量 27,192 B），未验证，以 CI 窗口检查为准。
+8. 构建（用户同意）：CI 47459398249 → bin sha256 `df548e47…`，1,561,576 B，stage2 五门全过，余量 11,288 B（旧窗口）。
+
+## v29b —— SPI U-Boot 窗口扩大（2026-12-04，未构建）
+
+用户：不需要为了窗口上限精简页面脚本，下一版在 U-Boot 升级前多擦除一点空间。
+1. `PA220_WEB_UBOOT_WINDOW 0x200000`（0x250000..0x450000）。依据：两份 SPI dump 中 `[0x3D0000, 0xE00000)` 全为 0xFF；env 在 0xE00000；K7 反汇编表明 stage2 以 4 KiB 步进扫描起点到 0x600000，不限制镜像长度。
+2. 以前后端**没有**检查 U-Boot 镜像是否越窗（擦除块数直接按镜像大小计算）。现在 `/result`（`too_large`，不武装）和 `/uboot/apply` 两处都检查；`test_uboot.c` ub-17（UBOOT 101 项）。
+3. 备份页的 SPI 布局表（`u-boot/net/pa220_storage_uboot.c` custom 行）仍为 0x180000：按 AGENTS.md 只改 cmd_pa220_web.c，改它需要用户授权。
 

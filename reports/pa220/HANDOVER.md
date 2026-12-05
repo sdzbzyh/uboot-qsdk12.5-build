@@ -29,7 +29,7 @@
 ## 1. 设备与环境
 
 - 硬件：Palo Alto PA-220，CN7130-AAP pass1.2（Octeon III，4 核 1GHz / IO 500MHz / DDR 800MHz），8 GiB DRAM
-- SPI：W25Q128BV 16 MiB；自研 U-Boot 位于 custom 区 `0x250000+0x180000`
+- SPI：W25Q128BV 16 MiB；自研 U-Boot 位于 custom 区 `0x250000+0x200000`（v29b 起，原 `+0x180000`；`[0x3D0000,0xE00000)` 在 dump 中全为 0xFF；stage2 只限制起点 < 0x600000）
 - eMMC 分区（LBA/512B 扇区，权威值；来源：main 分支根目录 `emmc-sfdisk.txt` / `emmc-parted.txt` / `pa220-mmcblk0.img.txt`，以及 2026-12-04 设备 MBR 读回）：
 
 | 分区 | 起 LBA | 扇区数 | 类型 | 出厂文件系统 / 用途 |
@@ -94,6 +94,7 @@
 | — | c82f981e / publish **45c07fbd** | **47287839435** 成功 | **ef321026dafeb1fb… / 1,548,392 / aa504280** | 测试桩 cmd_tbl_s 的 usage 字段挪到 cmd 之后；设备验证：未验证 |
 | v28 | 1bf96c92 | 未构建 | — | initramfs / ptable / cdt；设备验证：不可烧录，已被 v28b 取代 |
 | v28b | 2cb86388 | 未构建 | — | 删除 cdt；ptable/cdt 上传类型一律拒绝；设备验证：未验证 |
+| **v29（P3）** | 74878502 + ce55ba11 / publish **6c5c92ef** | **47459398249** 成功 | **df548e471203b661… / 1,561,576** | P3：firmware 页安装选项（目标分区、bootcmd、重新分区 `/repart/*`）；擦除终点按 group 向下对齐；详见 K9；设备验证：未验证 |
 | **v28c** | dc1a1705 + 714082f2 / publish **23e53002** | **47356050909** 成功 | **55178e5301618d94… / 1,545,672 / 01b7df6c** | 刷写显示按 uBootKit 原版重做（apply.js，进度在卡片内）；U-Boot 更新并重启生效；initramfs 接受 MIPS ELF，命令顺序修正；env 只列已设置变量；webterm cmdlist 不再截断；/index.html；part2 目标保护；删除 v24 repartition 分支和 ptable/cdt 死代码；/api/storage JSON；详见 K8/IMPLEMENTATION.md v28c；设备验证：未验证 |
 
 v8–v18 的服务生命周期教训（静默丢弃→RST→年龄门→相位锁→状态不变式→显式提示）已收敛进 v20/v21，与本根因无关，细节见 IMPLEMENTATION.md。

@@ -280,6 +280,12 @@ static u64 pa220_web_backup_done;  /* bytes already handed to the stream */
  * POST /result U-Boot plan; consumed by the chunked POST /uboot/apply
  * walk; cleared by a new upload or by successful completion. */
 #define PA220_WEB_UBOOT_BASE  0x250000ULL
+/* v29b: the custom window grew from 0x180000 to 0x200000 (user, 2026-12-04:
+ * erase more instead of trimming the pages).  [0x3D0000, 0xE00000) is erased
+ * (0xFF) in both device SPI dumps; the OEM stage2 only bounds the image
+ * START (scan < 0x600000), not its length (K7 disassembly).  Every write is
+ * bounded by this window. */
+#define PA220_WEB_UBOOT_WINDOW 0x200000ULL
 #define PA220_WEB_UBOOT_CHUNK 0x10000u
 static u8 pa220_web_uboot_armed;
 static u32 pa220_web_uboot_ram_crc;    /* CRC over the whole image */
@@ -940,11 +946,25 @@ static u32 pa220_web_uboot_json(char *buf, u32 cap, u32 n)
 	return n;
 }
 
+/* v29b: whole 64 KiB erase blocks of the image must stay inside the window. */
+static int pa220_web_uboot_fits(u64 total)
+{
+	return total && ((total + PA220_WEB_UBOOT_CHUNK - 1) /
+			 PA220_WEB_UBOOT_CHUNK) * PA220_WEB_UBOOT_CHUNK <=
+		PA220_WEB_UBOOT_WINDOW;
+}
+
 static int pa220_web_build_uboot_result(const struct pa220_image_info *image)
 {
 	struct pa220_install_manifest manifest = pa220_web_manifest;
 	u32 n = 0;
 
+	if (!pa220_web_uboot_fits(image->total_size)) {
+		printf("[web] uboot image %u bytes exceeds the 0x%x window\n",
+		       (u32)image->total_size, (u32)PA220_WEB_UBOOT_WINDOW);
+		return pa220_web_build_fail_json("too_large",
+			"U-Boot image does not fit the SPI window");
+	}
 	if (!pa220_web_manifest_approved(&manifest))
 		return pa220_web_build_fail_json(
 			"unknown", "no approved install manifest");
@@ -1072,6 +1092,9 @@ static int pa220_web_build_uboot_apply(void)
 	    pa220_web_uboot_ram_crc)
 		return pa220_web_apply_fail("uboot",
 			"unknown", "RAM image changed since arming");
+	if (!pa220_web_uboot_fits(pa220_web_uboot_total))
+		return pa220_web_apply_fail("uboot", "too_large",
+			"U-Boot image does not fit the SPI window");
 	if (pa220_web_backup_parse_u64(fields.offset, &off) ||
 	    off % PA220_WEB_UBOOT_CHUNK || off >= pa220_web_uboot_total)
 		return pa220_web_apply_fail("uboot",

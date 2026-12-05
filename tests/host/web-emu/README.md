@@ -12,7 +12,7 @@ p5 16004112/24000048, p6 40004176/8000048, p7 48004240/3952 swap,
 p8 48008208/9794544), parsed by the real `pa220_partition_scan` -- so a
 `/repart/apply` changes what every page sees; erase snaps to whole 1024-sector
 groups like the card (P3).  Restart the emulator for a fresh factory disk.  16 MiB SPI (writes outside
-the U-Boot window 0x250000+0x180000 are logged as warnings), env, MAC
+the U-Boot window 0x250000+0x200000 are logged as warnings), env, MAC
 EEPROM (10 addresses), 8 GiB RAM.  `do_reset` and the initramfs
 `bootoctlinux` are logged, not executed.  The command table is empty, so
 the web terminal answers "unknown command" here (device: real table).

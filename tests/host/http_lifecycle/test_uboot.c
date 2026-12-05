@@ -640,6 +640,30 @@ int main(void)
   UBC(pa220_web_connection.state == TCP_CORE_LISTEN);
  }
 
+ /* ub-17 (v29b): SPI window 0x250000 + 0x200000.  An image whose 64 KiB
+  * erase blocks leave the window is refused at /result and at apply. */
+ {
+  UBC(PA220_WEB_UBOOT_WINDOW == 0x200000ULL);
+  UBC(pa220_web_uboot_fits(0x17d3e8ULL));      /* v29 product BIN */
+  UBC(pa220_web_uboot_fits(0x180001ULL));      /* past the old window */
+  UBC(pa220_web_uboot_fits(0x200000ULL));
+  UBC(!pa220_web_uboot_fits(0x1f0001ULL + 0x10000ULL));
+  UBC(!pa220_web_uboot_fits(0x200001ULL));
+  UBC(!pa220_web_uboot_fits(0ULL));
+  {
+   struct pa220_image_info big;
+   u32 n;
+
+   memset(&big, 0, sizeof(big));
+   big.total_size = 0x200001ULL;
+   pa220_web_uboot_armed = 0;
+   pa220_web_build_uboot_result(&big);
+   n = (u32)strlen(pa220_web_json_buf);
+   UBC(n > 0 && strstr(pa220_web_json_buf, "too_large") != NULL);
+   UBC(pa220_web_uboot_armed == 0);
+  }
+ }
+
  fprintf(stderr, "UBOOT HOST: checks=%u failures=%u\n", ub_checks,
          ub_failures);
  if (ub_failures) return 1;

@@ -23,12 +23,13 @@
 |---|---|---|
 | 本会话分支 | `arena/8dd2788f-uboot-qsdk12-5-build`（基于 v28 分支 `arena/fceca22a-…` 的 82f65e49） | git ls-remote |
 | 主线 | `arena/c9552be4-uboot-qsdk12-5-build` @ `45c07fbd`（还没有快进到 v28c） | git ls-remote |
-| **最新可烧录固件（v28c）** | `artifacts/pa220/builds/latest/u-boot-octeon_pa220.bin`：sha256 `55178e5301618d94a40711a6cc08de4bb58ab9c464561e53d995a3cc4006479f`，1,545,672 B，crc32 `01b7df6c`，离 SPI 窗口上限 0x180000 还有 27,192 B | CI run **47356050909**（构建 `714082f2`，发布提交 `23e53002`）；本机复算 sha256；与 CI 主 annotation（较大的 PRODUCT 构建）一致 |
+| **最新可烧录固件（v29 = P3）** | `artifacts/pa220/builds/latest/u-boot-octeon_pa220.bin`：sha256 `df548e471203b661d8ad6c0315ade40be86c10d050aa23d7802dc4334da126d5`，1,561,576 B（0x17D3E8），stage2 五门全过（magic / hcrc / board 20021 / len / dcrc 0x6d6c31b3），离旧窗口上限 0x180000 还有 11,288 B | CI run **47459398249**（构建 `ce55ba11`，发布提交 `6c5c92ef`）；本机复算 sha256 + `reports/pa220/K7/octeon-header-decode.py` |
+| 上一版（v28c） | `artifacts/pa220/builds/latest/u-boot-octeon_pa220.bin`：sha256 `55178e5301618d94a40711a6cc08de4bb58ab9c464561e53d995a3cc4006479f`，1,545,672 B，crc32 `01b7df6c`，离 SPI 窗口上限 0x180000 还有 27,192 B | CI run **47356050909**（构建 `714082f2`，发布提交 `23e53002`）；本机复算 sha256；与 CI 主 annotation（较大的 PRODUCT 构建）一致 |
 | 上一版可烧录固件 | sha256 `ef321026dafeb1fb…`（v27 + 网页终端 + MAC，run 47287839435） | Actions API |
 | 设备上实际运行的 U-Boot | 未知（v28c 未烧录、未验证） | — |
 | 设备 eMMC 状态 | 未重新分区（出厂 8 分区，见 HANDOVER §1）；OpenWrt initramfs-kernel 原始镜像在 p3 | 用户报告 |
 | 设备 bootcmd | `mmc read 0x21000000 0x7A21c0 0x17138 && bootoctlinux 0x21000000 numcores=4 endbootargs mem=0` | 用户报告 |
-| 进度 | P1 ✅；P2 ✅（v28b）；页面重做 + 全页面审查 ✅（v28c，已构建）；P3-0 ✅（并入 v28c）；**P3-1 ~ P3-5 ✅（代码 + host 测试 + 模拟器浏览器流程；未构建、未上设备）**；**下一步：用户同意后构建（P3-6），然后设备测试（K9 §9），再做 R 阶段（整盘写回 + 读写速度优化）** | git log |
+| 进度 | P1 ✅；P2 ✅（v28b）；页面重做 + 全页面审查 ✅（v28c，已构建）；P3-0 ✅（并入 v28c）；**P3-1 ~ P3-5 ✅（代码 + host 测试 + 模拟器浏览器流程；未构建、未上设备）**；v29 已构建（用户同意）；**v29b（未构建）**：SPI U-Boot 窗口扩大到 0x250000 + 0x200000，后端在 `/result` 和 apply 检查镜像不越窗；**下一步：设备测试 v29（K9 §9）；R 阶段（整盘写回 + 读写速度优化）等用户答复两个问题（见 §3）** | git log |
 
 ## 2. v28c 包含什么（详见 IMPLEMENTATION.md v28c 小节）
 - firmware / uboot / initramfs 页改为 uBootKit 原版空壳；`apply.js` 在原版卡片内完成 plan → 令牌 → apply，圆形进度，原版完成态。写入只由用户点击触发。
@@ -52,7 +53,10 @@
   - 页面（`assets/pa220-fsdata/apply.js`，fsdata 已重新生成）：firmware 卡片内“安装选项”（目标分区、bootcmd、重新分区面板）。main.js 未改。
   - 测试：`test_repart.c`（78 项，已入 `run.sh`）；`test_emmc.c` 更新到新擦除规则 + bootcmd（77 项）。8 组全部通过，gnu89 零警告。
   - 模拟器：真实出厂 MBR + EBR，真实分区扫描，group 擦除；`EMU_BUILD_ONLY=1`；新审查脚本 `tests/host/web-emu/audit/repart.js`。
-- 体积（未验证）：host `-Os` 对比 v28c，`cmd_pa220_web.o` 的 text 增加约 9.2 KB，apply.js 压缩后增加约 5.9 KB；MIPS64 估计共增加 18–20 KB，v28c 余量 27,192 B，**构建时必须看 CI 的窗口检查**。
+- 体积：v29 实测 1,561,576 B，比 v28c 增加 15,904 B，余量 11,288 B。用户 2026-12-04：**不需要为了窗口上限精简页面脚本**，改为扩大擦除窗口 → v29b 窗口 0x200000（[0x3D0000, 0xE00000) 在两份 SPI dump 里全为 0xFF；K7 反汇编：stage2 只限制镜像起点 < 0x600000，不限长度）。AGENTS.md 规则已同步。
+- 待用户答复（R 阶段）：
+  1. 上传速度瓶颈在 TCP 核心：`TCP_CORE_RX_CAPACITY 4096`（`u-boot/include/net/tcp.h`），ACK 在应用读走数据之前发出，只通告约 2.6 KB 窗口 → 每个往返最多 1–2 个段，约 1.3 MB/s。提速必须改 `tcp.h`/`tcp.c`，与 AGENTS.md“后端只改 cmd_pa220_web.c”冲突，需用户授权。同理 `u-boot/net/pa220_storage_uboot.c` 的 SPI 布局表 custom 行（备份页用）仍是 0x180000，改成 0x200000 也需授权。
+  2. 整盘写回的页面放在哪里（main.js 冻结，新增侧边栏入口不属于“与原版对齐”）。
 - 关键事实：原作者（sdzbzyh/pa220-openwrt）的持久化安装把 root 写死为 `/dev/mmcblk0p2` 并要求“没有 p3”，需要 mkfs，U-Boot 做不到。所以 P3 做的是“原始镜像写入用户选择的分区 + 按 LBA 引导 + 可选的受保护重分区”；持久化安装仍走“加载 Initramfs → pa220-install”。
 
 ## 4. 版本谱系（v24 之后）
@@ -67,6 +71,8 @@
 | — | c82f981e | 测试桩 cmd_tbl_s 的 usage 字段挪到 cmd 之后 | 47287839435 成功 → 45c07fbd / ef321026 | 未验证 |
 | v28 | 1bf96c92 | initramfs / ptable / cdt | 未构建 | 不可烧录，已被 v28b 取代 |
 | v28b | 2cb86388 | 删除 cdt；ptable/cdt 上传类型一律拒绝，不写盘 | 未单独构建 | — |
+| **v29（P3）** | 74878502 + ce55ba11 | 重分区 + 目标分区 + bootcmd + 擦除终点修正 | **47459398249 / df548e47**（发布提交 6c5c92ef） | 未验证 |
+| v29b | （本次） | SPI 窗口 0x200000 + 越窗检查 | 未构建 | — |
 | **v28c** | dc1a1705 + 714082f2 | 刷写显示按原版；审查修复；part2 保护；删除死代码 | **47356050909 / 55178e53**（发布提交 23e53002） | 未验证 |
 
 ## 5. 已知的坑（都已发生过）

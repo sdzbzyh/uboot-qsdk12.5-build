@@ -303,7 +303,7 @@ static int emu_fl_write(struct spi_flash *f, u32 off, size_t len,
 	(void)f;
 	if (off + len > sizeof(emu_flash))
 		return -1;
-	if (off < 0x250000 || off + len > 0x3d0000)
+	if (off < 0x250000 || off + len > 0x450000)
 		printf("[emu] !!! SPI write OUTSIDE U-Boot window off=0x%x\n",
 		       off);
 	memcpy(emu_flash + off, buf, len);

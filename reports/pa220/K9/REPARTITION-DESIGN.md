@@ -201,7 +201,7 @@
 | ~~P3-3~~ | `/result`：尾部擦除修正 + `set_bootcmd`；`/api/storage` 新字段 | **已完成**：`test_emmc.c`（77 项：尾部 group 不再被擦、无完整 group 不擦、bootcmd saved 且命令正确、无勾选时不改）；`test_repart.c` 增至 78 项 |
 | ~~P3-4~~ | 模拟器：稀疏 eMMC 上写真实出厂 MBR + 4 个 EBR，`pa220_host_storage_scan` 调用真实 `pa220_partition_scan`；模拟卡片的 group 擦除 | **已完成**；`EMU_BUILD_ONLY=1` 只构建 |
 | ~~P3-5~~ | 页面（apply.js） | **已完成**：`tests/host/web-emu/audit/repart.js`——英文 R1（1024 MiB + 剩余）和中文 R3（6 个分区：3 主 + 3 逻辑）完整流程：上传 → 预览 → 写分区表 → 目标自动切换 → 更新 → 完成态显示 bootcmd；无页面错误，卡片外无元素；U-Boot、Initramfs、firmware 默认流程回归通过 |
-| P3-6 | 文档 ✅ + 构建（**等用户同意**）+ 设备测试清单（§9） | 设备：未验证 |
+| ~~P3-6~~ | 文档 + 构建 + 设备测试清单（§9） | **已构建**（用户同意）：CI 47459398249，bin sha256 `df548e47…`，1,561,576 B，stage2 五门全过；设备：未验证 |
 | R-1..R-4 | 整盘写回，见 §8 | |
 
 ## 7. 用户答复与剩余问题
