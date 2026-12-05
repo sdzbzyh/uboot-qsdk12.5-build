@@ -954,3 +954,17 @@ v27 未单独构建，随 c82f981e 在 run 47287839435 中首次构建（固件 
 2. 以前后端**没有**检查 U-Boot 镜像是否越窗（擦除块数直接按镜像大小计算）。现在 `/result`（`too_large`，不武装）和 `/uboot/apply` 两处都检查；`test_uboot.c` ub-17（UBOOT 101 项）。
 3. 备份页的 SPI 布局表（`u-boot/net/pa220_storage_uboot.c` custom 行）仍为 0x180000：按 AGENTS.md 只改 cmd_pa220_web.c，改它需要用户授权。
 
+## R 阶段 —— 读写速度 + 整盘镜像写回（2026-12-05，未构建）
+
+用户授权（2026-12-05）：可改 `tcp.h`/`tcp.c`/`pa220_storage_uboot.c`；写回页面放在备份页；不为 SPI 窗口精简页面脚本。
+
+**R-a（提交 c6a010da）**
+1. TCP 接收缓冲 `TCP_CORE_RX_CAPACITY` 4096 → 32768；通告窗口按缓冲剩余空间计算（`rx_head`/`rx_wnd_adv`），应用读走 ≥ 8 KiB 后在 `tcp_core_poll` 发窗口更新 ACK；缓冲惰性压缩。
+2. 修复：在途段长度 `inflight_len` 是 u8，1460 被截成 180，重传时只发 180 字节 → 丢包后连接卡死。改为 u16。
+3. 备份页 SPI 布局表 custom 行 0x180000 → 0x200000（`pa220_storage_uboot.c` + 模拟器）。
+4. 测试：`test_http_lifecycle.c` 场景 30–32（窗口通告、窗口更新、整段重传长度）。模拟器 48 MB 上传 1.16 s → 1.146 s（回环上看不出差别，设备速度未验证）。
+
+**R-b（本次）整盘写回**：协议、规则与测试见 `reports/pa220/K9/REPARTITION-DESIGN.md` §8。
+1. 后端：`/restore/plan`、`/restore/segment`、`/restore/zero`（16 MiB 原始段，CRC32，按 group 擦除，512 KiB 块写入 + 回读，全零块跳过，第 0 段最后、LBA 0 最后，续传，GPT→MBR 清尾）。表单新增 `length` 字段。
+2. 页面：`backup.html` 新卡片 + `restore.js`（新资产，fsdata 已重新生成）；main.js 未改。
+3. 测试：`test_restore.c`（RESTORE 37/0，已入 `run.sh`）；`audit/restore.js`（中英文：中断 + 续传 + 盘上 CRC 一致）；模拟器新增调试路由 `GET /__emu/mmc-crc`（只存在于模拟器）。8 组测试全部通过，gnu89 零警告。

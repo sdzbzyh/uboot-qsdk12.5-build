@@ -327,6 +327,8 @@ struct spi_flash *pa220_host_flash_probe(void)
 	return &emu_sf;
 }
 
+static u8 emu_out_scratch[512];
+
 /* ---- request replay through the fake NIC ---- */
 static u32 emu_seq;
 static const u8 *emu_req;
@@ -375,6 +377,55 @@ void eth_rx(void)
 	rx_events++;
 }
 
+/* Emulator-only debug route (never part of the device build):
+ *   GET /__emu/mmc-crc?lba=<n>&count=<n>  -> CRC32 (IEEE) of those sectors
+ * lets the browser audits verify what a write flow left on the card,
+ * because host-build /backup streams a synthetic pattern. */
+static int emu_debug_route(int fd, const unsigned char *req, unsigned len)
+{
+	static const char pre[] = "GET /__emu/mmc-crc?";
+	unsigned long long lba = 0, cnt = 0, k;
+	u32 crc = 0xffffffffu;
+	char body[160], hdr[160];
+	u8 sec[512];
+	const char *q;
+	int i, bl, hl;
+
+	if (len < sizeof(pre) - 1 || memcmp(req, pre, sizeof(pre) - 1))
+		return 0;
+	q = strstr((const char *)req, "lba=");
+	if (q)
+		lba = strtoull(q + 4, NULL, 0);
+	q = strstr((const char *)req, "count=");
+	if (q)
+		cnt = strtoull(q + 6, NULL, 0);
+	if (lba + cnt > EMU_MMC_SECTORS)
+		cnt = 0;
+	for (k = 0; k < cnt; k++) {
+		emu_mmc_read(0, (unsigned long)(lba + k), 1, sec);
+		for (i = 0; i < 512; i++) {
+			int b;
+
+			crc ^= sec[i];
+			for (b = 0; b < 8; b++)
+				crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+		}
+	}
+	crc ^= 0xffffffffu;
+	bl = snprintf(body, sizeof(body),
+		      "{\"lba\":%llu,\"count\":%llu,\"crc32\":\"%08x\"}",
+		      lba, cnt, (unsigned)crc);
+	hl = snprintf(hdr, sizeof(hdr),
+		      "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+		      "Content-Length: %d\r\nConnection: close\r\n\r\n", bl);
+	memcpy(emu_out_scratch, hdr, (size_t)hl);
+	memcpy(emu_out_scratch + hl, body, (size_t)bl);
+	emu_sock_reply(fd, emu_out_scratch, (unsigned)(hl + bl));
+	printf("[emu] debug mmc-crc lba=%llu count=%llu -> %08x\n", lba, cnt,
+	       (unsigned)crc);
+	return 1;
+}
+
 int main(int argc, char **argv)
 {
 	int port = argc > 1 ? atoi(argv[1]) : 8080;
@@ -417,6 +468,10 @@ int main(int argc, char **argv)
 
 		if (fd < 0)
 			continue;
+		if (emu_debug_route(fd, req, len)) {
+			free(req);
+			continue;
+		}
 		reset_exchange("");
 		emu_req = req;
 		emu_req_len = len;

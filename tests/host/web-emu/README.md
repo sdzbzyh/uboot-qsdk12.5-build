@@ -25,6 +25,10 @@ the web terminal answers "unknown command" here (device: real table).
 Log lines: `[emu]` (requests, eMMC writes, resets) and the backend's own
 `[web]` serial lines.  Rebuild after regenerating fsdata.
 
+Emulator-only debug route (not in the device build): `GET /__emu/mmc-crc?lba=<n>&count=<n>`
+returns the CRC32 of those emulated eMMC sectors.  Host-build `/backup`
+streams a synthetic pattern, so use this to verify what a write flow left.
+
 ## Audit scripts (`audit/`, need puppeteer-core + a Chromium)
 
 Point `PPTR` at `puppeteer-core` and either `CHROME` at a Chromium
@@ -37,4 +41,5 @@ binary or `SPARTICUZ` at `@sparticuz/chromium`.
 | `flow.js <base> <page> <file> <continue\|reboot\|none> <outdir> [lang]` | upload page end to end: select -> Upload -> Update / Update & Reboot, a screenshot and the visible state (title, hint, visible area, circle %) at every change, plus the request sequence |
 | `buttons.js <base> <lang> <pages…>` | clicks every visible button/select (fresh load each) and reports what it did; `ACCEPT=1` accepts confirm dialogs |
 | `repart.js <base> <file> <outdir> [lang] [region] [sizes] [continue\|reboot\|none]` | P3 firmware install options end to end: upload -> repartition (plan, compare, confirm, apply) -> target follows the new partition -> Update -> done state with the bootcmd line; checks nothing renders outside the card. `sizes` is a comma list, an empty item = rest (e.g. `1024,`) |
+| `restore.js <base> <outdir> [lang]` | R stage full-image restore on the backup page: builds a 40 MiB MBR image (one all-zero segment), pick -> tick -> start -> stop -> pick again (resume) -> done table; then compares the card with `GET /__emu/mmc-crc` |
 | `steps.js <base> <lang> <scenario…>` | multi-step scenarios: `env-edit env-add env-delete mac-save webterm-help initramfs-boot:<file>` |

@@ -384,7 +384,7 @@ bootoctlinux 0x21000000 numcores=4 endbootargs mem=0
 
 U-Boot 本体在 SPI custom 区。若烧挂（串口无输出/启动失败）：
 1. **首选**：PA-220 OEM 救援流程进入原厂 U-Boot（若有外部可引导介质/恢复镜像，参考 `raw_spi_*.bin` 全量 dump 回写 `sf write 0x0`）
-2. kermit：`loadb 0x20000000` 发新 BIN → `sf erase 0x250000 0x180000` → `sf write 0x20000000 0x250000 <len>` → `sf read 0x23000000 0x250000 <len>` + crc32 对账 → reset
+2. kermit：`loadb 0x20000000` 发新 BIN → `sf erase 0x250000 0x200000`（v29b 起窗口 0x200000；v29 及更早的 bin 都小于 0x180000，同样适用） → `sf write 0x20000000 0x250000 <len>` → `sf read 0x23000000 0x250000 <len>` + crc32 对账 → reset
 3. USB：`usb start` → `fatload usb 0:1 0x20000000 <file>` → 同上
 4. TFTP：仅收 uImage 包装（magic 0x27051956）——`tftp 0x21000000 uboot.uImage` 后 `cp.b 0x21000040 0x20000000 <len-64>` 剥头再写
 

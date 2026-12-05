@@ -192,6 +192,21 @@ CC=${CC:-cc}
 "$BUILD_DIR/test_repart"
 "$CC" -std=gnu99 -O2 -g -Wall -Wextra -DPA220_IMAGE_HOST_TEST -DPA220_PARTITION_HOST_TEST -DPA220_INSTALL_PLAN_HOST_TEST -DPA220_WEB_HOST_TEST \
   -I"$TEST_DIR/include" -I"$ROOT/u-boot/include" \
+  "$TEST_DIR/test_restore.c" \
+  "$ROOT/u-boot/net/tcp.c" \
+  "$ROOT/u-boot/net/http_request.c" \
+  "$ROOT/u-boot/net/http_handler.c" \
+  "$ROOT/u-boot/net/http_handler_uboot.c" \
+  "$ROOT/u-boot/net/pa220_dhcpd_core.c" \
+  "$ROOT/u-boot/net/pa220_dhcpd_adapter.c" \
+  "$ROOT/u-boot/net/pa220_fsdata.c" \
+  "$ROOT/u-boot/board/octeon/pa220/pa220_image.c" \
+  "$ROOT/u-boot/board/octeon/pa220/pa220_partition.c" \
+  "$ROOT/u-boot/board/octeon/pa220/pa220_install_plan.c" \
+  -o "$BUILD_DIR/test_restore"
+"$BUILD_DIR/test_restore"
+"$CC" -std=gnu99 -O2 -g -Wall -Wextra -DPA220_IMAGE_HOST_TEST -DPA220_PARTITION_HOST_TEST -DPA220_INSTALL_PLAN_HOST_TEST -DPA220_WEB_HOST_TEST \
+  -I"$TEST_DIR/include" -I"$ROOT/u-boot/include" \
   "$TEST_DIR/test_emmc.c" \
   "$ROOT/u-boot/net/tcp.c" \
   "$ROOT/u-boot/net/http_request.c" \

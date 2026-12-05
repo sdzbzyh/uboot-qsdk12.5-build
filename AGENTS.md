@@ -29,6 +29,7 @@
 - C89/GNU89，GCC 零警告（隐式声明视为错误）。串口插桩每个事件一行，以 `[web]` 为前缀。
 - 改页面资源（`assets/pa220-fsdata/`）后必须重新生成 pa220_fsdata.c。
 - `main.js` 是 uBootKit 原版前端，除了让侧边栏与原版对齐，不做修改。它的 `appInit` 会用 `body.innerHTML` 重绘页面，页面里的静态面板必须能在活的 DOM 中重建（参考 ensureApplyPanel）。
+- 页面脚本：upload 类页面（firmware / uboot / initramfs）由 `apply.js` 包装 FileUploadComponent；备份页的“写回完整 eMMC 镜像”卡片写在 `backup.html` 里（main.js 不重绘备份页），由 `restore.js` 接管（R 阶段，用户 2026-12-05 指定放在备份页、不加侧边栏入口）。新增页面脚本要加进 `scripts/generate-pa220-fsdata.py` 的 ASSET_MAP。不要为了 SPI 窗口精简页面脚本（用户 2026-12-05），窗口不够就扩大擦除窗口。
 - 刷写进度一律用 uBootKit 圆形进度（`.bar-circle` + `--percent`），不加线性进度条。
 - 推送前跑 `pa220-p5-2c-octeon.yml` 里的全部 8 组测试：http-lifecycle、service-sanitized、timewait-sanitized、dhcpd-core、dhcpd-adapter、command-dispatch、cli-hooks、ubootenter。
 

@@ -46,6 +46,8 @@ ASSET_MAP = {
     # v28c: PA-220 plan -> token -> apply -> read-back driver for the
     # firmware/uboot upload cards (wraps FileUploadComponent).
     "apply.js": ("/apply.js", "application/javascript", True),
+    # R stage: full-image restore card on the backup page.
+    "restore.js": ("/restore.js", "application/javascript", True),
 }
 HEADER_SENTINEL = "PA220_FSDATA_GENERATED_V1"
 

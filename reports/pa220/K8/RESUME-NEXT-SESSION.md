@@ -1,4 +1,4 @@
-# PA-220 接续文档（2026-12-04，会话 8dd2788f 收尾时更新）
+# PA-220 接续文档（2026-12-05，会话 8dd2788f 更新）
 
 > 所有结论都经远端仓库或 GitHub Actions 记录核对过。证据列中写“用户报告”的，表示来自用户贴出的输出。
 > 现行规则见根目录 AGENTS.md。本文给出当前状态和下一步。历史细节见 `reports/pa220/K8/IMPLEMENTATION.md`（逐版本）和 `reports/pa220/HANDOVER.md`（导航 + 设备事实）。
@@ -29,7 +29,7 @@
 | 设备上实际运行的 U-Boot | 未知（v28c 未烧录、未验证） | — |
 | 设备 eMMC 状态 | 未重新分区（出厂 8 分区，见 HANDOVER §1）；OpenWrt initramfs-kernel 原始镜像在 p3 | 用户报告 |
 | 设备 bootcmd | `mmc read 0x21000000 0x7A21c0 0x17138 && bootoctlinux 0x21000000 numcores=4 endbootargs mem=0` | 用户报告 |
-| 进度 | P1 ✅；P2 ✅（v28b）；页面重做 + 全页面审查 ✅（v28c，已构建）；P3-0 ✅（并入 v28c）；**P3-1 ~ P3-5 ✅（代码 + host 测试 + 模拟器浏览器流程；未构建、未上设备）**；v29 已构建（用户同意）；**v29b（未构建）**：SPI U-Boot 窗口扩大到 0x250000 + 0x200000，后端在 `/result` 和 apply 检查镜像不越窗；**下一步：设备测试 v29（K9 §9）；R 阶段（整盘写回 + 读写速度优化）等用户答复两个问题（见 §3）** | git log |
+| 进度 | P1 ✅；P2 ✅（v28b）；页面重做 + 全页面审查 ✅（v28c，已构建）；P3-0 ✅（并入 v28c）；**P3-1 ~ P3-5 ✅（代码 + host 测试 + 模拟器浏览器流程；未构建、未上设备）**；v29 已构建（用户同意）；**v29b（未构建）**：SPI U-Boot 窗口扩大到 0x250000 + 0x200000，后端在 `/result` 和 apply 检查镜像不越窗；**R 阶段（未构建）**：R-a TCP 32 KiB 接收窗口 + `inflight_len` u8 截断修复 + 布局表 custom 行 0x200000（c6a010da）；R-b 备份页整盘镜像写回（`/restore/*` + `restore.js`，见 K9 §8）。**下一步：等用户同意后构建 v30；设备测试 v29/v30（K9 §9）** | git log |
 
 ## 2. v28c 包含什么（详见 IMPLEMENTATION.md v28c 小节）
 - firmware / uboot / initramfs 页改为 uBootKit 原版空壳；`apply.js` 在原版卡片内完成 plan → 令牌 → apply，圆形进度，原版完成态。写入只由用户点击触发。
@@ -54,7 +54,7 @@
   - 测试：`test_repart.c`（78 项，已入 `run.sh`）；`test_emmc.c` 更新到新擦除规则 + bootcmd（77 项）。8 组全部通过，gnu89 零警告。
   - 模拟器：真实出厂 MBR + EBR，真实分区扫描，group 擦除；`EMU_BUILD_ONLY=1`；新审查脚本 `tests/host/web-emu/audit/repart.js`。
 - 体积：v29 实测 1,561,576 B，比 v28c 增加 15,904 B，余量 11,288 B。用户 2026-12-04：**不需要为了窗口上限精简页面脚本**，改为扩大擦除窗口 → v29b 窗口 0x200000（[0x3D0000, 0xE00000) 在两份 SPI dump 里全为 0xFF；K7 反汇编：stage2 只限制镜像起点 < 0x600000，不限长度）。AGENTS.md 规则已同步。
-- 待用户答复（R 阶段）：
+- R 阶段：两个问题用户已于 2026-12-05 答复（授权改 TCP 核心和布局表；写回放备份页），均已实现，见 K8 IMPLEMENTATION.md “R 阶段”和 K9 §8。以下为当时的分析，保留备查：
   1. 上传速度瓶颈在 TCP 核心：`TCP_CORE_RX_CAPACITY 4096`（`u-boot/include/net/tcp.h`），ACK 在应用读走数据之前发出，只通告约 2.6 KB 窗口 → 每个往返最多 1–2 个段，约 1.3 MB/s。提速必须改 `tcp.h`/`tcp.c`，与 AGENTS.md“后端只改 cmd_pa220_web.c”冲突，需用户授权。同理 `u-boot/net/pa220_storage_uboot.c` 的 SPI 布局表 custom 行（备份页用）仍是 0x180000，改成 0x200000 也需授权。
   2. 整盘写回的页面放在哪里（main.js 冻结，新增侧边栏入口不属于“与原版对齐”）。
 - 关键事实：原作者（sdzbzyh/pa220-openwrt）的持久化安装把 root 写死为 `/dev/mmcblk0p2` 并要求“没有 p3”，需要 mkfs，U-Boot 做不到。所以 P3 做的是“原始镜像写入用户选择的分区 + 按 LBA 引导 + 可选的受保护重分区”；持久化安装仍走“加载 Initramfs → pa220-install”。
@@ -72,7 +72,9 @@
 | v28 | 1bf96c92 | initramfs / ptable / cdt | 未构建 | 不可烧录，已被 v28b 取代 |
 | v28b | 2cb86388 | 删除 cdt；ptable/cdt 上传类型一律拒绝，不写盘 | 未单独构建 | — |
 | **v29（P3）** | 74878502 + ce55ba11 | 重分区 + 目标分区 + bootcmd + 擦除终点修正 | **47459398249 / df548e47**（发布提交 6c5c92ef） | 未验证 |
-| v29b | （本次） | SPI 窗口 0x200000 + 越窗检查 | 未构建 | — |
+| v29b | 1ff65613 | SPI 窗口 0x200000 + 越窗检查 | 未构建 | — |
+| R-a | c6a010da | TCP 32 KiB 接收窗口、inflight_len 修复、布局表 0x200000 | 未构建 | — |
+| R-b（v30 候选） | （本次） | 备份页整盘镜像写回 | 未构建 | — |
 | **v28c** | dc1a1705 + 714082f2 | 刷写显示按原版；审查修复；part2 保护；删除死代码 | **47356050909 / 55178e53**（发布提交 23e53002） | 未验证 |
 
 ## 5. 已知的坑（都已发生过）

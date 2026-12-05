@@ -412,6 +412,8 @@ struct pa220_web_form_fields {
 	char types[64];
 	char allow_p2[8];
 	char set_bootcmd[8];
+	/* R stage: /restore/plan write length (bytes from LBA 0). */
+	char length[24];
 	/* K8.5: /env/set|unset|reset fields. */
 	char ename[32];
 	char evalue[256];
@@ -675,6 +677,9 @@ static void pa220_web_parse_form_fields(const u8 *body, u32 len,
 		} else if (!memcmp(fn, "set_bootcmd", 11) && fn[11] == '"') {
 			dest = f->set_bootcmd;
 			dest_cap = sizeof(f->set_bootcmd);
+		} else if (!memcmp(fn, "length", 6) && fn[6] == '"') {
+			dest = f->length;
+			dest_cap = sizeof(f->length);
 		} else if (!memcmp(fn, "start", 5) && fn[5] == '"') {
 			dest = f->start;
 			dest_cap = sizeof(f->start);
@@ -2381,6 +2386,391 @@ static int pa220_web_build_repart_apply(void)
 	return pa220_web_repart_applied_response(0);
 }
 
+/* ================= R stage: full-image restore =================
+ * Writes a whole-disk image (a dd backup of the eMMC) from the backup page.
+ * One upload cannot hold 29.6 GB (64 MiB body cap, RAM), so the page slices
+ * the file into 16 MiB segments and posts each as a raw body:
+ *   POST /restore/plan              size, length, allow_p2=1, name
+ *        -> token RESTORE-%08x, segment size/count, verified-segment map
+ *   POST /restore/segment?i=&c=&t=  raw bytes of segment i, CRC32 c
+ *   POST /restore/zero?i=&t=        segment i is all zeros (not uploaded)
+ * Every segment is erased (whole groups), written in 512 KiB chunks through
+ * the aligned stage buffer and read back.  Segment 0 is accepted only after
+ * every other segment verified, and inside it LBA 0 is written last: until
+ * that single sector lands the disk keeps its old partition table.  The plan
+ * survives in RAM, so a re-plan of the same file resumes where it stopped.
+ * Overwrites part2 by definition: allow_p2=1 is mandatory. */
+#define PA220_WEB_RESTORE_SEG		(16u * 1024u * 1024u)
+#define PA220_WEB_RESTORE_SEG_SECTORS	(PA220_WEB_RESTORE_SEG / 512u)
+#define PA220_WEB_RESTORE_MAX_SEGS	4096u /* 64 GiB */
+
+static struct {
+	u8 armed;
+	u8 complete;
+	u8 was_gpt;
+	u64 size;     /* image bytes (informational) */
+	u64 length;   /* bytes written from LBA 0 (512-multiple) */
+	u64 capacity; /* card sectors at plan time */
+	u32 segments;
+	u32 done;
+	char token[24];
+	char name[32];
+	u8 map[PA220_WEB_RESTORE_MAX_SEGS / 8];
+} pa220_web_restore;
+static u8 pa220_web_restore_upload; /* current drain: raw segment body */
+
+static u32 pa220_web_restore_seg_bytes(u32 i)
+{
+	u64 off = (u64)i * PA220_WEB_RESTORE_SEG;
+	u64 left = pa220_web_restore.length - off;
+
+	return left > PA220_WEB_RESTORE_SEG ? PA220_WEB_RESTORE_SEG : (u32)left;
+}
+
+/* Value of "?k=" / "&k=" in the request target (bounded copy). */
+static int pa220_web_restore_query(const char *uri, const char *key,
+				   char *out, u32 cap)
+{
+	const char *q = strchr(uri, '?');
+	u32 klen = (u32)strlen(key), n = 0;
+
+	while (q) {
+		q++;
+		if (!strncmp(q, key, klen) && q[klen] == '=') {
+			q += klen + 1;
+			while (q[n] && q[n] != '&' && n + 1 < cap) {
+				out[n] = q[n];
+				n++;
+			}
+			out[n] = '\0';
+			return 0;
+		}
+		q = strchr(q, '&');
+	}
+	if (cap)
+		out[0] = '\0';
+	return -1;
+}
+
+static u32 pa220_web_restore_json_head(u32 n)
+{
+	return pa220_web_json_append(pa220_web_json_buf,
+		sizeof(pa220_web_json_buf), n,
+		"{\"status\":\"success\",\"info\":{\"segment\":%u,"
+		"\"segments\":%u,\"done\":%u,\"length\":%llu,"
+		"\"capacity_sectors\":%llu,\"complete\":%u",
+		PA220_WEB_RESTORE_SEG, pa220_web_restore.segments,
+		pa220_web_restore.done,
+		(unsigned long long)pa220_web_restore.length,
+		(unsigned long long)pa220_web_restore.capacity,
+		(u32)pa220_web_restore.complete);
+}
+
+/* POST /restore/plan: validate and arm (no write). */
+static int pa220_web_build_restore_plan(void)
+{
+	struct pa220_web_form_fields fields;
+	static struct pa220_partition_table live;
+	block_dev_desc_t *d;
+	u64 size = 0, length = 0;
+	u32 segs, i, n = 0, crc;
+
+	pa220_web_parse_form_fields(pa220_web_result_capture,
+				    pa220_web_upload_received, &fields);
+	printf("[web] restore plan: size=%s length=%s allow_p2=%s\n",
+	       fields.size[0] ? fields.size : "<empty>",
+	       fields.length[0] ? fields.length : "<all>",
+	       fields.allow_p2[0] ? fields.allow_p2 : "0");
+	d = pa220_web_mmc_dev();
+	if (!d || d->blksz != 512 || !d->block_read || !d->block_write)
+		return pa220_web_apply_fail("restore", "storage_unavailable",
+					    "eMMC not available");
+	if (pa220_web_backup_parse_u64(fields.size, &size) || !size ||
+	    size % 512ULL)
+		return pa220_web_apply_fail("restore", "bad_size",
+			"image size must be a non-zero multiple of 512");
+	length = size;
+	if (fields.length[0] &&
+	    pa220_web_backup_parse_u64(fields.length, &length))
+		return pa220_web_apply_fail("restore", "bad_size",
+					    "bad write length");
+	if (!length || length % 512ULL || length > size)
+		return pa220_web_apply_fail("restore", "bad_size",
+			"write length must be a multiple of 512 inside the "
+			"image");
+	if (length / 512ULL > (u64)d->lba)
+		return pa220_web_apply_fail("restore", "too_large",
+			"the image is larger than the eMMC");
+	segs = (u32)((length + PA220_WEB_RESTORE_SEG - 1) /
+		     PA220_WEB_RESTORE_SEG);
+	if (segs > PA220_WEB_RESTORE_MAX_SEGS)
+		return pa220_web_apply_fail("restore", "too_large",
+					    "image too large");
+	if (strcmp(fields.allow_p2, "1"))
+		return pa220_web_apply_fail("restore", "p2_protected",
+			"a full-disk restore overwrites part2: tick the "
+			"confirmation");
+	/* Same file, same length, not finished: resume. */
+	if (!(pa220_web_restore.armed && !pa220_web_restore.complete &&
+	      pa220_web_restore.size == size &&
+	      pa220_web_restore.length == length &&
+	      pa220_web_restore.capacity == (u64)d->lba &&
+	      !strncmp(pa220_web_restore.name, fields.ename,
+		       sizeof(pa220_web_restore.name) - 1))) {
+		memset(&pa220_web_restore, 0, sizeof(pa220_web_restore));
+		pa220_web_restore.size = size;
+		pa220_web_restore.length = length;
+		pa220_web_restore.capacity = (u64)d->lba;
+		pa220_web_restore.segments = segs;
+		i = (u32)strlen(fields.ename);
+		if (i > sizeof(pa220_web_restore.name) - 1)
+			i = sizeof(pa220_web_restore.name) - 1;
+		memcpy(pa220_web_restore.name, fields.ename, i);
+		crc = pa220_web_crc32(0, (const u8 *)&size, sizeof(size));
+		crc = pa220_web_crc32(crc, (const u8 *)&length,
+				      sizeof(length));
+		crc = pa220_web_crc32(crc, (const u8 *)fields.ename,
+				      (u32)strlen(fields.ename));
+		i = (u32)get_timer(0);
+		crc = pa220_web_crc32(crc, (const u8 *)&i, sizeof(i));
+		sprintf(pa220_web_restore.token, "RESTORE-%08x", crc);
+		pa220_web_restore.armed = 1;
+	}
+	pa220_web_repart_scan(0, &live);
+	pa220_web_restore.was_gpt = (u8)(live.format == PA220_PT_GPT);
+	/* Any other armed write used the old disk contents. */
+	pa220_web_mmc_armed = 0;
+	pa220_web_repart.valid = 0;
+	printf("[web] restore plan armed: %u segments, %u verified, "
+	       "confirm=%s\n", segs, pa220_web_restore.done,
+	       pa220_web_restore.token);
+	n = pa220_web_restore_json_head(n);
+	n = pa220_web_json_append(pa220_web_json_buf,
+		sizeof(pa220_web_json_buf), n,
+		",\"confirm\":\"%s\",\"format\":\"%s\",\"map\":\"",
+		pa220_web_restore.token, pa220_web_repart_format_name(&live));
+	for (i = 0; i < (segs + 7) / 8; i++)
+		n = pa220_web_json_append(pa220_web_json_buf,
+			sizeof(pa220_web_json_buf), n, "%02x",
+			pa220_web_restore.map[i]);
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, "\"");
+	n = pa220_web_repart_json_table(n, "current", &live);
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, "}}");
+	return pa220_web_repart_respond(n);
+}
+
+/* Write (or zero) sectors [lba, lba+count) from src (NULL = zeros) in
+ * stage-buffer chunks with readback.  Zero chunks that already read back
+ * as zero after the erase are not programmed. */
+static int pa220_web_restore_write(block_dev_desc_t *d, u64 lba, u32 count,
+				   const u8 *src, u32 *skipped)
+{
+	u32 done = 0, chunk, k, v;
+
+	while (done < count) {
+		chunk = count - done;
+		if (chunk > PA220_WEB_MMC_CHUNK_SECTORS)
+			chunk = PA220_WEB_MMC_CHUNK_SECTORS;
+		if (!src) {
+			int clean = 1;
+
+			for (k = 0; k < chunk && clean; k += v) {
+				v = chunk - k;
+				if (v > sizeof(pa220_web_mmc_verify) / 512u)
+					v = sizeof(pa220_web_mmc_verify) / 512u;
+				if (d->block_read(d->dev,
+						  (lbaint_t)(lba + done + k),
+						  (lbaint_t)v,
+						  pa220_web_mmc_verify) !=
+				    (unsigned long)v)
+					return -2;
+				{
+					u32 b;
+
+					for (b = 0; b < v * 512u; b++)
+						if (pa220_web_mmc_verify[b]) {
+							clean = 0;
+							break;
+						}
+				}
+			}
+			if (clean) {
+				(*skipped)++;
+				done += chunk;
+				continue;
+			}
+			memset(pa220_web_mmc_stage.b, 0, chunk * 512u);
+		} else {
+			memcpy(pa220_web_mmc_stage.b, src + (u64)done * 512u,
+			       chunk * 512u);
+		}
+		if (d->block_write(d->dev, (lbaint_t)(lba + done),
+				   (lbaint_t)chunk, pa220_web_mmc_stage.b) !=
+		    (unsigned long)chunk)
+			return -1;
+		for (k = 0; k < chunk; k += v) {
+			v = chunk - k;
+			if (v > sizeof(pa220_web_mmc_verify) / 512u)
+				v = sizeof(pa220_web_mmc_verify) / 512u;
+			if (d->block_read(d->dev, (lbaint_t)(lba + done + k),
+					  (lbaint_t)v, pa220_web_mmc_verify) !=
+			    (unsigned long)v ||
+			    memcmp(pa220_web_mmc_verify,
+				   pa220_web_mmc_stage.b + k * 512u,
+				   v * 512u))
+				return -2;
+		}
+		done += chunk;
+	}
+	return 0;
+}
+
+/* POST /restore/segment and /restore/zero (token-gated). */
+static int pa220_web_build_restore_segment(const char *uri, int zero)
+{
+	static struct pa220_partition_table now;
+	block_dev_desc_t *d;
+	char qi[12], qc[12], qt[32];
+	u64 idx = 0, lba, crc = 0, estart, eend;
+	u32 i, bytes, sectors, skipped = 0, t0, erase_ms = 0, write_ms;
+	const u8 *src = NULL;
+	int rc;
+	u32 n = 0;
+
+	pa220_web_restore_query(uri, "i", qi, sizeof(qi));
+	pa220_web_restore_query(uri, "t", qt, sizeof(qt));
+	pa220_web_restore_query(uri, "c", qc, sizeof(qc));
+	if (!pa220_web_restore.armed && !pa220_web_restore.complete)
+		return pa220_web_apply_fail("restore", "not_planned",
+					    "no restore plan");
+	if (strcmp(qt, pa220_web_restore.token))
+		return pa220_web_apply_fail("restore", "confirm_mismatch",
+					    "restore token mismatch");
+	if (pa220_web_backup_parse_u64(qi, &idx) ||
+	    idx >= pa220_web_restore.segments)
+		return pa220_web_apply_fail("restore", "bad_offset",
+					    "segment index out of range");
+	i = (u32)idx;
+	bytes = pa220_web_restore_seg_bytes(i);
+	if (pa220_web_restore.map[i / 8] & (1u << (i % 8))) {
+		/* Lost response: confirm, never rewrite. */
+		n = pa220_web_restore_json_head(n);
+		n = pa220_web_json_append(pa220_web_json_buf,
+			sizeof(pa220_web_json_buf), n,
+			",\"index\":%u,\"verified\":1,\"replay\":1}}", i);
+		return pa220_web_repart_respond(n);
+	}
+	if (!pa220_web_restore.armed)
+		return pa220_web_apply_fail("restore", "not_planned",
+					    "restore already complete");
+	if (!i && pa220_web_restore.done + 1 != pa220_web_restore.segments)
+		return pa220_web_apply_fail("restore", "order",
+			"segment 0 (partition table) is written last");
+	if (!zero) {
+		if (!pa220_web_upload_base ||
+		    pa220_web_upload_received != bytes)
+			return pa220_web_apply_fail("restore", "bad_size",
+						    "segment length mismatch");
+		sprintf(qi, "0x%.8s", qc); /* c is 8 hex digits */
+		if (!qc[0] || pa220_web_backup_parse_u64(qi, &crc) ||
+		    (u32)crc != pa220_web_crc32(0, pa220_web_upload_base,
+						bytes))
+			return pa220_web_apply_fail("restore", "crc_mismatch",
+				"segment CRC differs: upload corrupted");
+		src = pa220_web_upload_base;
+	}
+	d = pa220_web_mmc_dev();
+	if (!d || d->blksz != 512 || !d->block_read || !d->block_write ||
+	    (u64)d->lba != pa220_web_restore.capacity)
+		return pa220_web_apply_fail("restore", "storage_unavailable",
+					    "eMMC not available");
+	lba = (u64)i * PA220_WEB_RESTORE_SEG_SECTORS;
+	sectors = bytes / 512u;
+	/* Whole groups only; never the group holding LBA 0 (the old table
+	 * stays valid until the final sector). */
+	estart = i ? lba : PA220_WEB_MMC_ERASE_GROUP_SECTORS;
+	eend = (lba + sectors) / PA220_WEB_MMC_ERASE_GROUP_SECTORS *
+	       PA220_WEB_MMC_ERASE_GROUP_SECTORS;
+	if (d->block_erase && eend > estart) {
+		t0 = (u32)get_timer(0);
+		if (d->block_erase(d->dev, (lbaint_t)estart,
+				   (lbaint_t)(eend - estart)) !=
+		    (unsigned long)(eend - estart))
+			return pa220_web_apply_fail("restore",
+				"erase_failed", "segment erase failed");
+		erase_ms = (u32)get_timer(0) - t0;
+	}
+	t0 = (u32)get_timer(0);
+	if (i)
+		rc = pa220_web_restore_write(d, lba, sectors, src, &skipped);
+	else
+		rc = pa220_web_restore_write(d, 1, sectors - 1,
+					     src ? src + 512 : NULL, &skipped);
+	if (!rc && !i) {
+		/* Commit point: LBA 0 alone. */
+		static const u8 zsec[512];
+
+		rc = pa220_web_repart_write_verify(d, 0, src ? src : zsec);
+	}
+	write_ms = (u32)get_timer(0) - t0;
+	if (rc)
+		return pa220_web_apply_fail("restore",
+			rc == -1 ? "write_failed" : "verify_failed",
+			rc == -1 ? "segment write failed" :
+			"segment read-back differs");
+	pa220_web_restore.map[i / 8] |= (u8)(1u << (i % 8));
+	pa220_web_restore.done++;
+	printf("[web] restore seg %u/%u lba=%llu sectors=%u%s erase=%ums "
+	       "write+verify=%ums zero_skipped=%u\n", i,
+	       pa220_web_restore.segments, (unsigned long long)lba, sectors,
+	       zero ? " zero" : "", erase_ms, write_ms, skipped);
+	if (!i) {
+		pa220_web_restore.complete = 1;
+		pa220_web_restore.armed = 0;
+		/* An MBR image over a former GPT disk: a stale backup GPT
+		 * header past the image would still be found by GPT tools. */
+		if (pa220_web_restore.was_gpt && src && src[450] != 0xee &&
+		    pa220_web_restore.length / 512ULL +
+		    PA220_WEB_GPT_SECTORS <= pa220_web_restore.capacity) {
+			static const u8 zsec2[512];
+
+			for (lba = pa220_web_restore.capacity -
+				   PA220_WEB_GPT_SECTORS;
+			     lba < pa220_web_restore.capacity; lba++)
+				if (pa220_web_repart_write_verify(d, lba,
+								  zsec2))
+					return pa220_web_apply_fail("restore",
+						"write_failed",
+						"image written; backup GPT "
+						"wipe failed");
+			printf("[web] restore: stale backup GPT wiped\n");
+		}
+		pa220_web_mmc_armed = 0;
+		pa220_web_mmc_done_ok = 0;
+		pa220_web_repart.valid = 0;
+		pa220_web_repart_scan(0, &now);
+		printf("[web] restore complete: %s, %u partitions\n",
+		       pa220_web_repart_format_name(&now), now.count);
+	}
+	n = pa220_web_restore_json_head(n);
+	n = pa220_web_json_append(pa220_web_json_buf,
+		sizeof(pa220_web_json_buf), n,
+		",\"index\":%u,\"verified\":1,\"replay\":0,"
+		"\"zero_skipped\":%u,\"erase_ms\":%u,\"write_ms\":%u",
+		i, skipped, erase_ms, write_ms);
+	if (!i) {
+		n = pa220_web_json_append(pa220_web_json_buf,
+			sizeof(pa220_web_json_buf), n, ",\"format\":\"%s\"",
+			pa220_web_repart_format_name(&now));
+		n = pa220_web_repart_json_table(n, "table", &now);
+	}
+	n = pa220_web_json_append(pa220_web_json_buf,
+				  sizeof(pa220_web_json_buf), n, "}}");
+	return pa220_web_repart_respond(n);
+}
+
 /* POST /result: uBootKit continue-step contract carrying the PA-220 dry-run
  * install plan.  Parses the captured form fields, re-validates the uploaded
  * image, scans the live inventory and runs the manifest-gated planner.
@@ -2642,6 +3032,7 @@ static void pa220_web_upload_state_clear(void)
 	memset(pa220_web_upload_name, 0, sizeof(pa220_web_upload_name));
 	memset(pa220_web_upload_field, 0, sizeof(pa220_web_upload_field));
 	pa220_web_webterm_upload = 0;
+	pa220_web_restore_upload = 0;
 }
 static u32 pa220_web_write_retry_deadline;
 static u32 pa220_web_close_retry_deadline;
@@ -3507,6 +3898,38 @@ static int pa220_web_upload_begin(const struct http_request *q)
 		pa220_web_upload_base = pa220_web_result_capture;
 		return 0;
 	}
+	/* R stage: POST /restore/plan carries a small form; a segment is a
+	 * raw (non-multipart) body landing at the RAM load area. */
+	if (pa220_web_request_uri_len(q) == 13 &&
+	    !memcmp(q->uri, "/restore/plan", 13)) {
+		pa220_web_upload_active = 2;
+		pa220_web_upload_extract_boundary(q);
+		if (cl > PA220_WEB_RESULT_CAPTURE_MAX)
+			return -1; /* 413: form capture overflow */
+		pa220_web_upload_base = pa220_web_result_capture;
+		return 0;
+	}
+	if (pa220_web_request_uri_len(q) > 17 &&
+	    !memcmp(q->uri, "/restore/segment?", 17)) {
+		if (!cl || cl > PA220_WEB_RESTORE_SEG)
+			return -1; /* 413: one segment at most */
+#ifdef PA220_WEB_HOST_TEST
+		if (pa220_host_upload_reserve(cl, &base))
+			return -1;
+#else
+		if (pa220_web_upload_reserve_ram(cl, &base))
+			return -1;
+#endif
+		/* The segment overwrites any staged firmware image. */
+		pa220_web_install_valid = 0;
+		pa220_web_mmc_armed = 0;
+		pa220_web_uboot_armed = 0;
+		pa220_web_boot_pending = 0;
+		pa220_web_upload_active = 1;
+		pa220_web_restore_upload = 1;
+		pa220_web_upload_base = base;
+		return 0;
+	}
 	/* P3: POST /repart/plan and /repart/apply carry small forms. */
 	if ((pa220_web_request_uri_len(q) == 12 &&
 	     !memcmp(q->uri, "/repart/plan", 12)) ||
@@ -3617,7 +4040,10 @@ static void pa220_web_drain_chunk(const u8 *data, u16 len, u32 now)
 		return;
 	pa220_web_drain_active = 0;
 	if (pa220_web_upload_active == 1) {
-		if (pa220_web_webterm_upload)
+		if (pa220_web_restore_upload) {
+			pa220_web_upload_bytes = pa220_web_upload_received;
+			pa220_web_upload_result = 1;
+		} else if (pa220_web_webterm_upload)
 			pa220_web_webterm_upload_finish();
 		else
 			pa220_web_upload_finish();
@@ -4473,6 +4899,21 @@ static int pa220_web_build_request_response(void)
 			return pa220_web_build_method_error(q, 405);
 		}
 		if (pa220_web_build_mmc_apply())
+			return pa220_web_build_error_response();
+		return 0;
+	}
+	/* R stage: full-image restore. */
+	if ((uri_len == 13 && !memcmp(q->uri, "/restore/plan", 13)) ||
+	    (uri_len > 17 && !memcmp(q->uri, "/restore/segment?", 17)) ||
+	    (uri_len > 14 && !memcmp(q->uri, "/restore/zero?", 14))) {
+		if (memcmp(q->method, "POST", 4) || q->method[4]) {
+			printf("[web] /restore rejected: method not POST\n");
+			pa220_web_log_request(q, 405);
+			return pa220_web_build_method_error(q, 405);
+		}
+		if (uri_len == 13 ? pa220_web_build_restore_plan() :
+		    pa220_web_build_restore_segment(q->uri,
+						    q->uri[9] == 'z'))
 			return pa220_web_build_error_response();
 		return 0;
 	}

@@ -7,6 +7,7 @@
 	<title></title>
 	<link rel="stylesheet" href="/style.css">
 	<script src="/main.js"></script>
+	<script src="/restore.js"></script>
 </head>
 
 <body onload="appInit('backup')" data-page="backup">
@@ -103,6 +104,50 @@
 								<div class="backup-progress-scroll" id="backup_progress_scroll">
 									<div id="backup_progress_list"></div>
 								</div>
+							</div>
+						</div>
+					</div>
+				</div>
+
+				<!-- PA-220 R stage: full-image restore (restore.js) -->
+				<div class="card-main-section" id="restore_section">
+					<div class="card-main-inner">
+						<div class="backup-form">
+							<div class="backup-progress-title" data-i18n="restore.title"></div>
+							<div class="field-hint" data-i18n-html="restore.hint"></div>
+							<div class="upload-actions" id="restore_pick_row">
+								<input type="file" id="restore_file" style="display: none;">
+								<button type="button" class="button" id="restore_pick" data-i18n="restore.pick"></button>
+							</div>
+							<div id="restore_body" style="display: none;">
+								<table class="info-table" id="restore_info"><tbody></tbody></table>
+								<div class="form-row form-row-2">
+									<div class="field">
+										<label for="restore_len_mode" data-i18n="restore.label.length"></label>
+										<select id="restore_len_mode" class="field-control">
+											<option value="parts" data-i18n="restore.len.parts"></option>
+											<option value="file" data-i18n="restore.len.file"></option>
+											<option value="custom" data-i18n="restore.len.custom"></option>
+										</select>
+									</div>
+									<div class="field">
+										<label for="restore_len" data-i18n="restore.label.mib"></label>
+										<input id="restore_len" class="field-control" type="text" disabled>
+									</div>
+								</div>
+								<div class="field-hint" id="restore_len_hint"></div>
+								<label class="backup-item-label">
+									<input type="checkbox" class="backup-item-checkbox" id="restore_allow">
+									<span style="color: var(--danger);" data-i18n="restore.allow"></span>
+								</label>
+								<div class="upload-actions">
+									<button type="button" class="button button-danger" id="restore_start" data-i18n="restore.start" disabled></button>
+									<button type="button" class="button" id="restore_stop" data-i18n="restore.stop" style="display: none;"></button>
+								</div>
+								<div class="progress-container" id="restore_progress" style="display: none;">
+									<div class="bar-circle" id="restore_circle" style="--percent: 0;"></div>
+								</div>
+								<p class="progress-status" id="restore_status"></p>
 							</div>
 						</div>
 					</div>
